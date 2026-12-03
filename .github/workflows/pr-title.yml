@@ -2,10 +2,12 @@ name: pr-title
 
 # Master is squash-only and the PR title becomes the commit subject,
 # which release-please reads (#644, #646): titles must be conventional
-# commits. pull_request_target so edits to the title rerun the check;
-# it reads only the title and checks out no code.
+# commits. The edited type reruns the check when the title changes.
+# pull_request, not pull_request_target: GitHub blocks the latter on
+# public repos by default since 2026-12-02, and PRs come from branches
+# in this repo, so the token can read them.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
