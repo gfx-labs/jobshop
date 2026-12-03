@@ -32,6 +32,9 @@ import (
 	linear_team:          *"" | string
 	linear_intake_labels: *"" | string
 	linear_human:         *"" | string
+	// The human-owned Linear project the planner reads direction from and
+	// posts updates to (JOB-236): jobshop's. Empty turns it off.
+	linear_project: *"1705ec64-e8c0-47d4-95fa-16996f15171d" | string
 }
 
 #Pack: {
@@ -64,6 +67,8 @@ import (
 			linear_team:          V.linear_team
 			linear_intake_labels: V.linear_intake_labels
 			linear_human:         V.linear_human
+			// Interpolated so the default settles: the github pack's own default is empty.
+			linear_project: "\(V.linear_project)"
 			human:                "elee1766"
 			authors:              "zexoverz,hhenry88,forgotten-memory"
 			ci_workflow:          "ci"
