@@ -68,11 +68,22 @@ func (e *Engine) cooldownFor(ctx context.Context, name string, tr config.Trigger
 	return min(d, limit), nil
 }
 
+// changeKinds are the ticket kinds that count as a change. A session ticket
+// is left out: the pass's own plan session starts and closes inside every
+// window and carries no trigger meta, so counting it made every pass look
+// active and the cooldown never grew (JOB-235). The work a session does
+// shows as other tickets (runs, steps, messages), which still count.
+var changeKinds = []domain.Kind{
+	domain.KindTask, domain.KindMessage, domain.KindRun,
+	domain.KindStep, domain.KindBatch,
+}
+
 // changedIn reports whether a ticket that the trigger did not file was
-// created, or closed, in [from, to).
+// created, or closed, in [from, to). Session tickets do not count.
 func (e *Engine) changedIn(ctx context.Context, name string, from, to time.Time) (bool, error) {
 	s := e.host.Store()
 	created, err := s.List(ctx, store.Filter{
+		Kinds:   changeKinds,
 		Created: &store.TimeRange{Since: from, Until: to},
 		Order:   store.OrderNewest, Limit: changeLimit,
 	})
@@ -85,7 +96,7 @@ func (e *Engine) changedIn(ctx context.Context, name string, from, to time.Time)
 		}
 	}
 	closed, err := s.List(ctx, store.Filter{
-		Status: domain.StatusClosed, Since: from,
+		Kinds: changeKinds, Status: domain.StatusClosed, Since: from,
 		Order: store.OrderNewest, Limit: changeLimit,
 	})
 	if err != nil {
