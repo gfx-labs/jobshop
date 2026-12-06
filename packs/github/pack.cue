@@ -59,6 +59,7 @@ package github
 		linear_new_state:       *"Todo" | string
 		linear_intake_assignee: *"" | string
 		linear_poll:            *"5m" | string
+		linear_project:         *"" | string
 		docs_rule:              *"put a design note or runbook check in a new file of its own, named by the issue number. Never append a numbered section to a shared doc." | string
 		escalation_chat_pool:   *"" | string
 		propose_targets:        *true | bool

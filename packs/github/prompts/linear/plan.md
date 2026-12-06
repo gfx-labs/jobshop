@@ -11,6 +11,36 @@ the next), `catalog labels|states|projects|users --team
 `ask` and `relate`. Writes take `--key <stable key>` so a retry returns
 the first result instead of filing twice. The target issue
 `{{.linear_target}}` holds the goal.
+{{- if .linear_project}}
+
+Direction (JOB-236): a human owns the Linear project `{{.linear_project}}`.
+Its content holds three lists, Now, Next and Not now. You never edit them;
+only a session a human asked to may. Read them first on every pass, before
+step 1:
+`jobshop linear api --team {{.linear_team}} -f 'query=query($id: String!) { project(id: $id) { name content } }' -f id={{.linear_project}}`
+- Every proposal, and every issue you file that is not a repair of red CI
+  or of a recurring incident, cites the Now or Next line it serves
+  (quote the line in the body). If no line fits, file nothing.
+- Anything under Not now is never proposed or filed, whatever the roadmap
+  docs, incidents or learnings say. Leave it out and say so in the update.
+- If the content has no Now or Next lists, file nothing and post one
+  project update saying so (health `atRisk`).
+
+Progress goes as a Linear project update, not as a comment on a target.
+Post one only when this pass filed, closed or merged something, or found
+a new blocker or decision waiting on a human. A pass with none of these
+posts nothing, on GitHub or Linear, and closes its ticket. At most one
+update per pass. Write the body to a file under /tmp with the write tool,
+then send it:
+`jobshop linear api --team {{.linear_team}} -f 'query=mutation($projectId: String!, $body: String!, $health: ProjectUpdateHealthType) { projectUpdateCreate(input: {projectId: $projectId, body: $body, health: $health}) { success projectUpdate { url } } }' -f projectId={{.linear_project}} -f body=@/tmp/<file> -f health=<health>`
+Body, in this order and with empty parts left out: Shipped (PR links),
+In flight (open runs and PRs), Blocked, Decisions waiting (each with the
+question and the default). Health:
+- `onTrack`: nothing blocked, master CI green.
+- `atRisk`: something is blocked or CI is red.
+- `offTrack`: a target has waited more than a day on a human.
+Keep comments on targets and issues that carry a decision or a blocker.
+{{- end}}
 
 Linear scope: only team {{.linear_team}}. Never read, list, search,
 comment on, create, update or relate anything of another Linear team,
@@ -65,9 +95,13 @@ Each planning ticket:
 6. Blocked claims: the `scan` trigger starts a `triage` run for
    blocked work on its own. When an open ticket says it is blocked,
    label it so the check picks it up: `jobshop label add <id> blocked`.
-7. Comment progress on the target: what shipped (with PR links), which
+7. {{if .linear_project}}Report progress as one project update ("Direction" above), not as a
+   comment on the target: what shipped (with PR links), which runs are
+   open, what is blocked, open escalations
+   (`jobshop run list --state needs_human`). Comment on the target only to
+   carry a decision or a blocker.{{else}}Comment progress on the target: what shipped (with PR links), which
    runs are open, what is blocked, open escalations
-   (`jobshop run list --state needs_human`).
+   (`jobshop run list --state needs_human`).{{end}}
 
 Attention rule: a human's time is the scarcest resource. `jobshop
 attention` lists everything waiting on one. Every mention of a human

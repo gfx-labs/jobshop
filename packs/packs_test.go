@@ -404,3 +404,56 @@ packs: tracked: githubpack.#Pack & {
 	assert.Equal(t, "lt-pr-work", cfg.Triggers["lt-scan"].ScanStart(config.SignalLinearIssueNoRun))
 	assert.Equal(t, "github-pr-work-linear", cfg.Triggers["github-scan"].ScanStart(config.SignalLinearIssueNoRun), "set even when the team is empty: the signal is off")
 }
+
+// TestPlanPromptsLinearProject: the project steps of both plan prompts
+// (GitHub and Linear trackers) appear only when linear_project is set
+// (JOB-236).
+func TestPlanPromptsLinearProject(t *testing.T) {
+	server := httptest.NewServer(&fakeGitHub{})
+	defer server.Close()
+	pack := func(name, prefix, repo, tracker, project string) string {
+		vars := fmt.Sprintf(`repo: %q, checkout: %q, agent: "local", human: "wile", tracker: %q, linear_team: "ENG", linear_workspace: "acme", linear_target: "ENG-1"`, repo, t.TempDir(), tracker)
+		if project != "" {
+			vars += fmt.Sprintf(", linear_project: %q", project)
+		}
+		return fmt.Sprintf("packs: %s: githubpack.#Pack & {\n    prefix: %q\n    path: \"$MODULE/packs/github\"\n    vars: {%s}\n}\n", name, prefix, vars)
+	}
+	root := packRootWith(t, server.URL,
+		pack("ghon", "ghon-", "acme/a", "github", "proj-gh")+
+			pack("ghoff", "ghoff-", "acme/b", "github", "")+
+			pack("lnon", "lnon-", "acme/c", "linear", "proj-ln")+
+			pack("lnoff", "lnoff-", "acme/d", "linear", ""))
+	cfg, err := config.Load(root)
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ pool, project string }{
+		{"ghon-plan", "proj-gh"},
+		{"lnon-plan", "proj-ln"},
+		{"plan", "1705ec64-e8c0-47d4-95fa-16996f15171d"}, // selfdev's default
+	} {
+		p := cfg.Pools[tc.pool].Prompt
+		assert.Contains(t, p, "Direction (JOB-236)", tc.pool)
+		assert.Contains(t, p, "project(id: $id) { name content }", tc.pool, "reads the project content")
+		assert.Contains(t, p, "-f id="+tc.project, tc.pool)
+		assert.Contains(t, p, "Not now is never proposed or filed", tc.pool)
+		assert.Contains(t, p, "projectUpdateCreate", tc.pool)
+		assert.Contains(t, p, "-f projectId="+tc.project, tc.pool)
+		assert.Contains(t, p, "`atRisk`", tc.pool)
+		if tc.pool != "plan" { // the selfdev test pack has no team
+			assert.Contains(t, p, "--team ENG", tc.pool)
+		}
+		assert.Contains(t, p, "At most one\nupdate per pass", tc.pool)
+	}
+	for _, pool := range []string{"ghoff-plan", "lnoff-plan", "github-plan"} {
+		p := cfg.Pools[pool].Prompt
+		require.NotEmpty(t, p, pool)
+		for _, s := range []string{"Direction (JOB-236)", "projectUpdateCreate", "project update", "Not now"} {
+			assert.NotContains(t, p, s, pool)
+		}
+	}
+	// Without a project the per-pass progress comment stays.
+	assert.Contains(t, cfg.Pools["ghoff-plan"].Prompt, "Comment progress on the target")
+	assert.Contains(t, cfg.Pools["lnoff-plan"].Prompt, "Comment progress on the target")
+	assert.NotContains(t, cfg.Pools["ghon-plan"].Prompt, "Comment progress on the target")
+	assert.NotContains(t, cfg.Pools["lnon-plan"].Prompt, "Comment progress on the target")
+}
