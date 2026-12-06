@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.62](https://github.com/gfx-labs/jobshop/compare/v0.10.61...v0.10.62) (2026-12-06)
+
+
+### Features
+
+* **packs:** planner reads direction from a Linear project and posts project updates (JOB-236) ([#1397](https://github.com/gfx-labs/jobshop/issues/1397)) ([4d413be](https://github.com/gfx-labs/jobshop/commit/4d413be8238e211c8b5c82c11fcfdc4f4252fcc3))
+
+
+### Bug fixes
+
+* **triggers:** ignore a pass's own session in the cooldown backoff (JOB-235) ([#1396](https://github.com/gfx-labs/jobshop/issues/1396)) ([49b4ebd](https://github.com/gfx-labs/jobshop/commit/49b4ebd30b510f6ab2ba6474b44135f91031f3e2))
+
 ## [0.10.61](https://github.com/gfx-labs/jobshop/compare/v0.10.60...v0.10.61) (2026-11-26)
 
 
