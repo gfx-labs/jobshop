@@ -394,11 +394,16 @@ func (c *Controller) batchState(ctx context.Context, cur string, kids []domain.T
 
 // runBatchEvent derives the state of the batch a run belongs to, if any.
 func (c *Controller) runBatchEvent(ctx context.Context, runID string) {
-	run, err := c.store.Get(ctx, runID)
-	if err != nil || run.ParentID == "" {
-		return
+	if run, err := c.store.Get(ctx, runID); err == nil {
+		c.runBatchOf(ctx, run)
 	}
-	c.deriveBatch(ctx, run.ParentID)
+}
+
+// runBatchOf is runBatchEvent for a run already read.
+func (c *Controller) runBatchOf(ctx context.Context, run domain.Ticket) {
+	if run.ParentID != "" {
+		c.deriveBatch(ctx, run.ParentID)
+	}
 }
 
 // sweepBatches re-derives every open batch each tick, catching changes
