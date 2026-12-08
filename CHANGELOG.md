@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.73](https://github.com/gfx-labs/jobshop/compare/v0.10.72...v0.10.73) (2026-12-08)
+
+
+### Performance
+
+* **linearsvc:** skip open-run reads for empty intake ([#1427](https://github.com/gfx-labs/jobshop/issues/1427)) ([37ea2e7](https://github.com/gfx-labs/jobshop/commit/37ea2e7f21efa7718fb74d176bafeba4c1e75869))
+
 ## [0.10.72](https://github.com/gfx-labs/jobshop/compare/v0.10.71...v0.10.72) (2026-12-08)
 
 
