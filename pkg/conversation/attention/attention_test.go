@@ -277,3 +277,43 @@ func TestOutageRow(t *testing.T) {
 	assert.Equal(t, "host outage: identity gh cannot get credentials, pools dev, refinery paused: 401 Unauthorized", items[0].Title)
 	assert.Equal(t, []string{"Probe now", "Keep paused"}, titles(attention.Actions(t.Context(), f, items[0])))
 }
+
+type actionReadCounter struct {
+	fake
+	ticketsRead, stepsRead int
+}
+
+func (f *actionReadCounter) Ticket(ctx context.Context, id string) (domain.Ticket, error) {
+	f.ticketsRead++
+	return f.fake.Ticket(ctx, id)
+}
+
+func (f *actionReadCounter) Steps(ctx context.Context, id string) ([]domain.Ticket, error) {
+	f.stepsRead++
+	return f.fake.Steps(ctx, id)
+}
+
+func TestBuildRowsSkipsActionReads(t *testing.T) {
+	t.Parallel()
+	held := ticket("h", time.Minute, []string{attention.NeedsHumanLabel}, `{"run":{"id":"r"}}`)
+	asked := ticket("q", 0, []string{attention.QuestionLabel}, `{"question":{"ticket":"t","options":[{"id":1,"title":"Yes"}]}}`)
+	src := &actionReadCounter{fake: fake{
+		byLabel: map[string][]domain.Ticket{attention.NeedsHumanLabel: {held}, attention.QuestionLabel: {asked}},
+		tickets: map[string]domain.Ticket{held.ID: held, asked.ID: asked},
+	}}
+	rows, err := attention.BuildRows(t.Context(), src)
+	require.NoError(t, err)
+	assert.Zero(t, src.ticketsRead)
+	assert.Zero(t, src.stepsRead)
+	require.Len(t, rows, 2)
+	require.Len(t, rows[0].Options, 1)
+	assert.Equal(t, "Yes", rows[0].Options[0].Title)
+	assert.Empty(t, rows[1].Options)
+	full, err := attention.Build(t.Context(), src)
+	require.NoError(t, err)
+	assert.Equal(t, kinds(full), kinds(rows))
+	assert.Equal(t, rows[0], full[0])
+	assert.NotEmpty(t, full[1].Options)
+	assert.Equal(t, 1, src.ticketsRead)
+	assert.Equal(t, 1, src.stepsRead)
+}
