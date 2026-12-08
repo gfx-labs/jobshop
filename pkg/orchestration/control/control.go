@@ -149,14 +149,16 @@ type Controller struct {
 	// incidents keeps recent WARN/ERROR lines for report.incidents.
 	incidents *incidentLog
 
-	metrics  *telemetry.Metrics
-	tracer   trace.Tracer
-	started  time.Time // base for cron triggers that never fired
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	sessions map[string]context.CancelFunc // open session id -> stops its cli.sock
-	runners  map[string]*runner
+	metrics *telemetry.Metrics
+	// metricsServing is set before the first tick, only when /metrics is listening.
+	metricsServing bool
+	tracer         trace.Tracer
+	started        time.Time // base for cron triggers that never fired
+	ctx            context.Context
+	cancel         context.CancelFunc
+	mu             sync.Mutex
+	sessions       map[string]context.CancelFunc // open session id -> stops its cli.sock
+	runners        map[string]*runner
 	// readOnly are sessions limited to read methods until a human
 	// writes (#606); mirrors SessionFields.ReadOnly.
 	readOnly map[string]bool
@@ -764,6 +766,7 @@ func (c *Controller) serveMetrics() error {
 	if err != nil {
 		return fmt.Errorf("metrics listen: %w", err)
 	}
+	c.metricsServing = true
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", c.metrics.Handler())
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}

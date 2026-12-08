@@ -1952,7 +1952,9 @@ func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease ti
 			}
 		}
 	}
-	c.recordGauges(ctx, cfg, held)
+	if c.metricsServing {
+		c.recordGauges(ctx, cfg, held)
+	}
 	if c.draining() {
 		return
 	}
