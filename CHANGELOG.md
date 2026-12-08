@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.66](https://github.com/gfx-labs/jobshop/compare/v0.10.65...v0.10.66) (2026-12-08)
+
+
+### Performance
+
+* **triggers:** profile scan evaluation and drop its history-sized reads ([#1412](https://github.com/gfx-labs/jobshop/issues/1412)) ([#1414](https://github.com/gfx-labs/jobshop/issues/1414)) ([2d53ffb](https://github.com/gfx-labs/jobshop/commit/2d53ffb055bcc7d18750d1ef00658e6a2109fe9c))
+
 ## [0.10.65](https://github.com/gfx-labs/jobshop/compare/v0.10.64...v0.10.65) (2026-12-08)
 
 
