@@ -278,10 +278,6 @@ func (e *Engine) Detect(ctx context.Context, cfg *config.Config, tr config.Trigg
 }
 
 func (e *Engine) detect(ctx context.Context, rd *scanReads, cfg *config.Config, tr config.Trigger, ev Event) ([]Finding, error) {
-	own, err := e.workflowTickets(ctx, rd, tr.ScanWorkflow())
-	if err != nil {
-		return nil, err
-	}
 	now := e.host.Now()
 	var out []Finding
 	pending := false
@@ -324,16 +320,31 @@ func (e *Engine) detect(ctx context.Context, rd *scanReads, cfg *config.Config, 
 		if err != nil {
 			return nil, fmt.Errorf("signal %s: %w", sig.Signal, err)
 		}
-		for _, s := range found {
-			if !own.has(s.Subject) {
-				out = append(out, s)
-			}
-		}
+		out = append(out, found...)
 	}
 	if pending {
 		return nil, ErrCheckPending
 	}
-	return out, nil
+	if len(out) == 0 {
+		return nil, nil
+	}
+	// An empty or pending scan has no subjects to exclude. Read the
+	// workflow only once there are findings to filter, reusing any steps
+	// or escalation reads the signals already made.
+	own, err := e.workflowTickets(ctx, rd, tr.ScanWorkflow())
+	if err != nil {
+		return nil, err
+	}
+	keep := out[:0]
+	for _, finding := range out {
+		if !own.has(finding.Subject) {
+			keep = append(keep, finding)
+		}
+	}
+	if len(keep) == 0 {
+		return nil, nil
+	}
+	return keep, nil
 }
 
 // scanReads memoizes the reads that several signals of one Detect share: a
