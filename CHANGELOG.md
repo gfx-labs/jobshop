@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.70](https://github.com/gfx-labs/jobshop/compare/v0.10.69...v0.10.70) (2026-12-08)
+
+
+### Performance
+
+* **sqlite:** look up labels on in-progress tickets ([#1422](https://github.com/gfx-labs/jobshop/issues/1422)) ([7d5128f](https://github.com/gfx-labs/jobshop/commit/7d5128faa2270e5b22699757fcab1bb0a7a52b7c))
+
 ## [0.10.69](https://github.com/gfx-labs/jobshop/compare/v0.10.68...v0.10.69) (2026-12-08)
 
 
