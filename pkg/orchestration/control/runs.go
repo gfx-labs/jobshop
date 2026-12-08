@@ -827,7 +827,9 @@ func (c *Controller) completeRun(ctx context.Context, runID string) {
 // the hooks after it and sweeps batches after that, so each run's own
 // batch event and kick (checkRun) would only repeat them.
 func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
-	defer c.recordRunGauges(ctx, cfg)
+	if c.metricsServing {
+		defer c.recordRunGauges(ctx, cfg)
+	}
 	c.sweepRunDirs()
 	for _, state := range []string{domain.RunRunning, domain.RunNeedsHuman} {
 		runs, err := c.store.List(ctx, store.Filter{Kind: domain.KindRun, State: state, Order: store.OrderNewest})
