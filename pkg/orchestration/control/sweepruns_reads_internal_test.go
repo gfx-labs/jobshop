@@ -26,7 +26,7 @@ type runReadCounter struct {
 
 func (s *runReadCounter) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
 	s.mu.Lock()
-	if f.ParentID != "" {
+	if f.ParentID != "" || len(f.ParentIDs) != 0 {
 		s.children++
 	} else {
 		s.lists++
@@ -42,9 +42,8 @@ func (s *runReadCounter) Get(ctx context.Context, id string) (domain.Ticket, err
 	return s.Store.Get(ctx, id)
 }
 
-// TestSweepRunsReads (#1403): a sweep of idle running runs reads each
-// run once and its steps once, not once per helper of checkRun. The
-// counts are of store calls, so the test does not depend on wall time.
+// TestSweepRunsReads: a sweep of idle running runs reads the runs and
+// children in batches. The counts do not depend on wall time.
 func TestSweepRunsReads(t *testing.T) {
 	t.Parallel()
 	c, _, _ := subController(t)
@@ -66,7 +65,7 @@ func TestSweepRunsReads(t *testing.T) {
 	c.metrics = m
 	rc := &runReadCounter{Store: c.store}
 	c.store = rc
-	const runs = 5
+	const runs = 33
 	admin := scope{admin: true, actor: "admin"}
 	for i := range runs {
 		_, err := c.runStart(t.Context(), admin, rpc.RunStartParams{Workflow: "w", Vars: map[string]string{"n": strconv.Itoa(i)}, Key: "k" + strconv.Itoa(i)})
@@ -81,7 +80,43 @@ func TestSweepRunsReads(t *testing.T) {
 	c.sweepRuns(t.Context(), c.config())
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	assert.Equal(t, runs, rc.children, "one steps read per run")
-	assert.LessOrEqual(t, rc.gets, runs+1, "one run read per run")
+	assert.Equal(t, 2, rc.children, "33 runs use two bounded child snapshots")
+	assert.Zero(t, rc.gets, "idle runs do not need to be re-read")
 	t.Logf("sweep of %d runs: %d child lists, %d other lists, %d gets", runs, rc.children, rc.lists, rc.gets)
+}
+
+// A sweep still repairs a run whose final step closed without a step event.
+func TestSweepRunsRepairsMissedCompletion(t *testing.T) {
+	t.Parallel()
+	c, _, _ := subController(t)
+	cfg := *c.config()
+	cfg.Workflows = map[string]config.Workflow{"w": {Steps: []config.Step{{ID: "a", Pool: "dev", Title: "A", Prompt: "a"}}}}
+	lc, err := newLiveConfig(&cfg)
+	require.NoError(t, err)
+	c.live.Store(lc)
+	m, err := telemetry.NewMetrics()
+	require.NoError(t, err)
+	c.metrics = m
+	for _, key := range []string{"ready", "idle"} {
+		_, err := c.runStart(t.Context(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "w", Key: key})
+		require.NoError(t, err)
+	}
+	c.wg.Wait()
+	ready, err := store.FindOne(t.Context(), c.store, store.Filter{Kind: domain.KindRun, Key: "ready"})
+	require.NoError(t, err)
+	idle, err := store.FindOne(t.Context(), c.store, store.Filter{Kind: domain.KindRun, Key: "idle"})
+	require.NoError(t, err)
+	steps, err := store.Children(t.Context(), c.store, ready.ID)
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	_, err = store.Close(t.Context(), c.store, "controller", steps[0].ID, nil, "done")
+	require.NoError(t, err)
+	c.sweepRuns(t.Context(), c.config())
+	ready, err = c.store.Get(t.Context(), ready.ID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.StatusClosed, ready.Status)
+	assert.Equal(t, "done", ready.Resolution)
+	idle, err = c.store.Get(t.Context(), idle.ID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.StatusOpen, idle.Status)
 }

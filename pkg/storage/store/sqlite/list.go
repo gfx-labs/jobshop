@@ -117,6 +117,9 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	}
 	eq("holder", f.Holder)
 	eq("parent_id", f.ParentID)
+	if len(f.ParentIDs) > 0 {
+		w.And("t.parent_id IN (?)", f.ParentIDs)
+	}
 	eq("created_by", f.CreatedBy)
 	eq("f_key", f.Key)
 	eq("f_workflow", f.Workflow)

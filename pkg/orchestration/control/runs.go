@@ -827,17 +827,65 @@ func (c *Controller) completeRun(ctx context.Context, runID string) {
 // the hooks after it and sweeps batches after that, so each run's own
 // batch event and kick (checkRun) would only repeat them.
 func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
-	defer c.recordRunGauges(ctx, cfg)
+	if c.metricsServing {
+		defer c.recordRunGauges(ctx, cfg)
+	}
 	c.sweepRunDirs()
 	for _, state := range []string{domain.RunRunning, domain.RunNeedsHuman} {
 		runs, err := c.store.List(ctx, store.Filter{Kind: domain.KindRun, State: state, Order: store.OrderNewest})
 		if err != nil {
 			return
 		}
-		for _, r := range runs {
-			if r.Status != domain.StatusClosed {
-				c.checkRunState(ctx, cfg, r.ID)
-			}
+		runs = slices.DeleteFunc(runs, func(r domain.Ticket) bool { return r.Status == domain.StatusClosed })
+		for batch := range slices.Chunk(runs, 32) {
+			c.checkRunBatch(ctx, cfg, batch)
 		}
 	}
+}
+
+// checkRunBatch uses a bounded child snapshot only to skip idle running
+// runs. Any possible action follows the regular path with fresh reads and
+// its existing locks and revision checks. Step events also take that path;
+// a change after this snapshot is picked up by its event or the next sweep.
+func (c *Controller) checkRunBatch(ctx context.Context, cfg *config.Config, runs []domain.Ticket) {
+	ids := make([]string, 0, len(runs))
+	for _, r := range runs {
+		if f, err := domain.DecodeFields[domain.RunFields](r); err == nil && f.State == domain.RunRunning {
+			ids = append(ids, r.ID)
+		}
+	}
+	byRun := make(map[string][]domain.Ticket, len(ids))
+	var err error
+	if len(ids) > 0 {
+		var steps []domain.Ticket
+		steps, err = c.store.List(ctx, store.Filter{ParentIDs: ids, Order: store.OrderIndex, Limit: store.NoLimit})
+		for _, s := range steps {
+			byRun[s.ParentID] = append(byRun[s.ParentID], s)
+		}
+	}
+	for _, r := range runs {
+		if err != nil || runNeedsCheck(r, byRun[r.ID]) {
+			c.checkRunState(ctx, cfg, r.ID)
+		}
+	}
+}
+
+func runNeedsCheck(run domain.Ticket, steps []domain.Ticket) bool {
+	f, err := domain.DecodeFields[domain.RunFields](run)
+	if err != nil || f.State != domain.RunRunning {
+		return true // includes needs_human runs whose escalation may be missing
+	}
+	allFinished := len(steps) > 0
+	for _, s := range steps {
+		if domain.StepExhausted(s) || (s.Status != domain.StatusClosed && s.DeferUntil.Equal(gateHold)) {
+			return true
+		}
+		if s.Kind == domain.KindStep && s.Status == domain.StatusOpen {
+			if sf, err := domain.DecodeFields[domain.StepFields](s); err == nil && sf.Failures > 0 && sf.RetryPool != "" && s.Pool != sf.RetryPool {
+				return true
+			}
+		}
+		allFinished = allFinished && domain.StepFinished(s)
+	}
+	return f.Automation == nil && allFinished
 }
