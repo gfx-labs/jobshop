@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.68](https://github.com/gfx-labs/jobshop/compare/v0.10.67...v0.10.68) (2026-12-08)
+
+
+### Performance
+
+* **control:** avoid Desk action reads in attention chat sweep ([#1419](https://github.com/gfx-labs/jobshop/issues/1419)) ([34d3525](https://github.com/gfx-labs/jobshop/commit/34d3525d9bf12e2c3a7c4dbbe6ff7252efc01f7c))
+* **control:** batch parked-session readiness reads ([#1420](https://github.com/gfx-labs/jobshop/issues/1420)) ([1bda0ed](https://github.com/gfx-labs/jobshop/commit/1bda0ed5f7a8015e9606fb8a6ca2cb635342710e))
+
 ## [0.10.67](https://github.com/gfx-labs/jobshop/compare/v0.10.66...v0.10.67) (2026-12-08)
 
 
