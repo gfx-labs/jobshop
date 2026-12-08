@@ -314,3 +314,48 @@ func TestEvalScanCountsOpenRunsOnly(t *testing.T) {
 	assert.ElementsMatch(t, []domain.Status{domain.StatusOpen, domain.StatusInProgress}, spy.lists[0].Statuses)
 	assert.Equal(t, store.NoLimit, spy.lists[0].Limit)
 }
+
+// linearScanHost replays a cached Linear signal without a network call.
+type linearScanHost struct {
+	detectHost
+	findings  []Finding
+	signalErr error
+}
+
+func (h linearScanHost) LinearIssues(context.Context, *config.Config, config.ScanSignal) ([]Finding, error) {
+	return h.findings, h.signalErr
+}
+
+func TestDetectDefersWorkflowReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	own := mkRun(t, st, "scan-fix")
+	tr := config.Trigger{
+		Run:  &config.TriggerRun{Workflow: "scan-fix"},
+		When: config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalLinearIssueNoRun}}},
+	}
+	spy := &listSpy{Store: st}
+	h := &linearScanHost{detectHost: detectHost{s: spy, now: time.Now()}}
+	e := New(h)
+	h.findings = nil
+	found, err := e.Detect(ctx, &config.Config{}, tr, nil)
+	require.NoError(t, err)
+	require.Empty(t, found)
+	require.Empty(t, spy.lists)
+
+	h.signalErr = ErrCheckPending
+	_, err = e.Detect(ctx, &config.Config{}, tr, nil)
+	require.ErrorIs(t, err, ErrCheckPending)
+	require.Empty(t, spy.lists)
+
+	h.signalErr = nil
+	h.findings = []Finding{{Subject: "ENG-1"}, {Subject: own.ID}, {Subject: "ENG-2"}}
+	found, err = e.Detect(ctx, &config.Config{}, tr, nil)
+	require.NoError(t, err)
+	require.Equal(t, []Finding{{Subject: "ENG-1"}, {Subject: "ENG-2"}}, found)
+	require.Len(t, spy.lists, 3)
+	require.Equal(t, "scan-fix", spy.lists[0].Workflow)
+}
