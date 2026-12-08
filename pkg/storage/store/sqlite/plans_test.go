@@ -156,6 +156,70 @@ func TestTicketMetaPlan(t *testing.T) {
 	}
 }
 
+func TestClosedLabelNewest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := testPath(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	s, err := sqlite.Open(ctx, path, sqlite.Options{Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	body := strings.Repeat("wide ", 8192)
+	_, err = s.Apply(ctx, "test", store.Graph{
+		Tickets: []store.NewTicket{
+			{ID: "js-001", Project: "js", Kind: domain.KindTask, Title: "a", Body: "a " + body, Labels: []string{"hold", "one"}},
+			{ID: "js-002", Project: "js", Kind: domain.KindTask, Title: "b", Body: "b " + body},
+			{ID: "js-003", Project: "js", Kind: domain.KindTask, Title: "c", Body: "c " + body, Labels: []string{"hold"}},
+			{ID: "js-004", Project: "js", Kind: domain.KindTask, Title: "d", Body: "d " + body, Labels: []string{"hold", "four"}},
+			{ID: "js-005", Project: "js", Kind: domain.KindTask, Title: "e", Body: "e " + body, Labels: []string{"hold"}},
+			{ID: "js-006", Project: "p2", Kind: domain.KindTask, Title: "f", Body: "f " + body, Labels: []string{"hold"}},
+		},
+		Close: map[string]string{"js-001": "done", "js-002": "done", "js-003": "done", "js-004": "done", "js-006": "done"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE tickets SET created_at = ?", now.UnixNano())
+		return err
+	}))
+	f := store.Filter{Project: "js", Label: "hold", Status: domain.StatusClosed, Order: store.OrderNewest, Limit: 2}
+	q, args, err := sqlite.TicketListSQL(s, f)
+	require.NoError(t, err)
+	require.Contains(t, q, "SELECT t.id, t.created_at FROM tickets t")
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=query_only(1)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	p := explain(t, db, q, args...)
+	require.Contains(t, p, "labels_label", p)
+	require.NotContains(t, p, "SCAN t", p)
+
+	unbounded := f
+	unbounded.Limit = store.NoLimit
+	q, _, err = sqlite.TicketListSQL(s, unbounded)
+	require.NoError(t, err)
+	require.NotContains(t, q, "MATERIALIZED")
+	all, err := s.List(ctx, unbounded)
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+	require.Equal(t, "js-004", all[0].ID)
+	require.Equal(t, "js-003", all[1].ID)
+	require.Equal(t, "js-001", all[2].ID)
+	require.Equal(t, all[0].CreatedAt, all[2].CreatedAt)
+	require.Equal(t, "d "+body, all[0].Body)
+	require.ElementsMatch(t, []string{"hold", "four"}, all[0].Labels)
+
+	page, err := s.List(ctx, f)
+	require.NoError(t, err)
+	require.Equal(t, all[:2], page)
+	f.After = page[1].ID
+	page, err = s.List(ctx, f)
+	require.NoError(t, err)
+	require.Equal(t, all[2:], page)
+	f.Label = "missing"
+	page, err = s.List(ctx, f)
+	require.NoError(t, err)
+	require.Empty(t, page)
+}
+
 // A busy project can have thousands of closed tickets and almost no
 // claimable work. ClaimNext holds the writer while it selects its candidate,
 // so the holder and queue branches must each use their selective index.

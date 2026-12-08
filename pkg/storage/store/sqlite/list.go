@@ -257,6 +257,17 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		// no sort reads every candidate's ticket row (#1314).
 		from = "ticket_meta m0 CROSS JOIN tickets t ON t.id = m0.ticket_id"
 	}
+	if f.Label != "" && len(ss) == 1 && ss[0] == string(domain.StatusClosed) &&
+		order == store.OrderNewest && !metaOrdered && f.Limit > 0 && f.Limit <= 50 {
+		// The escalation sweep reads the latest 50 closed labelled tickets
+		// every tick. Sort only the keys, then fetch wide fields and bodies
+		// for the small bounded result. Keep broad and unbounded lists on
+		// the single pass, and keep using the ordered index for meta lists.
+		recent := bqb.New("SELECT t.id, t.created_at FROM tickets t ? ORDER BY "+by+
+			" LIMIT CAST(? AS BIGINT)", w, limit(f.Limit))
+		return bqb.New("WITH recent AS MATERIALIZED (?) SELECT "+ticketCols+
+			" FROM recent r CROSS JOIN tickets t ON t.id = r.id ORDER BY r.created_at DESC, r.id DESC", recent), nil
+	}
 	q := bqb.New("SELECT "+ticketCols+" FROM "+from+" ?", w)
 	q.Space("ORDER BY " + by)
 	if f.Limit >= 0 {
