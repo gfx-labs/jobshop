@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -227,14 +228,10 @@ type readyParked struct {
 // sessions the host limit still allows (-1 for no limit). It returns how
 // many it resumed.
 func (c *Controller) resumeReady(ctx context.Context, name string, p config.Pool, count, hostFree int, parked []parkedSession) int {
-	var ready []readyParked
-	for _, ps := range parked {
-		ts, err := c.store.List(ctx, store.Filter{Project: p.Project, Holder: ps.ID, Ready: true, Limit: 1})
-		if err != nil || len(ts) == 0 {
-			continue
-		}
-		ready = append(ready, readyParked{ps, ts[0].UpdatedAt.UnixNano()})
+	if hostFree == 0 || (p.MaxSessions > 0 && count > p.MaxSessions) {
+		return 0
 	}
+	ready := c.readyParked(ctx, p.Project, parked)
 	slices.SortStableFunc(ready, func(a, b readyParked) int {
 		if a.since != b.since {
 			return int(a.since - b.since)
@@ -257,6 +254,44 @@ func (c *Controller) resumeReady(ctx context.Context, name string, p config.Pool
 		n++
 	}
 	return n
+}
+
+// readyParked finds each parked session's first ready ticket in the same
+// priority order as the ordinary single-holder query. The first match
+// per holder supplies the resumption timestamp, not the globally oldest
+// ticket. An unsuccessful batch falls back to the original point reads.
+func (c *Controller) readyParked(ctx context.Context, project string, parked []parkedSession) []readyParked {
+	var ready []readyParked
+	for batch := range slices.Chunk(parked, 32) {
+		if len(batch) > 1 {
+			holders := make([]string, 0, len(batch))
+			for _, ps := range batch {
+				holders = append(holders, ps.ID)
+			}
+			rows, err := c.store.List(ctx, store.Filter{Project: project, Holders: holders, Ready: true, Limit: store.NoLimit})
+			if err == nil {
+				first := make(map[string]time.Time, len(batch))
+				for _, t := range rows {
+					if _, ok := first[t.Holder]; !ok {
+						first[t.Holder] = t.UpdatedAt
+					}
+				}
+				for _, ps := range batch {
+					if at, ok := first[ps.ID]; ok {
+						ready = append(ready, readyParked{ps, at.UnixNano()})
+					}
+				}
+				continue
+			}
+		}
+		for _, ps := range batch {
+			rows, err := c.store.List(ctx, store.Filter{Project: project, Holder: ps.ID, Ready: true, Limit: 1})
+			if err == nil && len(rows) > 0 {
+				ready = append(ready, readyParked{ps, rows[0].UpdatedAt.UnixNano()})
+			}
+		}
+	}
+	return ready
 }
 
 func compareStrings(a, b string) int {
