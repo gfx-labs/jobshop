@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.67](https://github.com/gfx-labs/jobshop/compare/v0.10.66...v0.10.67) (2026-12-08)
+
+
+### Performance
+
+* **control:** batch idle run sweep snapshots ([#1418](https://github.com/gfx-labs/jobshop/issues/1418)) ([4a1f024](https://github.com/gfx-labs/jobshop/commit/4a1f024811b71f4b26e6a20d977b3f7cf6fd5893))
+* **control:** skip gauge reads when metrics are not served ([#1417](https://github.com/gfx-labs/jobshop/issues/1417)) ([2fa0dd8](https://github.com/gfx-labs/jobshop/commit/2fa0dd8e7dea5a4dfc34b46413245694663883f2))
+
 ## [0.10.66](https://github.com/gfx-labs/jobshop/compare/v0.10.65...v0.10.66) (2026-12-08)
 
 
