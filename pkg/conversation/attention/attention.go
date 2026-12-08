@@ -134,6 +134,25 @@ const (
 // Build lists only what waits on a human, across all projects, oldest
 // first. Empty when healthy.
 func Build(ctx context.Context, src Source) ([]rpc.AttentionItem, error) {
+	items, err := BuildRows(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].Kind == rpc.AttentionQuestion && len(items[i].Options) > 0 {
+			continue
+		}
+		for _, a := range Actions(ctx, src, items[i]) {
+			items[i].Options = append(items[i].Options, a.Option)
+		}
+	}
+	return items, nil
+}
+
+// BuildRows lists the same items as Build, in the same order, without
+// computing the Desk action buttons for each row. Original question
+// options are part of the ticket and are still included.
+func BuildRows(ctx context.Context, src Source) ([]rpc.AttentionItem, error) {
 	items := []rpc.AttentionItem{}
 	// Runs and pools an open escalation already stands for are listed once,
 	// as the escalation ticket.
@@ -211,14 +230,6 @@ func Build(ctx context.Context, src Source) ([]rpc.AttentionItem, error) {
 		}
 	}
 	items = append(items, healthItems(src.Health(), escalatedPools)...)
-	for i := range items {
-		if items[i].Kind == rpc.AttentionQuestion && len(items[i].Options) > 0 {
-			continue
-		}
-		for _, a := range Actions(ctx, src, items[i]) {
-			items[i].Options = append(items[i].Options, a.Option)
-		}
-	}
 	slices.SortStableFunc(items, func(a, b rpc.AttentionItem) int {
 		if n := a.Since.Compare(b.Since); n != 0 {
 			return n

@@ -236,7 +236,8 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 	if pool == "" {
 		return
 	}
-	items, err := c.attentionItems(ctx, cfg)
+	// Only a chat that actually starts needs action choices for its prompt.
+	items, err := attention.BuildRows(ctx, attentionSource{c, cfg})
 	if err != nil {
 		return
 	}
