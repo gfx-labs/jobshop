@@ -28,5 +28,5 @@ during one `sweepRuns`):
 
 Not done: scan evaluation in `run_triggers` (open-run budget, detection,
 finding history, hook admission) needs a profile on a database of
-representative size; see the follow-up issue linked from #1403. Claim,
+representative size; see #1404. Claim,
 lease and restart recovery paths are untouched.
