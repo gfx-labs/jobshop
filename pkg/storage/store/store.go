@@ -223,6 +223,8 @@ type Filter struct {
 	// (JOB-207: pools keyed by repo).
 	Repo      string
 	RepoNotIn []string
+	// LinearIssue matches the ASCII issue key in meta.linear.issue, ignoring case.
+	LinearIssue string
 	// Key, Workflow and State match fields.key, fields.workflow and
 	// fields.state.
 	Key, Workflow, State string

@@ -128,7 +128,10 @@ func (e *Engine) enqueueFinding(ctx context.Context, cfg *config.Config, name st
 	if digest == "" {
 		return
 	}
-	runs, err := e.host.Store().List(ctx, store.Filter{Kind: domain.KindRun, Meta: []store.MetaMatch{{Pack: Pack, Key: "name", Value: name}, {Pack: Pack, Key: FindingMetaKey, Value: s.ID()}}, Limit: store.NoLimit})
+	// The invocation key counts all matching runs, in any order. Use
+	// newest order so SQLite can walk the existing ticket_meta index
+	// instead of rebuilding and sorting a list from two IN subqueries.
+	runs, err := e.host.Store().List(ctx, store.Filter{Kind: domain.KindRun, Meta: []store.MetaMatch{{Pack: Pack, Key: "name", Value: name}, {Pack: Pack, Key: FindingMetaKey, Value: s.ID()}}, Order: store.OrderNewest, Limit: store.NoLimit})
 	if err != nil {
 		e.log().ErrorContext(ctx, "scan handler", "trigger", name, "err", err)
 		return
