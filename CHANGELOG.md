@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.69](https://github.com/gfx-labs/jobshop/compare/v0.10.68...v0.10.69) (2026-12-08)
+
+
+### Performance
+
+* **triggers:** reduce cached linear intake query costs ([#1416](https://github.com/gfx-labs/jobshop/issues/1416)) ([#1421](https://github.com/gfx-labs/jobshop/issues/1421)) ([411e454](https://github.com/gfx-labs/jobshop/commit/411e4546c4c1841b41eeb6da5b1a708c929247dc))
+
 ## [0.10.68](https://github.com/gfx-labs/jobshop/compare/v0.10.67...v0.10.68) (2026-12-08)
 
 
