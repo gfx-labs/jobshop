@@ -90,11 +90,11 @@ func graceOf(sig config.ScanSignal) time.Duration {
 // HasOpenRun rechecks the store just before a triage run starts: the
 // planner may have started the issue's run during the scan.
 func (s *Service) HasOpenRun(ctx context.Context, key string) (bool, error) {
-	busy, err := s.issuesWithOpenRun(ctx)
-	if err != nil {
-		return false, err
+	if key == "" {
+		return false, nil
 	}
-	return busy[strings.ToUpper(key)], nil
+	runs, err := s.host.List(ctx, store.Filter{Kind: domain.KindRun, Statuses: store.OpenStatuses, LinearIssue: key, Limit: 1})
+	return len(runs) > 0, err
 }
 
 // intakeIssues returns the matching issues, read from Linear at most once

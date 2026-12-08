@@ -153,6 +153,9 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 			m.Pack, m.Key, m.Value)
 	}
 	repoFilter(w, f.Repo, f.RepoNotIn)
+	if f.LinearIssue != "" {
+		w.And("UPPER((SELECT m.value FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = 'linear' AND m.mkey = 'issue')) = UPPER(?)", f.LinearIssue)
+	}
 	if f.Ready {
 		w.And("t.status = 'open'")
 		w.And("t.defer_until <= ?", now)

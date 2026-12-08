@@ -62,6 +62,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"CreateGraphAtomic", testCreateGraphAtomic},
 		{"SessionKeyUnique", testSessionKeyUnique},
 		{"ListMetaNewest", testListMetaNewest},
+		{"ListLinearIssue", testListLinearIssue},
 		{"ListCreatedBy", testListCreatedBy},
 		{"ListFilters", testListFilters},
 		{"ListShapes", testListShapes},
@@ -198,6 +199,35 @@ func testListFilters(t *testing.T, s store.Store, c *Clock) {
 
 	_, err = s.List(ctx, store.Filter{Meta: make([]store.MetaMatch, store.MaxMetaFilters+1)})
 	require.ErrorIs(t, err, domain.ErrInvalid)
+}
+
+func testListLinearIssue(t *testing.T, s store.Store, _ *Clock) {
+	ctx := t.Context()
+	newRun := func(issue string) domain.Ticket {
+		t.Helper()
+		run, err := store.Create(ctx, s, "test", store.NewTicket{
+			Project: "p", Kind: domain.KindRun, Title: "run", Fields: json.RawMessage(`{"workflow":"work","state":"running"}`),
+			Meta: json.RawMessage(fmt.Sprintf(`{"linear":{"issue":%q}}`, issue)),
+		})
+		require.NoError(t, err)
+		return run
+	}
+	closed := newRun("ENG-42")
+	_, err := store.Close(ctx, s, "test", closed.ID, nil, "done")
+	require.NoError(t, err)
+	mixed := newRun("eNg-42")
+	newRun("ENG-43")
+	task(t, s, "task", "p", func(n *store.NewTicket) { n.Meta = json.RawMessage(`{"linear":{"issue":"ENG-42"}}`) })
+
+	f := store.Filter{Kind: domain.KindRun, Statuses: store.OpenStatuses, LinearIssue: "eng-42", Limit: 1}
+	rows, err := s.List(ctx, f)
+	require.NoError(t, err)
+	assert.Equal(t, []string{mixed.ID}, ids(rows))
+	_, err = store.Close(ctx, s, "test", mixed.ID, nil, "done")
+	require.NoError(t, err)
+	rows, err = s.List(ctx, f)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
 }
 
 func testListCreatedBy(t *testing.T, s store.Store, _ *Clock) {

@@ -139,7 +139,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	openMeta := len(metas) > 0 && len(ks) > 0 && onlyOpen(ss)
 	metaOrdered := len(metas) > 0 && !openMeta && (order == store.OrderNewest || order == store.OrderOldest)
 	switch {
-	case openMeta:
+	case openMeta, f.LinearIssue != "" && len(ss) > 0:
 		// tickets_kind(kind, status) needs the equality form; the
 		// <> 'closed' form below made SQLite scan tickets.
 		w.And("t.status IN (?)", ss)
@@ -201,6 +201,11 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		}
 	}
 	repoFilter(w, f.Repo, f.RepoNotIn)
+	if f.LinearIssue != "" {
+		// Read the issue of each candidate by the ticket_meta primary key.
+		// Starting from all Linear metadata would scan closed run history.
+		w.And("UPPER((SELECT m.value FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = 'linear' AND m.mkey = 'issue')) = UPPER(?)", f.LinearIssue)
+	}
 	if f.Ready {
 		w.And("t.status = 'open'")
 		w.And("t.defer_until <= ?", now)
