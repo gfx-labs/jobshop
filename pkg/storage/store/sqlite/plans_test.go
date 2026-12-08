@@ -388,3 +388,45 @@ func TestTicketInProgressPlan(t *testing.T) {
 	p := explain(t, db, q, args...)
 	require.Contains(t, p, "tickets_lease", p)
 }
+
+// TestRunStatePlan checks a run list by state uses tickets_run_state, a
+// partial index on runs. A bound kind does not prove the index applies, so
+// List walked every run and sorted them: 1.5ms for no row, twice per scan
+// trigger per tick (#1412).
+func TestRunStatePlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := testPath(t)
+	s, err := sqlite.Open(ctx, path, sqlite.Options{})
+	require.NoError(t, err)
+	var g store.Graph
+	for i := range 1500 {
+		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: "task", Title: "x"})
+		state := domain.RunDone
+		if i == 0 {
+			state = domain.RunRunning
+		}
+		fields, err := json.Marshal(domain.RunFields{Workflow: "w", State: state})
+		require.NoError(t, err)
+		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "r", Fields: fields})
+	}
+	_, err = s.Apply(ctx, "test", g)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	s, err = sqlite.Open(ctx, path, sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	f := store.Filter{Kind: domain.KindRun, State: domain.RunRunning, Order: store.OrderNewest}
+	q, args, err := sqlite.TicketListSQL(s, f)
+	require.NoError(t, err)
+	p := explain(t, db, q, args...)
+	require.Contains(t, p, "tickets_run_state", p)
+
+	ts, err := s.List(ctx, f)
+	require.NoError(t, err)
+	require.Len(t, ts, 1)
+}

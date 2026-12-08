@@ -124,6 +124,13 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	ks := filterKinds(f)
 	if len(ks) > 0 {
 		w.And("t.kind IN (?)", ks)
+		if f.State != "" && len(ks) == 1 && ks[0] == string(domain.KindRun) {
+			// tickets_run_state is a partial index (kind = 'run'). A bound
+			// kind does not prove that, so a run list by state scanned
+			// every run and sorted them: 1.5ms for no row on a copy of
+			// selfdev, twice per scan trigger per tick (#1412).
+			w.And("t.kind = 'run'")
+		}
 	}
 	ss := filterStatuses(f)
 	// Open work is a few tickets: a meta filter on it starts from them
