@@ -430,3 +430,51 @@ func TestRunStatePlan(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ts, 1)
 }
+
+// Attention and escalation sweeps list tickets by label and in-progress
+// status. Only active tickets need a label lookup, even with deep history.
+func TestInProgressLabelPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := testPath(t)
+	s, err := sqlite.Open(ctx, path, sqlite.Options{})
+	require.NoError(t, err)
+	g := store.Graph{Close: map[string]string{}}
+	for i := range 1500 {
+		id := fmt.Sprintf("js-hist-%04d", i)
+		g.Tickets = append(g.Tickets, store.NewTicket{ID: id, Project: "js", Kind: domain.KindTask, Title: "question", Pool: "dev", Labels: []string{"question"}})
+		g.Close[id] = "done"
+	}
+	for _, tag := range []string{"listed", "unlabeled", "unclaimed"} {
+		nt := store.NewTicket{ID: "js-" + tag, Project: "js", Kind: domain.KindTask, Title: tag, Pool: "dev"}
+		if tag != "unlabeled" {
+			nt.Labels = []string{"question"}
+		}
+		g.Tickets = append(g.Tickets, nt)
+	}
+	_, err = s.Apply(ctx, "test", g)
+	require.NoError(t, err)
+	for _, id := range []string{"js-listed", "js-unlabeled"} {
+		_, _, err := s.Claim(ctx, id, "worker", time.Minute)
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.Close())
+	s, err = sqlite.Open(ctx, path, sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	f := store.Filter{Label: "question", Status: domain.StatusInProgress}
+	rows, err := s.List(ctx, f)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "js-listed", rows[0].ID)
+	q, args, err := sqlite.TicketListSQL(s, f)
+	require.NoError(t, err)
+	plan := explain(t, db, q, args...)
+	require.Contains(t, plan, "tickets_lease", plan)
+	require.Contains(t, plan, "(ticket_id=? AND label=?)", plan)
+	require.NotContains(t, plan, "labels_label", plan)
+}

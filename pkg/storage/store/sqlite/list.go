@@ -182,7 +182,14 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	// trigger's newest ticket on selfdev (JOB-191). The IN list is read
 	// once through the lookup index.
 	if f.Label != "" {
-		w.And("t.id IN (SELECT l.ticket_id FROM labels l WHERE l.label = ?)", f.Label)
+		if len(ss) == 1 && ss[0] == string(domain.StatusInProgress) {
+			// tickets_lease indexes just in-progress tickets. Read their labels
+			// by primary key rather than collecting every historical match.
+			// Keep the comparison outside the scalar query to pin the lookup.
+			w.And("(SELECT 1 FROM labels l WHERE l.ticket_id = t.id AND l.label = ?) = 1", f.Label)
+		} else {
+			w.And("t.id IN (SELECT l.ticket_id FROM labels l WHERE l.label = ?)", f.Label)
+		}
 	}
 	for i, m := range metas {
 		switch {
