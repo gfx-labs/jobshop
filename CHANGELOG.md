@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.10.65](https://github.com/gfx-labs/jobshop/compare/v0.10.64...v0.10.65) (2026-12-08)
+
+
+### Performance
+
+* **sqlite:** use holder and queue indexes for ClaimNext ([#1401](https://github.com/gfx-labs/jobshop/issues/1401)) ([d23da93](https://github.com/gfx-labs/jobshop/commit/d23da933eeda90852b913498936724ad277217c9))
+* **threads:** query only tickets eligible to follow threads ([#1402](https://github.com/gfx-labs/jobshop/issues/1402)) ([5b81bc2](https://github.com/gfx-labs/jobshop/commit/5b81bc2572c50b7385b5234b8394e889c3044375))
+* **triggers:** scope open-record checks to trigger ticket kinds ([#1400](https://github.com/gfx-labs/jobshop/issues/1400)) ([379b0da](https://github.com/gfx-labs/jobshop/commit/379b0da696a211bc8caba04cb9e66133b98b4ae5))
+* **triggers:** share the open escalation list across finding holds in evalScan ([#1404](https://github.com/gfx-labs/jobshop/issues/1404)) ([#1411](https://github.com/gfx-labs/jobshop/issues/1411)) ([d704a35](https://github.com/gfx-labs/jobshop/commit/d704a356342f07836325fee65e3b8fd0569cc607))
+
 ## [0.10.64](https://github.com/gfx-labs/jobshop/compare/v0.10.63...v0.10.64) (2026-12-08)
 
 
