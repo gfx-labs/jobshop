@@ -1,16 +1,21 @@
 package threads
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 )
 
 func lc(id, handle string) Comment {
@@ -64,3 +69,46 @@ func TestOwner(t *testing.T) {
 	assert.Equal(t, "c", Owner([]*Follower{closedNew, open}).T.ID)
 	assert.Equal(t, "d", Owner([]*Follower{open, closedNew, work}).T.ID)
 }
+
+// The subscription lookup keeps old open work and the inclusive resume
+// boundary, but does not materialize unrelated or expired tickets.
+func TestFollowersResumeWindow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	clock := now.Add(-48 * time.Hour)
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "j.db"), sqlite.Options{Now: func() time.Time { return clock }})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	create := func(n string, kind domain.Kind, fields json.RawMessage) domain.Ticket {
+		t.Helper()
+		meta := json.RawMessage(`{"subscribe":{"threads":[{"linear":"APP-` + n + `"}]}}`)
+		ticket, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: kind, Title: n, Meta: meta, Fields: fields})
+		require.NoError(t, err)
+		clock = clock.Add(time.Second)
+		return ticket
+	}
+	open := create("1", domain.KindTask, nil)
+	old := create("2", domain.KindTask, nil)
+	boundary := create("3", domain.KindTask, nil)
+	create("4", domain.KindMessage, json.RawMessage(`{"to":"admin","from":"controller"}`))
+	clock = now.Add(-24*time.Hour - time.Nanosecond)
+	_, err = store.Close(ctx, st, "admin", old.ID, nil, "done")
+	require.NoError(t, err)
+	clock = now.Add(-24 * time.Hour)
+	_, err = store.Close(ctx, st, "admin", boundary.ID, nil, "done")
+	require.NoError(t, err)
+	e := New(followerStore{st: st})
+	followers, _, order, err := e.Followers(ctx, 24*time.Hour, now)
+	require.NoError(t, err)
+	require.Len(t, followers, 2)
+	assert.Equal(t, []string{open.ID, boundary.ID}, []string{followers[0].T.ID, followers[1].T.ID})
+	assert.Equal(t, []string{"linear:APP-1", "linear:APP-3"}, order)
+}
+
+type followerStore struct {
+	Host
+	st store.Store
+}
+
+func (h followerStore) Store() store.Store { return h.st }

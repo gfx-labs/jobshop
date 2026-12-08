@@ -224,6 +224,9 @@ type Filter struct {
 	Key, Workflow, State string
 	// Since keeps tickets updated at or after it.
 	Since time.Time
+	// KeepClosedSince excludes tickets closed before this time but leaves
+	// open and in-progress tickets regardless of age.
+	KeepClosedSince time.Time
 	// Created keeps tickets created in the range.
 	Created *TimeRange
 	// After is a cursor: the id of the last ticket of the previous page,
