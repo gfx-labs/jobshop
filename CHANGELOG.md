@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.72](https://github.com/gfx-labs/jobshop/compare/v0.10.71...v0.10.72) (2026-12-08)
+
+
+### Performance
+
+* **control:** batch callback worker snapshots ([#1426](https://github.com/gfx-labs/jobshop/issues/1426)) ([4702c89](https://github.com/gfx-labs/jobshop/commit/4702c893a7f94684248cb5d09d8be7ab20670193))
+
 ## [0.10.71](https://github.com/gfx-labs/jobshop/compare/v0.10.70...v0.10.71) (2026-12-08)
 
 
