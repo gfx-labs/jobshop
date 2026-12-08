@@ -177,7 +177,11 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	for i, m := range metas {
 		switch {
 		case openMeta:
-			w.And("EXISTS (SELECT 1 FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = ? AND m.mkey = ? AND m.value = ?)",
+			// (ticket_id, pack, mkey) is unique. Keep the value comparison
+			// outside the point lookup: SQLite can rewrite EXISTS to a
+			// semi-join that starts from the value index and walks thousands
+			// of historical matches for each open ticket.
+			w.And("(SELECT m.value FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = ? AND m.mkey = ?) = ?",
 				m.Pack, m.Key, m.Value)
 		case metaOrdered && i == 0:
 			w.And("m0.pack = ? AND m0.mkey = ? AND m0.value = ?", m.Pack, m.Key, m.Value)
