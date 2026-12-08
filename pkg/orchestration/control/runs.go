@@ -392,16 +392,16 @@ func stepProject(cfg *config.Config, s config.Step) string {
 var gateHold = time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // gateSteps opens or skips gated steps whose needs have all finished,
-// repeating while a skip unblocks more. It reports whether it changed
-// anything.
-func (c *Controller) gateSteps(ctx context.Context, runID string) bool {
+// repeating while a skip unblocks more. It returns the run's steps as the
+// last read saw them, so the caller need not read them again; nil when
+// they could not be read or the bound was hit.
+func (c *Controller) gateSteps(ctx context.Context, runID string) []domain.Ticket {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	changed := false
 	for range 64 { // bound: each pass finishes at least one step
 		steps, err := store.Children(ctx, c.store, runID)
 		if err != nil {
-			return changed
+			return nil
 		}
 		byID := map[string]domain.Ticket{}
 		fields := map[string]domain.StepFields{}
@@ -430,26 +430,26 @@ func (c *Controller) gateSteps(ctx context.Context, runID string) bool {
 				var zero time.Time
 				if _, err := c.store.Update(ctx, "controller", s.ID, store.Update{DeferUntil: &zero}); err != nil {
 					c.log.ErrorContext(ctx, "open gated step", "step", s.ID, "err", err)
-					return changed
+					return nil
 				}
 				c.log.InfoContext(ctx, "gated step opened", "run", runID, "step", name)
 			} else {
 				if _, err := store.Close(ctx, c.store, "controller", s.ID, nil, domain.StepSkipped); err != nil {
 					c.log.ErrorContext(ctx, "skip step", "step", s.ID, "err", err)
-					return changed
+					return nil
 				}
 				_, _ = store.AddComment(ctx, c.store, "controller", s.ID, fmt.Sprintf("Skipped: step %s outcome %q, wanted %q.",
 					f.When.Step, fields[f.When.Step].Outcome, f.When.Outcome))
 
 				c.log.InfoContext(ctx, "step skipped", "run", runID, "step", name)
 			}
-			acted, changed = true, true
+			acted = true
 		}
 		if !acted {
-			return changed
+			return steps
 		}
 	}
-	return changed
+	return nil
 }
 
 // runMeta is meta.github = {repo, issue|pr} when the workflow names an
@@ -823,7 +823,9 @@ func (c *Controller) completeRun(ctx context.Context, runID string) {
 }
 
 // sweepRuns completes or escalates running runs and repairs escalations
-// for needs_human runs, then sets the needs_human gauge.
+// for needs_human runs, then sets the needs_human gauge. The tick kicks
+// the hooks after it and sweeps batches after that, so each run's own
+// batch event and kick (checkRun) would only repeat them.
 func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
 	defer c.recordRunGauges(ctx, cfg)
 	c.sweepRunDirs()
@@ -834,7 +836,7 @@ func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
 		}
 		for _, r := range runs {
 			if r.Status != domain.StatusClosed {
-				c.checkRun(ctx, cfg, r.ID)
+				c.checkRunState(ctx, cfg, r.ID)
 			}
 		}
 	}
