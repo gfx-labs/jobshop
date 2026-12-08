@@ -62,6 +62,9 @@ func (s *Service) Signal(ctx context.Context, cfg *config.Config, sig config.Sca
 		}
 		return nil, false, nil
 	}
+	if len(issues) == 0 {
+		return nil, false, nil
+	}
 	busy, err := s.issuesWithOpenRun(ctx)
 	if err != nil {
 		return nil, false, err
