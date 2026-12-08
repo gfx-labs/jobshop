@@ -43,11 +43,7 @@ func (c *Controller) escalatePool(ctx context.Context, cfg *config.Config, step 
 // escalateFailedSteps moves each open step of a run that has failed an
 // attempt to its retry pool. Called on every run event, so a failed
 // close, a release and an expired lease all land here.
-func (c *Controller) escalateFailedSteps(ctx context.Context, cfg *config.Config, runID string) {
-	steps, err := store.Children(ctx, c.store, runID)
-	if err != nil {
-		return
-	}
+func (c *Controller) escalateFailedSteps(ctx context.Context, cfg *config.Config, steps []domain.Ticket) {
 	for i := range steps {
 		s := &steps[i]
 		if s.Kind != domain.KindStep || s.Status != domain.StatusOpen {

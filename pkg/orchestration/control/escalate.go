@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel/metric"
@@ -49,14 +50,45 @@ func (c *Controller) stepEvents(ctx context.Context, cfg *config.Config, ids []s
 // checkRun escalates a running run with an exhausted step, then completes
 // it when every step closed done.
 func (c *Controller) checkRun(ctx context.Context, cfg *config.Config, runID string) {
+	c.runBatchOf(ctx, c.checkRunState(ctx, cfg, runID))
+	c.kickHooks()
+}
+
+// checkRunState is checkRun without the batch event and hook kick (the
+// tick does those once after sweeping every run). It reads the run and its
+// steps once and returns the run (zero when unreadable). escalateRun and
+// completeRun re-read under runMu before writing, so they run only when
+// this snapshot says there is work. A stale snapshot is safe: the writers
+// decide on fresh reads, and a missed change is caught by the next event
+// or tick.
+func (c *Controller) checkRunState(ctx context.Context, cfg *config.Config, runID string) domain.Ticket {
 	// Gated steps are decided first: a skip may finish the run.
-	c.gateSteps(ctx, runID)
-	c.escalateFailedSteps(ctx, cfg, runID)
-	if !c.escalateRun(ctx, cfg, runID) {
+	steps := c.gateSteps(ctx, runID)
+	run, err := c.store.Get(ctx, runID)
+	if err != nil {
+		return domain.Ticket{}
+	}
+	if steps == nil {
+		if steps, err = store.Children(ctx, c.store, runID); err != nil {
+			return run
+		}
+	}
+	c.escalateFailedSteps(ctx, cfg, steps)
+	if run.Kind != domain.KindRun || run.Status == domain.StatusClosed {
+		return run
+	}
+	f, err := domain.DecodeFields[domain.RunFields](run)
+	if err != nil {
+		return run
+	}
+	unfinished := func(s domain.Ticket) bool { return !domain.StepFinished(s) }
+	switch {
+	case f.State == domain.RunNeedsHuman, f.State == domain.RunRunning && slices.ContainsFunc(steps, domain.StepExhausted):
+		c.escalateRun(ctx, cfg, runID)
+	case f.State == domain.RunRunning && f.Automation == nil && len(steps) > 0 && !slices.ContainsFunc(steps, unfinished):
 		c.completeRun(ctx, runID)
 	}
-	c.runBatchEvent(ctx, runID)
-	c.kickHooks()
+	return run
 }
 
 // escalateRun sets needs_human and files the escalation ticket when a step
