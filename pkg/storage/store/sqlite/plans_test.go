@@ -156,6 +156,50 @@ func TestTicketMetaPlan(t *testing.T) {
 	}
 }
 
+// A busy project can have thousands of closed tickets and almost no
+// claimable work. ClaimNext holds the writer while it selects its candidate,
+// so the holder and queue branches must each use their selective index.
+func TestClaimNextCandidatePlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := testPath(t)
+	st, err := sqlite.Open(ctx, path, sqlite.Options{})
+	require.NoError(t, err)
+	graph := store.Graph{Close: map[string]string{}}
+	for i := range 1500 {
+		id := fmt.Sprintf("js-%04d", i)
+		graph.Tickets = append(graph.Tickets, store.NewTicket{
+			ID: id, Project: "js", Kind: domain.KindTask, Title: "work", Pool: fmt.Sprintf("dev%d", i%10),
+			Meta: json.RawMessage(`{"github":{"repo":"acme/widget"}}`),
+		})
+		if i < 1490 {
+			graph.Close[id] = "done"
+		} else if i%2 == 0 {
+			graph.Tickets[i].Holder = fmt.Sprintf("s%d", i)
+		}
+	}
+	_, err = st.Apply(ctx, "test", graph)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	st, err = sqlite.Open(ctx, path, sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, req := range []store.ClaimNext{
+		{Project: "js", Pool: "dev0", Holder: "s1490"},
+		{Project: "js", Pool: "dev0", Holder: "s1490", Repo: "acme/widget"},
+		{Project: "js", Pool: "dev0", Holder: "s1490", RepoNotIn: []string{"acme/other"}},
+	} {
+		q, args, err := sqlite.ClaimNextSQL(st, req)
+		require.NoError(t, err)
+		plan := explain(t, db, q, args...)
+		require.Contains(t, plan, "tickets_holder (holder=?)", plan)
+		require.Contains(t, plan, "tickets_queue (project=? AND pool=? AND status=?)", plan)
+	}
+}
+
 // TestTicketHolderPlan checks a List by holder reads tickets_holder, a
 // partial index on non-empty holders. A bound holder does not prove that, so
 // without the literal term in the query SQLite walked the priority index
