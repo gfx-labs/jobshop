@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -139,18 +138,15 @@ func (e *Engine) Poll(ctx context.Context, src Source, only string, put Put) (wr
 // Followers lists the tickets following threads, grouped by thread key
 // in first-seen order. A ticket closed longer than window ago is left out.
 func (e *Engine) Followers(ctx context.Context, window time.Duration, now time.Time) ([]*Follower, map[string][]*Follower, []string, error) {
-	all, err := e.h.Store().List(ctx, store.Filter{Limit: math.MaxInt32})
+	all, err := e.h.Store().List(ctx, store.Filter{
+		Kinds:           []domain.Kind{domain.KindTask, domain.KindStep},
+		KeepClosedSince: now.Add(-window), Limit: store.NoLimit,
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	var followers []*Follower
 	for _, t := range all {
-		if t.Kind != domain.KindTask && t.Kind != domain.KindStep {
-			continue
-		}
-		if t.Status == domain.StatusClosed && now.Sub(t.ClosedAt) > window {
-			continue
-		}
 		f, err := e.follow(ctx, t, now)
 		if err != nil {
 			e.h.Log().WarnContext(ctx, "subscriptions: follow", "ticket", t.ID, "err", err)

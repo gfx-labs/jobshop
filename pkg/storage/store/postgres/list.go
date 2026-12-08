@@ -134,6 +134,9 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	if !f.Since.IsZero() {
 		w.And("t.updated_at >= ?", ns(f.Since))
 	}
+	if !f.KeepClosedSince.IsZero() {
+		w.And("(t.status <> 'closed' OR t.closed_at >= ?)", ns(f.KeepClosedSince))
+	}
 	if f.Created != nil {
 		if !f.Created.Since.IsZero() {
 			w.And("t.created_at >= ?", ns(f.Created.Since))
