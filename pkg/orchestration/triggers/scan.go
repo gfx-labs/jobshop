@@ -274,7 +274,8 @@ func IsScanRun(r domain.Ticket) bool {
 // belong to the trigger's own workflow. An event re-evaluates all of them;
 // only a check uses its fields.
 func (e *Engine) Detect(ctx context.Context, cfg *config.Config, tr config.Trigger, ev Event) ([]Finding, error) {
-	own, err := e.workflowTickets(ctx, tr.ScanWorkflow())
+	rd := &scanReads{s: e.host.Store()}
+	own, err := e.workflowTickets(ctx, rd, tr.ScanWorkflow())
 	if err != nil {
 		return nil, err
 	}
@@ -291,11 +292,11 @@ func (e *Engine) Detect(ctx context.Context, cfg *config.Config, tr config.Trigg
 		case config.SignalPoolQuarantined:
 			found = e.host.QuarantinedPools(cfg)
 		case config.SignalStepIdle:
-			found, err = e.signalSteps(ctx, now, after)
+			found, err = e.signalSteps(ctx, rd, now, after)
 		case config.SignalSessionSilent:
 			found, err = e.signalSessions(ctx, now, after)
 		case config.SignalNeedsHuman:
-			found, err = e.signalNeedsHuman(ctx, cfg, now, after, tr.ScanWorkflow())
+			found, err = e.signalNeedsHuman(ctx, rd, cfg, now, after, tr.ScanWorkflow())
 		case config.SignalBlocked:
 			found, err = e.signalBlocked(ctx, now, after)
 		case config.SignalResourceWait:
@@ -332,6 +333,49 @@ func (e *Engine) Detect(ctx context.Context, cfg *config.Config, tr config.Trigg
 	return out, nil
 }
 
+// scanReads memoizes the reads that several signals of one Detect share: a
+// run's steps (the own-workflow filter and step_idle both walk open runs)
+// and the open needs-human tickets (the own-workflow filter and
+// needs_human). One Detect is one evaluation of one trigger, so nothing is
+// kept across evaluations (#1404).
+type scanReads struct {
+	s          store.Store
+	children   map[string][]domain.Ticket
+	human      []domain.Ticket
+	humanReady bool
+}
+
+// steps are the children of run id, read once.
+func (r *scanReads) steps(ctx context.Context, id string) ([]domain.Ticket, error) {
+	if ts, ok := r.children[id]; ok {
+		return ts, nil
+	}
+	ts, err := store.Children(ctx, r.s, id)
+	if err != nil {
+		return nil, err
+	}
+	if r.children == nil {
+		r.children = map[string][]domain.Ticket{}
+	}
+	r.children[id] = ts
+	return ts, nil
+}
+
+// needsHuman are the open and in-progress needs-human tickets, in one list.
+// A closed escalation is never a finding subject, so the own-workflow
+// filter does not need it either.
+func (r *scanReads) needsHuman(ctx context.Context) ([]domain.Ticket, error) {
+	if r.humanReady {
+		return r.human, nil
+	}
+	ts, err := r.s.List(ctx, store.Filter{Label: NeedsHumanLabel, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: store.NoLimit})
+	if err != nil {
+		return nil, err
+	}
+	r.human, r.humanReady = ts, true
+	return ts, nil
+}
+
 // ownTickets is the runs of one workflow; a ticket belongs to them when it
 // is one, is a step of one, or is an escalation of one.
 type ownTickets struct {
@@ -341,7 +385,7 @@ type ownTickets struct {
 
 func (o ownTickets) has(id string) bool { return o.ids[id] }
 
-func (e *Engine) workflowTickets(ctx context.Context, workflow string) (ownTickets, error) {
+func (e *Engine) workflowTickets(ctx context.Context, rd *scanReads, workflow string) (ownTickets, error) {
 	s := e.host.Store()
 	o := ownTickets{runs: map[string]bool{}, ids: map[string]bool{}}
 	if workflow == "" {
@@ -359,7 +403,7 @@ func (e *Engine) workflowTickets(ctx context.Context, workflow string) (ownTicke
 		if r.Status == domain.StatusClosed {
 			continue
 		}
-		steps, err := store.Children(ctx, s, r.ID)
+		steps, err := rd.steps(ctx, r.ID)
 		if err != nil {
 			return o, err
 		}
@@ -367,7 +411,7 @@ func (e *Engine) workflowTickets(ctx context.Context, workflow string) (ownTicke
 			o.ids[st.ID] = true
 		}
 	}
-	esc, err := s.List(ctx, store.Filter{Label: NeedsHumanLabel})
+	esc, err := rd.needsHuman(ctx)
 	if err != nil {
 		return o, err
 	}
@@ -499,7 +543,7 @@ func (e *Engine) signalReadyUnclaimed(ctx context.Context, cfg *config.Config, n
 // signalSteps: the current step of a running run is held but has had no
 // history or comment for after. Open steps are ready_unclaimed's (or
 // deferred or blocked on purpose).
-func (e *Engine) signalSteps(ctx context.Context, now time.Time, after time.Duration) ([]Finding, error) {
+func (e *Engine) signalSteps(ctx context.Context, rd *scanReads, now time.Time, after time.Duration) ([]Finding, error) {
 	s := e.host.Store()
 	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunRunning, Order: store.OrderNewest})
 	if err != nil {
@@ -510,7 +554,7 @@ func (e *Engine) signalSteps(ctx context.Context, now time.Time, after time.Dura
 		if r.Status == domain.StatusClosed {
 			continue
 		}
-		steps, err := store.Children(ctx, s, r.ID)
+		steps, err := rd.steps(ctx, r.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -574,7 +618,7 @@ func (e *Engine) signalSessions(ctx context.Context, now time.Time, after time.D
 // signalNeedsHuman: needs_human runs, and open needs-human tickets that are
 // not a run's escalation (the run covers those), older than after. A run
 // of another pack instance is left to that instance's trigger (JOB-17).
-func (e *Engine) signalNeedsHuman(ctx context.Context, cfg *config.Config, now time.Time, after time.Duration, workflow string) ([]Finding, error) {
+func (e *Engine) signalNeedsHuman(ctx context.Context, rd *scanReads, cfg *config.Config, now time.Time, after time.Duration, workflow string) ([]Finding, error) {
 	s := e.host.Store()
 	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunNeedsHuman, Order: store.OrderNewest})
 	if err != nil {
@@ -598,7 +642,7 @@ func (e *Engine) signalNeedsHuman(ctx context.Context, cfg *config.Config, now t
 			out = append(out, Finding{config.SignalNeedsHuman, r.ID, fmt.Sprintf("run %s needs_human for %s", r.Title, Ago(now, last))})
 		}
 	}
-	ts, err := LabeledOpen(ctx, s, NeedsHumanLabel)
+	ts, err := rd.needsHuman(ctx)
 	if err != nil {
 		return nil, err
 	}
