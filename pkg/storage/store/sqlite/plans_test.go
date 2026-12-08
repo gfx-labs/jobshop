@@ -297,6 +297,9 @@ func TestTicketMetaOrderPlan(t *testing.T) {
 	p = explain(t, db, q, args...)
 	require.Contains(t, p, "tickets_kind", q+" "+fmt.Sprint(args)+" "+p)
 	require.NotContains(t, p, "LIST SUBQUERY", p)
+	require.Contains(t, p, "CORRELATED SCALAR SUBQUERY", p)
+	require.Contains(t, p, "sqlite_autoindex_ticket_meta_1 (ticket_id=? AND pack=? AND mkey=?)", p)
+	require.NotContains(t, p, "ticket_meta_newest", p)
 }
 
 // TestTicketMetaOrder: a meta List ordered by created_at returns the same

@@ -291,6 +291,11 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 			break
 		}
 		f := mine
+		// Timers file tasks, runs, or command messages. Include all three
+		// so work from a previous config still holds the trigger. This also
+		// lets SQLite start with the open kind/status index instead of
+		// walking the trigger's entire history to find nothing open.
+		f.Kinds = []domain.Kind{domain.KindTask, domain.KindRun, domain.KindMessage}
 		f.Status, f.Limit = status, 1
 		open, err := s.List(ctx, f)
 		if err != nil {
