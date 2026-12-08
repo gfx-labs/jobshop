@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.63](https://github.com/gfx-labs/jobshop/compare/v0.10.62...v0.10.63) (2026-12-08)
+
+
+### Performance
+
+* **control:** read each run and its steps once per sweep_runs pass ([#1403](https://github.com/gfx-labs/jobshop/issues/1403)) ([#1405](https://github.com/gfx-labs/jobshop/issues/1405)) ([70d554d](https://github.com/gfx-labs/jobshop/commit/70d554d8a6dc139a02c70399c25aa9d874ba726a))
+
 ## [0.10.62](https://github.com/gfx-labs/jobshop/compare/v0.10.61...v0.10.62) (2026-12-06)
 
 
