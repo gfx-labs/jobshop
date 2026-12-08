@@ -49,23 +49,55 @@ func (c *Controller) enqueueRunHooks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for batch := range slices.Chunk(runs, 32) {
+		if err := c.enqueueRunHookBatch(ctx, batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Controller) enqueueRunHookBatch(ctx context.Context, runs []domain.Ticket) error {
+	type candidate struct {
+		run    domain.Ticket
+		fields domain.RunFields
+	}
+	var candidates []candidate
+	var ids []string
+	var decodeErr error
 	for _, run := range runs {
 		f, err := domain.DecodeFields[domain.RunFields](run)
 		if err != nil {
-			return err
+			decodeErr = err
+			break // still offer callbacks that came before the malformed row
 		}
-		if f.Automation == nil || run.Status == domain.StatusClosed {
-			continue
+		if f.Automation != nil && run.Status != domain.StatusClosed {
+			candidates = append(candidates, candidate{run, f})
+			ids = append(ids, run.ID)
 		}
-		// A run whose workflow follows the live callbacks is moved to them
-		// when its invocation is admitted (AdmitHook), not here: this runs in
-		// the pass and reads only the run (JOB-188).
-		children, err := store.Children(ctx, c.store, run.ID)
-		if err != nil {
-			return err
+	}
+	byRun := map[string][]domain.Ticket{}
+	var batchErr error
+	if len(ids) > 1 {
+		var children []domain.Ticket
+		children, batchErr = c.store.List(ctx, store.Filter{ParentIDs: ids, Order: store.OrderIndex, Limit: store.NoLimit})
+		for _, child := range children {
+			byRun[child.ParentID] = append(byRun[child.ParentID], child)
 		}
-		// What is due and its key are hooks.RunDue's; the controller only
-		// reads the run and hands the invocation to the journal.
+	}
+	for _, item := range candidates {
+		run, f := item.run, item.fields
+		children := byRun[run.ID]
+		if len(ids) == 1 || batchErr != nil {
+			// Preserve the point-read fallback and its failure boundary.
+			var err error
+			children, err = store.Children(ctx, c.store, run.ID)
+			if err != nil {
+				return err
+			}
+		}
+		// The hook read set still validates the snapshot at admission and commit.
+		// Callback order and journal keys are determined by RunDue as before.
 		key, in, due, err := hooks.RunDue(run, f, children, metaString(run.Meta, "automation", "invocation"))
 		if err != nil {
 			return err
@@ -76,7 +108,7 @@ func (c *Controller) enqueueRunHooks(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return decodeErr
 }
 
 // kickHooks starts the bounded hook drain (hooks.Worker) without tickMu,
