@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.71](https://github.com/gfx-labs/jobshop/compare/v0.10.70...v0.10.71) (2026-12-08)
+
+
+### Performance
+
+* **triggers:** defer workflow reads until scan finds candidates ([#1423](https://github.com/gfx-labs/jobshop/issues/1423)) ([3d595c8](https://github.com/gfx-labs/jobshop/commit/3d595c8a231d1ec36b46bfe65e213417d87e043e))
+
 ## [0.10.70](https://github.com/gfx-labs/jobshop/compare/v0.10.69...v0.10.70) (2026-12-08)
 
 
