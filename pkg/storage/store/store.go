@@ -201,8 +201,10 @@ type Filter struct {
 	// Ready keeps open, unblocked, non-deferred, non-waiting tickets
 	// whose resources have a free slot: the rule ClaimNext uses. With no
 	// Kind it means the claimable kinds.
-	Ready    bool
-	Holder   string
+	Ready  bool
+	Holder string
+	// Holders additionally restricts the list to any named nonempty holder.
+	Holders  []string
 	ParentID string
 	Label    string
 	// CreatedBy matches the actor that created the ticket (a session id,
