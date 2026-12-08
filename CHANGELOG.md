@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.74](https://github.com/gfx-labs/jobshop/compare/v0.10.73...v0.10.74) (2026-12-08)
+
+
+### Performance
+
+* **sqlite:** sort closed label history before hydrating tickets ([#1429](https://github.com/gfx-labs/jobshop/issues/1429)) ([bac1b9a](https://github.com/gfx-labs/jobshop/commit/bac1b9a68dd98b0d418bc46d8385372d43eb1ba8))
+
 ## [0.10.73](https://github.com/gfx-labs/jobshop/compare/v0.10.72...v0.10.73) (2026-12-08)
 
 
