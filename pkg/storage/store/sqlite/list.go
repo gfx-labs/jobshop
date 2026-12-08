@@ -256,10 +256,12 @@ func candidateQuery(req store.ClaimNext, now int64) *bqb.Query {
 	w.And("t.kind IN (?)", filterKinds(store.Filter{Kinds: req.Kinds, Ready: true}))
 	queue := bqb.New("t.status = 'open' AND t.holder = '' AND t.pool = ?", req.Pool)
 	repoFilter(queue, req.Repo, req.RepoNotIn)
+	// ClaimNext validates that Holder is nonempty. Spell it out so SQLite
+	// can use the partial tickets_holder index for this OR branch and
+	// tickets_queue for the other, not scan every ticket in the project.
 	w.And(`(
-    (t.status = 'in_progress' AND t.holder = ?)
-    OR (t.status = 'open' AND t.holder = ?)
-    OR (?))`, req.Holder, req.Holder, queue)
+    (t.status IN ('in_progress', 'open') AND t.holder <> '' AND t.holder = ?)
+    OR (?))`, req.Holder, queue)
 	w.And("t.defer_until <= ?", now)
 	w.And(notWaiting)
 	w.And(notBlocked)
