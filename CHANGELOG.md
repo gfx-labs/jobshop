@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.64](https://github.com/gfx-labs/jobshop/compare/v0.10.63...v0.10.64) (2026-12-08)
+
+
+### Bug fixes
+
+* **control:** install store counter before runs start in TestSweepRunsReads ([#1410](https://github.com/gfx-labs/jobshop/issues/1410)) ([#1410](https://github.com/gfx-labs/jobshop/issues/1410)) ([cfdd6f9](https://github.com/gfx-labs/jobshop/commit/cfdd6f9ac88663d258ac218136fd229ec1290539))
+
+
+### Performance
+
+* **triggers:** share step and needs-human reads across scan signals ([#1404](https://github.com/gfx-labs/jobshop/issues/1404)) ([#1407](https://github.com/gfx-labs/jobshop/issues/1407)) ([24fda7f](https://github.com/gfx-labs/jobshop/commit/24fda7f943577799c2367a149adb1d089181275a))
+
 ## [0.10.63](https://github.com/gfx-labs/jobshop/compare/v0.10.62...v0.10.63) (2026-12-08)
 
 
