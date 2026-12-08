@@ -170,7 +170,10 @@ func (e *Engine) evalScan(ctx context.Context, cfg *config.Config, name string, 
 	if open >= maxOpen {
 		return nil, fmt.Sprintf("%d scan runs open (max_open %d)", open, maxOpen), nil
 	}
-	found, err := e.Detect(ctx, cfg, tr, ev)
+	// One scanReads for the whole evaluation: the detection and the
+	// per-finding holds read each run's steps and the open escalations once.
+	rd := &scanReads{s: s}
+	found, err := e.detect(ctx, rd, cfg, tr, ev)
 	if err != nil {
 		return nil, "", err
 	}
@@ -193,7 +196,7 @@ func (e *Engine) evalScan(ctx context.Context, cfg *config.Config, name string, 
 		}
 		r := findingHeld(runs, tr, now)
 		if r == "" {
-			if r, err = e.subjectHeld(ctx, f); err != nil {
+			if r, err = e.subjectHeld(ctx, rd, f); err != nil {
 				return nil, "", err
 			}
 		}
@@ -241,7 +244,7 @@ func findingHeld(runs []domain.Ticket, tr config.Trigger, now time.Time) string 
 // in an escalation that is still open. Keyed on the finding's signal and
 // subject (meta.trigger.finding), not the trigger or its key prefix
 // (JOB-95), so two packs watching one subject start one check.
-func (e *Engine) subjectHeld(ctx context.Context, f Finding) (string, error) {
+func (e *Engine) subjectHeld(ctx context.Context, rd *scanReads, f Finding) (string, error) {
 	s := e.host.Store()
 	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, MetaPack: Pack, MetaKey: FindingMetaKey, MetaValue: f.ID()})
 	if err != nil {
@@ -251,14 +254,14 @@ func (e *Engine) subjectHeld(ctx context.Context, f Finding) (string, error) {
 		if r.Status != domain.StatusClosed {
 			return "run " + r.ID + " is open", nil
 		}
-		esc, err := s.List(ctx, store.Filter{Label: NeedsHumanLabel, MetaPack: runPack, MetaKey: "id", MetaValue: r.ID})
+		// One list of the open escalations for every finding, not one list
+		// per closed run of every finding (#1404).
+		x, ok, err := rd.openEscalation(ctx, r.ID)
 		if err != nil {
 			return "", err
 		}
-		for _, x := range esc {
-			if x.Status != domain.StatusClosed {
-				return "escalation " + x.ID + " of run " + r.ID + " is open", nil
-			}
+		if ok {
+			return "escalation " + x.ID + " of run " + r.ID + " is open", nil
 		}
 	}
 	return "", nil
@@ -274,7 +277,10 @@ func IsScanRun(r domain.Ticket) bool {
 // belong to the trigger's own workflow. An event re-evaluates all of them;
 // only a check uses its fields.
 func (e *Engine) Detect(ctx context.Context, cfg *config.Config, tr config.Trigger, ev Event) ([]Finding, error) {
-	rd := &scanReads{s: e.host.Store()}
+	return e.detect(ctx, &scanReads{s: e.host.Store()}, cfg, tr, ev)
+}
+
+func (e *Engine) detect(ctx context.Context, rd *scanReads, cfg *config.Config, tr config.Trigger, ev Event) ([]Finding, error) {
 	own, err := e.workflowTickets(ctx, rd, tr.ScanWorkflow())
 	if err != nil {
 		return nil, err
@@ -343,6 +349,7 @@ type scanReads struct {
 	children   map[string][]domain.Ticket
 	human      []domain.Ticket
 	humanReady bool
+	byRun      map[string]domain.Ticket // first open escalation of each run
 }
 
 // steps are the children of run id, read once.
@@ -374,6 +381,26 @@ func (r *scanReads) needsHuman(ctx context.Context) ([]domain.Ticket, error) {
 	}
 	r.human, r.humanReady = ts, true
 	return ts, nil
+}
+
+// openEscalation is the open or in-progress needs-human ticket of run id.
+func (r *scanReads) openEscalation(ctx context.Context, id string) (domain.Ticket, bool, error) {
+	ts, err := r.needsHuman(ctx)
+	if err != nil {
+		return domain.Ticket{}, false, err
+	}
+	if r.byRun == nil {
+		r.byRun = map[string]domain.Ticket{}
+		for _, t := range ts {
+			if rid := MetaString(t.Meta, runPack, "id"); rid != "" {
+				if _, ok := r.byRun[rid]; !ok {
+					r.byRun[rid] = t
+				}
+			}
+		}
+	}
+	t, ok := r.byRun[id]
+	return t, ok, nil
 }
 
 // ownTickets is the runs of one workflow; a ticket belongs to them when it

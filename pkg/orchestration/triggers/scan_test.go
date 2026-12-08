@@ -157,3 +157,62 @@ func TestDetectSharesReads(t *testing.T) {
 	assert.Equal(t, 10, steps)
 	assert.Equal(t, 1, human)
 }
+
+// TestEvalScanSharesEscalationList (#1404): the holds of the findings read
+// the open escalations once, not once per earlier closed run of every
+// finding. 5 findings, 4 with a closed run; the 4th run's escalation is
+// still open, so that finding is held and the other four fire.
+func TestEvalScanSharesEscalationList(t *testing.T) {
+	t.Parallel()
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := t.Context()
+
+	var subjects []domain.Ticket
+	for range 5 {
+		s, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "stuck", Labels: []string{NeedsHumanLabel}})
+		require.NoError(t, err)
+		subjects = append(subjects, s)
+	}
+	for i, s := range subjects[:4] {
+		meta, err := json.Marshal(map[string]map[string]string{Pack: {FindingMetaKey: config.SignalNeedsHuman + ":" + s.ID, "name": "other"}})
+		require.NoError(t, err)
+		rf, err := json.Marshal(domain.RunFields{Workflow: "scan-fix", State: domain.RunRunning})
+		require.NoError(t, err)
+		r, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "old", Meta: meta, Fields: rf})
+		require.NoError(t, err)
+		_, err = store.Close(ctx, st, "admin", r.ID, nil, "done")
+		require.NoError(t, err)
+		em, err := json.Marshal(map[string]map[string]string{runPack: {"id": r.ID}})
+		require.NoError(t, err)
+		esc, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "esc", Labels: []string{NeedsHumanLabel}, Meta: em})
+		require.NoError(t, err)
+		if i < 3 {
+			_, err = store.Close(ctx, st, "admin", esc.ID, nil, "done")
+			require.NoError(t, err)
+		}
+	}
+
+	spy := &listSpy{Store: st}
+	e := New(detectHost{s: spy, now: time.Now()})
+	tr := config.Trigger{
+		Run:     &config.TriggerRun{Workflow: "scan-fix"},
+		MaxOpen: 10,
+		When:    config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalNeedsHuman}}},
+	}
+	fire, why, err := e.evalScan(ctx, &config.Config{}, "scan", tr, nil)
+	require.NoError(t, err)
+	assert.Len(t, fire, 4, why)
+	for _, f := range fire {
+		assert.NotEqual(t, subjects[3].ID, f.Subject)
+	}
+
+	var human int
+	for _, f := range spy.lists {
+		if f.Label == NeedsHumanLabel {
+			human++
+		}
+	}
+	assert.Equal(t, 1, human, "one needs-human list for the whole evaluation")
+}
