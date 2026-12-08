@@ -59,17 +59,24 @@ func TestSweepRunsReads(t *testing.T) {
 	lc, err := newLiveConfig(&cfg)
 	require.NoError(t, err)
 	c.live.Store(lc)
+	// Install the counter and metrics before any run starts: startRun kicks
+	// the hook worker, which reads c.store on another goroutine.
+	m, err := telemetry.NewMetrics()
+	require.NoError(t, err)
+	c.metrics = m
+	rc := &runReadCounter{Store: c.store}
+	c.store = rc
 	const runs = 5
 	admin := scope{admin: true, actor: "admin"}
 	for i := range runs {
 		_, err := c.runStart(t.Context(), admin, rpc.RunStartParams{Workflow: "w", Vars: map[string]string{"n": strconv.Itoa(i)}, Key: "k" + strconv.Itoa(i)})
 		require.NoError(t, err)
 	}
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
-	rc := &runReadCounter{Store: c.store}
-	c.store = rc
+	// Let the hook drains finish so their reads are not counted.
+	c.wg.Wait()
+	rc.mu.Lock()
+	rc.children, rc.lists, rc.gets = 0, 0, 0
+	rc.mu.Unlock()
 
 	c.sweepRuns(t.Context(), c.config())
 	rc.mu.Lock()
