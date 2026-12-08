@@ -204,7 +204,9 @@ type Filter struct {
 	Ready    bool
 	Holder   string
 	ParentID string
-	Label    string
+	// ParentIDs additionally restricts the list to children of any named parent.
+	ParentIDs []string
+	Label     string
 	// CreatedBy matches the actor that created the ticket (a session id,
 	// "admin" or "controller").
 	CreatedBy string
