@@ -156,16 +156,13 @@ func (e *Engine) enqueueFinding(ctx context.Context, cfg *config.Config, name st
 // an empty result. ev is passed to the checks, nil on a poll.
 func (e *Engine) evalScan(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, ev Event) (fire []Finding, why string, err error) {
 	s := e.host.Store()
-	mine, err := s.List(ctx, store.Filter{Kind: domain.KindRun, MetaPack: Pack, MetaKey: "name", MetaValue: name, Order: store.OrderNewest})
+	// Only open runs count against max_open. Listing them all read every run
+	// the trigger ever started: 115 rows on a real copy, and growing (#1412).
+	mine, err := s.List(ctx, store.Filter{Kind: domain.KindRun, MetaPack: Pack, MetaKey: "name", MetaValue: name, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: store.NoLimit})
 	if err != nil {
 		return nil, "", err
 	}
-	open := 0
-	for _, t := range mine {
-		if t.Status != domain.StatusClosed {
-			open++
-		}
-	}
+	open := len(mine)
 	maxOpen := tr.ScanMaxOpen()
 	if open >= maxOpen {
 		return nil, fmt.Sprintf("%d scan runs open (max_open %d)", open, maxOpen), nil
@@ -350,6 +347,7 @@ type scanReads struct {
 	human      []domain.Ticket
 	humanReady bool
 	byRun      map[string]domain.Ticket // first open escalation of each run
+	runs       map[string]domain.Ticket // runs read by id (ownsRun)
 }
 
 // steps are the children of run id, read once.
@@ -420,16 +418,17 @@ func (e *Engine) workflowTickets(ctx context.Context, rd *scanReads, workflow st
 		return o, nil
 	}
 	// The store matches the workflow column, so only this workflow's runs
-	// are read, and none is cut off by the default limit (#1299).
-	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, Workflow: workflow, Limit: store.NoLimit})
+	// are read, and none is cut off by the default limit (#1299). Closed
+	// runs are not listed: they are nearly all of the workflow's history
+	// (106 rows on a real copy, 1 open), and a finding subject is never one of
+	// them. An open escalation of a closed run is matched by its run id
+	// below (#1412).
+	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, Workflow: workflow, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: store.NoLimit})
 	if err != nil {
 		return o, err
 	}
 	for _, r := range runs {
 		o.runs[r.ID], o.ids[r.ID] = true, true
-		if r.Status == domain.StatusClosed {
-			continue
-		}
 		steps, err := rd.steps(ctx, r.ID)
 		if err != nil {
 			return o, err
@@ -443,11 +442,43 @@ func (e *Engine) workflowTickets(ctx context.Context, rd *scanReads, workflow st
 		return o, err
 	}
 	for _, t := range esc {
-		if o.runs[MetaString(t.Meta, runPack, "id")] {
+		rid := MetaString(t.Meta, runPack, "id")
+		if rid == "" {
+			continue
+		}
+		own := o.runs[rid]
+		if !own {
+			if own, err = rd.ownsRun(ctx, rid, workflow); err != nil {
+				return o, err
+			}
+		}
+		if own {
 			o.ids[t.ID] = true
 		}
 	}
 	return o, nil
+}
+
+// ownsRun reports whether run id is a run of workflow, reading the run
+// once. It answers for the escalation of a run the open list did not hold,
+// which is a closed run or another workflow's. A run that is gone is not
+// owned.
+func (r *scanReads) ownsRun(ctx context.Context, id, workflow string) (bool, error) {
+	run, ok := r.runs[id]
+	if !ok {
+		var err error
+		if run, err = r.s.Get(ctx, id); errors.Is(err, domain.ErrNotFound) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+		if r.runs == nil {
+			r.runs = map[string]domain.Ticket{}
+		}
+		r.runs[id] = run
+	}
+	f, err := domain.DecodeFields[domain.RunFields](run)
+	return err == nil && run.Kind == domain.KindRun && f.Workflow == workflow, nil
 }
 
 // MetaString is meta[pack][key] when it is a string.

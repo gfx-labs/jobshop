@@ -216,3 +216,101 @@ func TestEvalScanSharesEscalationList(t *testing.T) {
 	}
 	assert.Equal(t, 1, human, "one needs-human list for the whole evaluation")
 }
+
+// getSpy counts Get calls by id on top of listSpy.
+type getSpy struct {
+	listSpy
+	gets []string
+}
+
+func (g *getSpy) Get(ctx context.Context, id string) (domain.Ticket, error) {
+	g.gets = append(g.gets, id)
+	return g.listSpy.Get(ctx, id)
+}
+
+// TestWorkflowTicketsClosedRuns (#1412): the workflow's closed runs are not
+// listed, yet an open escalation of one still belongs to the workflow, and
+// one of another workflow's closed runs does not. Each run is read once.
+func TestWorkflowTicketsClosedRuns(t *testing.T) {
+	t.Parallel()
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := t.Context()
+
+	closedRun := func(workflow string) domain.Ticket {
+		r := mkRun(t, st, workflow)
+		_, err := store.Close(ctx, st, "admin", r.ID, nil, "done")
+		require.NoError(t, err)
+		return r
+	}
+	escalation := func(run string) domain.Ticket {
+		em, err := json.Marshal(map[string]map[string]string{runPack: {"id": run}})
+		require.NoError(t, err)
+		esc, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "esc", Labels: []string{NeedsHumanLabel}, Meta: em})
+		require.NoError(t, err)
+		return esc
+	}
+	ownClosed, otherClosed := closedRun("scan-fix"), closedRun("pr-work")
+	ownOpen := mkRun(t, st, "scan-fix")
+	ownEsc, otherEsc, openEsc := escalation(ownClosed.ID), escalation(otherClosed.ID), escalation(ownOpen.ID)
+	gone := escalation("js-nosuchrun")
+	second := escalation(ownClosed.ID)
+
+	spy := &getSpy{listSpy: listSpy{Store: st}}
+	e := New(spyHost{s: spy})
+	o, err := e.workflowTickets(ctx, &scanReads{s: spy}, "scan-fix")
+	require.NoError(t, err)
+
+	assert.True(t, o.has(ownOpen.ID))
+	assert.False(t, o.has(ownClosed.ID), "a closed run is not a finding subject")
+	assert.True(t, o.has(ownEsc.ID))
+	assert.True(t, o.has(second.ID))
+	assert.True(t, o.has(openEsc.ID))
+	assert.False(t, o.has(otherEsc.ID))
+	assert.False(t, o.has(gone.ID))
+	assert.ElementsMatch(t, []string{ownClosed.ID, otherClosed.ID, "js-nosuchrun"}, spy.gets, "one Get per run the open list lacks")
+	for _, f := range spy.lists {
+		if f.Kind == domain.KindRun {
+			assert.ElementsMatch(t, []domain.Status{domain.StatusOpen, domain.StatusInProgress}, f.Statuses)
+		}
+	}
+}
+
+// TestEvalScanCountsOpenRunsOnly (#1412): max_open counts the trigger's
+// open runs, and the read for it does not return its closed ones.
+func TestEvalScanCountsOpenRunsOnly(t *testing.T) {
+	t.Parallel()
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := t.Context()
+
+	meta, err := json.Marshal(map[string]map[string]string{Pack: {"name": "scan"}})
+	require.NoError(t, err)
+	rf, err := json.Marshal(domain.RunFields{Workflow: "scan-fix", State: domain.RunRunning})
+	require.NoError(t, err)
+	for i := range 4 {
+		r, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "r", Meta: meta, Fields: rf})
+		require.NoError(t, err)
+		if i < 3 {
+			_, err = store.Close(ctx, st, "admin", r.ID, nil, "done")
+			require.NoError(t, err)
+		}
+	}
+
+	spy := &listSpy{Store: st}
+	e := New(detectHost{s: spy, now: time.Now()})
+	tr := config.Trigger{
+		Run:     &config.TriggerRun{Workflow: "scan-fix"},
+		MaxOpen: 1,
+		When:    config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalNeedsHuman}}},
+	}
+	fire, why, err := e.evalScan(ctx, &config.Config{}, "scan", tr, nil)
+	require.NoError(t, err)
+	assert.Empty(t, fire)
+	assert.Equal(t, "1 scan runs open (max_open 1)", why)
+	require.Len(t, spy.lists, 1, "held by max_open before any detection")
+	assert.ElementsMatch(t, []domain.Status{domain.StatusOpen, domain.StatusInProgress}, spy.lists[0].Statuses)
+	assert.Equal(t, store.NoLimit, spy.lists[0].Limit)
+}
