@@ -25,10 +25,15 @@ line; `--json` is the `notes.Report` struct (`probably_resolved`,
 
 ## When it says probably resolved
 
-A line after the finding's own text contains `built in`, `done in`, or a
-reference `#123` / `PR 123` to a number other than the note's own. The own
-number is the one in the file name (`1354-x.md`, `JOB-83-x.md`); a note named
-without one has none. So a note that cites only its own issue stays open.
+A line after the finding's own text contains `built in` or `done in`, or is
+a dated line (`2026-11-05: ...`) with a reference `#123` / `PR 123` to a
+number other than the note's own. The own number is the one in the file name
+(`1354-x.md`, `JOB-83-x.md`); a note named without one has none. So a note
+that cites only its own issue stays open.
+
+2026-12-14, #1436: a reference counts only on a dated line. An undated line
+that cites another issue is usually a log record or a measurement source,
+not a fix (`1382-cold-first-tick.md:3` was marked by a `#1325` log record).
 
 The finding's own text is not a later line: for a heading it is the section
 up to the next heading of the same or a higher level, otherwise the lines

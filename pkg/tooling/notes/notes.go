@@ -147,10 +147,16 @@ func blockEnd(lines []string, i int) int {
 	return len(lines)
 }
 
-// resolves returns what in line reads like a follow-up, or "".
+// resolves returns what in line reads like a follow-up, or "". A bare
+// reference to another issue counts only on a dated line: the notes date
+// the lines that update an item, while an undated line often cites a log
+// record or a measurement from another issue (#1436).
 func resolves(line, own string) string {
 	if m := done.FindString(line); m != "" {
 		return m
+	}
+	if !dated.MatchString(line) {
+		return ""
 	}
 	for _, m := range ref.FindAllStringSubmatch(line, -1) {
 		if m[1] != own {

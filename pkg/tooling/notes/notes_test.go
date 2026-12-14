@@ -94,7 +94,7 @@ func TestScanBlock(t *testing.T) {
 			section = f
 		}
 	}
-	assert.Equal(t, 8, para.ResolvedLine, "the paragraph's own #999 does not count; the later section's #998 does")
+	assert.Equal(t, 12, para.ResolvedLine, "the own #999 and the undated #998 do not count; the later phrase does")
 	assert.Equal(t, 12, section.ResolvedLine, "the section's own list item #998 does not count")
 	assert.Equal(t, "Done in", section.ResolvedBy)
 }
@@ -150,4 +150,71 @@ func TestScanDatedFollowUp(t *testing.T) {
 	assert.False(t, got["200-list.md:4"].Resolved)
 	assert.True(t, got["201-para.md:1"].Resolved)
 	assert.False(t, got["202-open.md:1"].Resolved, "a dated line that cites nothing built leaves it open")
+}
+
+// TestScanResolvedShapes: the line shapes of the lines the report marked
+// resolved on 2026-12-14. A reference counts on a dated line or with a
+// built/done phrase; an undated line citing a log record does not (#1436).
+func TestScanResolvedShapes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		file     string
+		lines    []string
+		resolved bool
+	}{
+		{"1012", "1012-hook-repin.md", []string{
+			"Not done, on purpose: no automatic repin. A plain resume and a reload",
+			"closed by its `finish_run` action.",
+			"",
+			"2026-11-26: reversed in JOB-188 (#1161), see `JOB-188-unpinned-callbacks.md`:",
+		}, true},
+		{"184", "184-pack-prefix.md", []string{
+			"Not built here: shared pools keyed by repo, one planner across repos,",
+			"",
+			"Shared pools are built in a later change.",
+		}, true},
+		{"262", "262-sandbox.md", []string{
+			"- Not built yet (#316): the shared read-only mise install dir filled by a module",
+			"- Network isolation is built in #330.",
+		}, true},
+		{"396", "396-command-http-steps.md", []string{
+			"- Not built: sandboxing command steps and a per-run worktree (#419).",
+			"- Sandboxing is built in #419.",
+		}, true},
+		{"579", "579-no-sqlc.md", []string{
+			"- Not done here: Postgres on a pgx pool instead of `database/sql`, and",
+			"  follow-ups, filed separately.",
+			"  2026-11-05: the rewriter is dropped, one SQL dialect (#694, #697). The",
+		}, true},
+		{"614", "614-session-attach-tail.md", []string{
+			"- Not done: batching `sessionInfo` store queries. Measure `session list",
+			"  --all` after deploy first.",
+			"  2026-11-05: partly, held tickets load once in `session.list` (#741);",
+		}, true},
+		{"JOB-131", "JOB-131-inflight-pr-links.md", []string{
+			`Not done: a separate "unavailable" state. The run carries no signal that`,
+			"",
+			"The state was built in a later change.",
+		}, true},
+		{"JOB-198", "JOB-198-learning-expired.md", []string{
+			"- Not done: expiring automatically. The backlog grows again unless the command",
+			"",
+			"- Automatic expiry was done in the sweep.",
+		}, true},
+		{"1382", "1382-cold-first-tick.md", []string{
+			`2026-11-26, #1382 (part of #1379; the "Not done" item of`,
+			"1372-list-row-scan.md). Measurement only: no behaviour changed.",
+			"",
+			"  runs alternating, each on a fresh copy. The `first ticks` log record",
+			"  (#1325) gives the tick seconds and each step.",
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := scanFile(tc.file, tc.lines)
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.resolved, got[0].Resolved, "%+v", got[0])
+		})
+	}
 }
