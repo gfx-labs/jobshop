@@ -15,8 +15,8 @@ import (
 // Tracker URLs in a ticket title: run titles link the PR or issue they
 // work on (JOB-133, JOB-135).
 var (
-	titleGitHubRef = regexp.MustCompile(`https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)`)
-	titleLinearRef = regexp.MustCompile(`https://linear\.app/[\w-]+/issue/([A-Za-z][A-Za-z0-9]*-\d+)`)
+	titleGitHubRef = regexp.MustCompile(`^https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)`)
+	titleLinearRef = regexp.MustCompile(`^https://linear\.app/[\w-]+/issue/([A-Za-z][A-Za-z0-9]*-\d+)`)
 )
 
 // Links maps "repo#n" and Linear keys to the runs and tickets
@@ -73,11 +73,13 @@ func Links(all []domain.Ticket, cfg *config.Config) map[string][]string {
 				}
 			}
 		}
-		for _, g := range titleGitHubRef.FindAllStringSubmatch(t.Title, -1) {
-			addLink(g[1]+"#"+g[2], id)
-		}
-		for _, l := range titleLinearRef.FindAllStringSubmatch(t.Title, -1) {
-			addLink(strings.ToUpper(l[1]), id)
+		for _, raw := range domain.LinkCandidates(t.Title) {
+			if g := titleGitHubRef.FindStringSubmatch(raw); g != nil {
+				addLink(g[1]+"#"+g[2], id)
+			}
+			if l := titleLinearRef.FindStringSubmatch(raw); l != nil {
+				addLink(strings.ToUpper(l[1]), id)
+			}
 		}
 	}
 	return out

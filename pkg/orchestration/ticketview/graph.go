@@ -164,14 +164,16 @@ func (c *View) graphWalk(ctx context.Context, sc Scope, p rpc.GraphParams) (rpc.
 	return out, threads, nil
 }
 
-const githubLinkPattern = `https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+`
+const githubLinkPattern = `^https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+`
 
-var trackerLink = regexp.MustCompile(githubLinkPattern + `|https://linear\.app/[\w./%+-]+`)
+var trackerLink = regexp.MustCompile(githubLinkPattern + `|^https://linear\.app/[\w./%+-]+`)
 
 func scanLinks(pattern *regexp.Regexp, body string, comments []domain.Comment, add func(string)) {
 	scan := func(text string) {
-		for _, link := range pattern.FindAllString(text, -1) {
-			add(link)
+		for _, raw := range domain.LinkCandidates(text) {
+			if link := pattern.FindString(raw); link != "" {
+				add(link)
+			}
 		}
 	}
 	scan(body)
