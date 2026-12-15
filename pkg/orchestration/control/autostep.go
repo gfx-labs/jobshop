@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/gfx-labs/acphost/pkg/proc"
@@ -34,8 +35,28 @@ const ExitNotYet = stepexec.ExitNotYet
 // autoSteps tracks attempts the controller is running, by step ticket id,
 // and how many run per workflow step.
 type autoSteps struct {
+	mu      sync.Mutex
 	running map[string]bool
 	per     map[string]int // workflow/step -> running attempts
+}
+
+func (a *autoSteps) active(id string) bool { a.mu.Lock(); defer a.mu.Unlock(); return a.running[id] }
+
+// reserve enforces both ticket exclusivity and the cross-run step limit.
+func (a *autoSteps) reserve(t domain.Ticket, s config.Step) func() {
+	key := t.Project + "/" + s.ID + "/" + s.Type
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.running[t.ID] || a.per[key] >= s.ConcurrencyLimit() {
+		return nil
+	}
+	if a.running == nil {
+		a.running = map[string]bool{}
+		a.per = map[string]int{}
+	}
+	a.running[t.ID] = true
+	a.per[key]++
+	return func() { a.mu.Lock(); defer a.mu.Unlock(); delete(a.running, t.ID); a.per[key]-- }
 }
 
 // runAutoSteps starts ready command and http steps, and picks up ones it
@@ -94,13 +115,8 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 
 // startAutoStep claims t (unless held already) and runs one attempt.
 func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket, held bool) {
-	if held {
-		c.autoMu.Lock()
-		running := c.auto.running[t.ID]
-		c.autoMu.Unlock()
-		if running {
-			return
-		}
+	if held && c.auto.active(t.ID) {
+		return
 	}
 	s, sf, ok := c.autoStepConfig(cfg, t)
 	if !ok {
@@ -116,24 +132,9 @@ func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t do
 		}
 		return
 	}
-	c.autoMu.Lock()
-	if c.auto.running == nil {
-		c.auto = autoSteps{running: map[string]bool{}, per: map[string]int{}}
-	}
-	// The limit is per step id across runs of one workflow.
-	limKey := t.Project + "/" + s.ID + "/" + s.Type
-	if c.auto.running[t.ID] || c.auto.per[limKey] >= s.ConcurrencyLimit() {
-		c.autoMu.Unlock()
+	done := c.auto.reserve(t, s)
+	if done == nil {
 		return
-	}
-	c.auto.running[t.ID] = true
-	c.auto.per[limKey]++
-	c.autoMu.Unlock()
-	done := func() {
-		c.autoMu.Lock()
-		delete(c.auto.running, t.ID)
-		c.auto.per[limKey]--
-		c.autoMu.Unlock()
 	}
 	// The lease covers the attempt plus a margin; the controller renews
 	// nothing, so an attempt that outlives it is a lost attempt.

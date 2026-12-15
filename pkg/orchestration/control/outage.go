@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -38,6 +39,11 @@ type hostOutage struct {
 
 // outageProbeTimeout bounds one probe: a mint plus one GET.
 const outageProbeTimeout = 45 * time.Second
+
+type outageTracker struct {
+	mu         sync.Mutex
+	byIdentity map[string]*hostOutage
+}
 
 // outageProbeKey is the off-pass call key of an identity's probe.
 func outageProbeKey(name string) string { return "outage\x00" + name }
@@ -83,27 +89,31 @@ func (c *Controller) noteIdentityError(ctx context.Context, name string, err err
 	}
 	line := outageLine(err)
 	now := c.now()
-	c.mu.Lock()
-	o, ok := c.outages[name]
-	if !ok {
-		if c.outages == nil {
-			c.outages = map[string]*hostOutage{}
-		}
-		o = &hostOutage{identity: name, since: now, reason: line, nextProbe: now.Add(c.opt.OutageProbe)}
-		c.outages[name] = o
-	}
-	o.pools, o.last = pools, line
-	c.mu.Unlock()
-	if !ok {
+	if c.outages.record(name, line, pools, now, c.opt.OutageProbe) {
 		c.log.WarnContext(ctx, "host outage: pools paused", "identity", name, "pools", pools, "err", line)
 	}
 }
 
-// poolOutaged reports whether pool is paused by a host outage.
-func (c *Controller) poolOutaged(pool string) bool {
+func (c *outageTracker) record(name, line string, pools []string, now time.Time, interval time.Duration) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, o := range c.outages {
+	if c.byIdentity == nil {
+		c.byIdentity = map[string]*hostOutage{}
+	}
+	o, ok := c.byIdentity[name]
+	if !ok {
+		o = &hostOutage{identity: name, since: now, reason: line, nextProbe: now.Add(interval)}
+		c.byIdentity[name] = o
+	}
+	o.pools, o.last = pools, line
+	return !ok
+}
+
+// poolOutaged reports whether pool is paused by a host outage.
+func (c *outageTracker) poolOutaged(pool string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, o := range c.byIdentity {
 		if slices.Contains(o.pools, pool) {
 			return true
 		}
@@ -114,14 +124,14 @@ func (c *Controller) poolOutaged(pool string) bool {
 // outageHold reports whether a step of t's pool is held up by a host
 // outage, and why. A failed close or a plain release of such a step is
 // not an attempt of the step's own: the caller hands it back uncounted.
-func (c *Controller) outageHold(t domain.Ticket) (string, bool) {
+func (c *outageTracker) outageHold(t domain.Ticket) (string, bool) {
 	if t.Kind != domain.KindStep || t.Pool == "" {
 		return "", false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, name := range slices.Sorted(maps.Keys(c.outages)) {
-		if o := c.outages[name]; slices.Contains(o.pools, t.Pool) {
+	for _, name := range slices.Sorted(maps.Keys(c.byIdentity)) {
+		if o := c.byIdentity[name]; slices.Contains(o.pools, t.Pool) {
 			return fmt.Sprintf("identity %s: %s", name, o.reason), true
 		}
 	}
@@ -148,17 +158,7 @@ func (c *Controller) releaseForOutage(ctx context.Context, cfg *config.Config, a
 // pass. A successful probe lifts the pause; a failed one waits another
 // OutageProbe.
 func (c *Controller) probeOutages(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	c.mu.Lock()
-	var due []string
-	for name, o := range c.outages {
-		if !now.Before(o.nextProbe) {
-			due = append(due, name)
-		}
-	}
-	c.mu.Unlock()
-	slices.Sort(due)
-	for _, name := range due {
+	for _, name := range c.outages.due(c.now()) {
 		key := outageProbeKey(name)
 		if v, ok := c.offTake(key); ok {
 			err, _ := v.(error)
@@ -175,24 +175,45 @@ func (c *Controller) probeOutages(ctx context.Context, cfg *config.Config) {
 }
 
 // probed records a probe's result.
-func (c *Controller) probed(ctx context.Context, name string, err error) {
+func (c *outageTracker) due(now time.Time) []string {
 	c.mu.Lock()
-	o, ok := c.outages[name]
+	var due []string
+	for name, o := range c.byIdentity {
+		if !now.Before(o.nextProbe) {
+			due = append(due, name)
+		}
+	}
+	c.mu.Unlock()
+	slices.Sort(due)
+	return due
+}
+
+func (c *Controller) probed(ctx context.Context, name string, err error) {
+	o, ok := c.outages.complete(name, err, c.now(), c.opt.OutageProbe)
 	if !ok {
-		c.mu.Unlock()
 		return
 	}
 	if err != nil {
-		o.last = outageLine(err)
-		o.nextProbe = c.now().Add(c.opt.OutageProbe)
-		c.mu.Unlock()
 		c.log.InfoContext(ctx, "host outage: probe failed", "identity", name, "err", o.last)
 		return
 	}
-	delete(c.outages, name)
-	since, pools := o.since, o.pools
-	c.mu.Unlock()
-	c.log.InfoContext(ctx, "host outage over: pools resume", "identity", name, "pools", pools, "paused_for", c.now().Sub(since))
+	c.log.InfoContext(ctx, "host outage over: pools resume", "identity", name, "pools", o.pools, "paused_for", c.now().Sub(o.since))
+}
+
+func (c *outageTracker) complete(name string, err error, now time.Time, interval time.Duration) (hostOutage, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := c.byIdentity[name]
+	if o == nil {
+		return hostOutage{}, false
+	}
+	if err != nil {
+		o.last = outageLine(err)
+		o.nextProbe = now.Add(interval)
+	} else {
+		delete(c.byIdentity, name)
+	}
+	return *o, true
 }
 
 // probeIdentity mints a fresh token for identity name and uses it: GET
@@ -220,42 +241,44 @@ func (c *Controller) probeIdentity(ctx context.Context, cfg *config.Config, name
 }
 
 // probeOutageNow makes the identity's probe due on the next pass.
-func (c *Controller) probeOutageNow(name string) error {
+func (c *outageTracker) probeOutageNow(name string, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	o, ok := c.outages[name]
+	o, ok := c.byIdentity[name]
 	if !ok {
 		return fmt.Errorf("%w: no host outage for identity %q", domain.ErrConflict, name)
 	}
-	o.nextProbe = c.now()
+	o.nextProbe = now
 	return nil
 }
 
 // clearOutages lifts the pause on pool, or on every pool when pool is "".
 // An outage left with no pools is over.
-func (c *Controller) clearOutages(pool string) {
+func (c *outageTracker) clearOutages(pool string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for name, o := range c.outages {
+	for name, o := range c.byIdentity {
 		if pool == "" {
-			delete(c.outages, name)
+			delete(c.byIdentity, name)
 			continue
 		}
 		o.pools = slices.DeleteFunc(o.pools, func(p string) bool { return p == pool })
 		if len(o.pools) == 0 {
-			delete(c.outages, name)
+			delete(c.byIdentity, name)
 		}
 	}
 }
 
-// outageStatusLocked lists the paused pools for pool list. c.mu is held.
-func (c *Controller) outageStatusLocked() map[string]rpc.PoolOutage {
-	if len(c.outages) == 0 {
+// status lists the paused pools for pool list.
+func (c *outageTracker) status() map[string]rpc.PoolOutage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.byIdentity) == 0 {
 		return nil
 	}
 	out := map[string]rpc.PoolOutage{}
-	for _, name := range slices.Sorted(maps.Keys(c.outages)) {
-		o := c.outages[name]
+	for _, name := range slices.Sorted(maps.Keys(c.byIdentity)) {
+		o := c.byIdentity[name]
 		for _, p := range o.pools {
 			if _, dup := out[p]; !dup {
 				out[p] = rpc.PoolOutage{Identity: name, Reason: o.last, Since: o.since, NextProbe: o.nextProbe}
@@ -265,12 +288,14 @@ func (c *Controller) outageStatusLocked() map[string]rpc.PoolOutage {
 	return out
 }
 
-// outageHealthLocked is the attention rows' view: one per identity,
-// however many pools and steps it holds up. c.mu is held.
-func (c *Controller) outageHealthLocked() []attention.Outage {
+// health is the attention rows' view: one per identity,
+// however many pools and steps it holds up.
+func (c *outageTracker) health() []attention.Outage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var out []attention.Outage
-	for _, name := range slices.Sorted(maps.Keys(c.outages)) {
-		o := c.outages[name]
+	for _, name := range slices.Sorted(maps.Keys(c.byIdentity)) {
+		o := c.byIdentity[name]
 		out = append(out, attention.Outage{Identity: name, Pools: slices.Clone(o.pools), Why: o.last, Since: o.since})
 	}
 	return out

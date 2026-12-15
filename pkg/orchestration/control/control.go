@@ -155,12 +155,12 @@ type Controller struct {
 	started        time.Time // base for cron triggers that never fired
 	ctx            context.Context
 	cancel         context.CancelFunc
-	mu             sync.Mutex
+	configHealthMu sync.Mutex
 	super          supervisor
 	sched          scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
-	outages map[string]*hostOutage
+	outages outageTracker
 	// inboxPrunedAt is the last inbox prune (#321); housekeeping-only state.
 	inboxPrunedAt time.Time
 	// syncPrunedAt is the last guard/desk handler journal prune.
@@ -288,10 +288,7 @@ type Controller struct {
 	lockWaitHook func()
 	// runMu serializes run start (key dedup) and run state changes.
 	runMu sync.Mutex
-	// autoMu guards auto, the command and http step attempts running in
-	// this process (#396).
-	autoMu sync.Mutex
-	auto   autoSteps
+	auto  autoSteps
 	// events fans store changes out to events.subscribe.
 	events *eventstream.Hub
 	// subSource reads GitHub threads; nil means gh (tests set a fake).

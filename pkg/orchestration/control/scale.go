@@ -134,7 +134,7 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		apply("uncordon", plan.Uncordon, nil)
 		// Backoff (rate limit), a crash-loop pause, a host outage and spawn
 		// quarantine block scale up only: they never cordon.
-		if plan.Start > 0 && !backingOff[name] && !c.sched.poolPaused(name, c.now()) && !c.poolOutaged(name) {
+		if plan.Start > 0 && !backingOff[name] && !c.sched.poolPaused(name, c.now()) && !c.outages.poolOutaged(name) {
 			starts.Request(name, p.Priority, plan.Start, c.slotCapacity(ctx, cfg, name), keys)
 		}
 	}
