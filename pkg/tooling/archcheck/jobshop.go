@@ -88,6 +88,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/storage/store/postgres/pgdb", Target: "storage/store/postgres/pgdb", Family: "store", Child: "JOB-173"},
 		{Pkg: "./pkg/storage/store/storerules", Target: "storage/store/storerules (I/O-free rules both backends share)", Family: "store", Child: "JOB-173"},
 		{Pkg: "./pkg/storage/store/storemigrate", Target: "storage/store/storemigrate", Family: "store", Child: "JOB-173"},
+		{Pkg: "./pkg/testutil", Target: "stay", Family: "tooling", Child: "-", Harness: true},
 		{Pkg: "./pkg/storage/store/storetest", Target: "storage/store/storetest", Family: "store", Child: "JOB-173", Harness: true},
 		{Pkg: "./pkg/storage/store/writekey", Target: "storage/store/writekey (a store collection; control is the only caller)", Family: "store", Child: "JOB-173"},
 
