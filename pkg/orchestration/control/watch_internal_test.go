@@ -145,7 +145,6 @@ func TestConfigWatchFollowsNewPack(t *testing.T) {
 	cfgFile := filepath.Join(dir, "pack.cue")
 	testutil.WriteText(t, cfgFile, `package watch
 import (
-"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
  ppack "jobshop.test/watch/p"
  qpack "jobshop.test/watch/q"
 )
