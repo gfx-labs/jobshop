@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
+
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -288,7 +290,7 @@ func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
 	if err != nil {
 		return
 	}
-	state, err := c.batchState(ctx, f.State, kids)
+	state, err := workflow.BatchState(f.State, kids, func(id string) ([]domain.Ticket, error) { return store.Children(ctx, c.store, id) })
 	if err != nil || state == f.State {
 		return
 	}
@@ -308,58 +310,6 @@ func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
 		}
 	}
 	c.log.InfoContext(ctx, "batch state", "batch", batchID, "key", f.Key, "state", state)
-}
-
-// batchProgress folds member runs in order so we stop reading steps once activity is known.
-type batchProgress struct {
-	members, done       int
-	started, needsHuman bool
-}
-
-func (b batchProgress) decision(cur string) string {
-	switch {
-	case b.members == 0:
-		return cur
-	case b.done == b.members:
-		return domain.BatchDone
-	case b.needsHuman:
-		return domain.BatchNeedsHuman
-	case b.started:
-		return domain.BatchRunning
-	default:
-		return domain.BatchOpen
-	}
-}
-
-func (c *Controller) batchState(ctx context.Context, cur string, kids []domain.Ticket) (string, error) {
-	progress := batchProgress{started: cur != domain.BatchOpen}
-	for _, k := range kids {
-		if k.Kind != domain.KindRun {
-			continue
-		}
-		rf, err := domain.DecodeFields[domain.RunFields](k)
-		if err != nil {
-			return "", err
-		}
-		progress.members++
-		if k.Status == domain.StatusClosed {
-			if rf.State != domain.RunDone {
-				return domain.BatchFailed, nil
-			}
-			progress.done++
-			progress.started = true
-		} else if rf.State == domain.RunNeedsHuman {
-			progress.needsHuman = true
-		}
-		if !progress.started {
-			steps, err := store.Children(ctx, c.store, k.ID)
-			if err != nil {
-				return "", err
-			}
-			progress.started = slices.ContainsFunc(steps, func(s domain.Ticket) bool { return s.Status != domain.StatusOpen || s.Holder != "" })
-		}
-	}
-	return progress.decision(cur), nil
 }
 
 // runBatchEvent derives the state of the batch a run belongs to, if any.

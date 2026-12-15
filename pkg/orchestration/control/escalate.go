@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
+
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -81,7 +83,7 @@ func (c *Controller) checkRunState(ctx context.Context, cfg *config.Config, runI
 	if err != nil {
 		return run
 	}
-	switch runDecision(f, steps) {
+	switch workflow.RunDecision(f, steps) {
 	case domain.RunNeedsHuman:
 		c.escalateRun(ctx, cfg, runID)
 	case domain.RunDone:

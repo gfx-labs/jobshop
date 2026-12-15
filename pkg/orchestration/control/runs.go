@@ -351,7 +351,7 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 		if s.When != nil {
 			// Held until checkRun decides: open it, or close it skipped.
 			stepF.When = &domain.StepWhen{Step: s.When.Step, Outcome: s.When.Outcome}
-			nt.DeferUntil = gateHold
+			nt.DeferUntil = workflow.GateHold()
 		}
 		if err := appendStep(&g, nt, stepF, stepIDs, p.After); err != nil {
 			return store.Graph{}, err
@@ -408,11 +408,6 @@ func stepProject(cfg *config.Config, s config.Step) string {
 	return cfg.DefaultProject
 }
 
-// gateHold is the defer_until of a step with a when condition until its
-// needs finish (#385): far enough out that nothing claims it, and inside
-// int64 nanoseconds (JOB-58).
-var gateHold = time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)
-
 // gateSteps opens or skips gated steps whose needs have all finished,
 // repeating while a skip unblocks more. It returns the run's steps as the
 // last read saw them, so the caller need not read them again; nil when
@@ -425,50 +420,28 @@ func (c *Controller) gateSteps(ctx context.Context, runID string) []domain.Ticke
 		if err != nil {
 			return nil
 		}
-		byID := map[string]domain.Ticket{}
-		fields := map[string]domain.StepFields{}
-		for _, s := range steps {
-			if f, err := domain.DecodeFields[domain.StepFields](s); err == nil {
-				byID[f.Step], fields[f.Step] = s, f
-			}
-		}
-		acted := false
-		for name, f := range fields {
-			s := byID[name]
-			if f.When == nil || s.Status == domain.StatusClosed || !s.DeferUntil.Equal(gateHold) {
-				continue
-			}
-			ready := true
-			for _, n := range f.Needs {
-				if !domain.StepFinished(byID[n]) {
-					ready = false
-				}
-			}
-			if !ready {
-				continue
-			}
-			gate := byID[f.When.Step]
-			if gate.Resolution == "done" && fields[f.When.Step].Outcome == f.When.Outcome {
-				var zero time.Time
-				if _, err := c.store.Update(ctx, "controller", s.ID, store.Update{DeferUntil: &zero}); err != nil {
-					c.log.ErrorContext(ctx, "open gated step", "step", s.ID, "err", err)
-					return nil
-				}
-				c.log.InfoContext(ctx, "gated step opened", "run", runID, "step", name)
-			} else {
-				if _, err := store.Close(ctx, c.store, "controller", s.ID, nil, domain.StepSkipped); err != nil {
-					c.log.ErrorContext(ctx, "skip step", "step", s.ID, "err", err)
-					return nil
-				}
-				_, _ = store.AddComment(ctx, c.store, "controller", s.ID, fmt.Sprintf("Skipped: step %s outcome %q, wanted %q.",
-					f.When.Step, fields[f.When.Step].Outcome, f.When.Outcome))
-
-				c.log.InfoContext(ctx, "step skipped", "run", runID, "step", name)
-			}
-			acted = true
-		}
-		if !acted {
+		decisions := workflow.Gates(steps)
+		if len(decisions) == 0 {
 			return steps
+		}
+		for _, d := range decisions {
+			if d.Open {
+				var zero time.Time
+				if _, err := c.store.Update(ctx, "controller", d.ID, store.Update{DeferUntil: &zero}); err != nil {
+					c.log.ErrorContext(ctx, "open gated step", "step", d.ID, "err", err)
+					return nil
+				}
+				c.log.InfoContext(ctx, "gated step opened", "run", runID, "step", d.Name)
+			} else {
+				if _, err := store.Close(ctx, c.store, "controller", d.ID, nil, domain.StepSkipped); err != nil {
+					c.log.ErrorContext(ctx, "skip step", "step", d.ID, "err", err)
+					return nil
+				}
+				_, _ = store.AddComment(ctx, c.store, "controller", d.ID, fmt.Sprintf("Skipped: step %s outcome %q, wanted %q.",
+					d.Source, d.Outcome, d.Want))
+
+				c.log.InfoContext(ctx, "step skipped", "run", runID, "step", d.Name)
+			}
 		}
 	}
 	return nil
@@ -830,7 +803,7 @@ func (c *Controller) completeRun(ctx context.Context, runID string) {
 		return
 	}
 	steps, err := store.Children(ctx, c.store, runID)
-	if err != nil || runDecision(f, steps) != domain.RunDone {
+	if err != nil || workflow.RunDecision(f, steps) != domain.RunDone {
 		return
 	}
 	if _, err := c.setRunState(ctx, "controller", t, f, domain.RunDone, "done"); err != nil {
@@ -882,40 +855,8 @@ func (c *Controller) checkRunBatch(ctx context.Context, cfg *config.Config, runs
 		}
 	}
 	for _, r := range runs {
-		if err != nil || runNeedsCheck(r, byRun[r.ID]) {
+		if err != nil || workflow.RunNeedsCheck(r, byRun[r.ID]) {
 			c.checkRunState(ctx, cfg, r.ID)
 		}
 	}
-}
-
-func runNeedsCheck(run domain.Ticket, steps []domain.Ticket) bool {
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	if err != nil || f.State != domain.RunRunning {
-		return true // includes needs_human runs whose escalation may be missing
-	}
-	return runDecision(f, steps) != "" || slices.ContainsFunc(steps, func(s domain.Ticket) bool {
-		return (s.Status != domain.StatusClosed && s.DeferUntil.Equal(gateHold)) || retryAttempt(s) > 0
-	})
-}
-
-// runDecision is shared by the sweep snapshot and the synchronous step path.
-// An empty decision leaves the run alone. Hooks own automated completion.
-func runDecision(f domain.RunFields, steps []domain.Ticket) string {
-	if f.State == domain.RunNeedsHuman {
-		return domain.RunNeedsHuman
-	}
-	if f.State != domain.RunRunning {
-		return ""
-	}
-	finished := len(steps) > 0 && f.Automation == nil
-	for _, step := range steps {
-		if domain.StepExhausted(step) {
-			return domain.RunNeedsHuman
-		}
-		finished = finished && domain.StepFinished(step)
-	}
-	if finished {
-		return domain.RunDone
-	}
-	return ""
 }
