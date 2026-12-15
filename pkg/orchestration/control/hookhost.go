@@ -146,7 +146,7 @@ func (c *Controller) stopFailedRun(ctx context.Context, id, hookErr, comment str
 	}
 	c.recordRunFinding(ctx, nt, f)
 	// A run wait reads the state: wake the waits on this run (#679).
-	c.wakeWaitsSubjects(workflow.RunSubject(t.ID))
+	c.waits.Subjects(workflow.RunSubject(t.ID))
 	return true
 }
 
@@ -164,7 +164,7 @@ func (h hookHost) HookApplied(ctx context.Context, in hooks.Invocation) {
 		return
 	}
 	c := h.c
-	c.wakeWaitsSubjects(workflow.RunSubject(in.Run))
+	c.waits.Subjects(workflow.RunSubject(in.Run))
 	if run, err := c.store.Get(ctx, in.Run); err == nil && run.Status == domain.StatusClosed {
 		c.removeRunDir(run.ID)
 	}

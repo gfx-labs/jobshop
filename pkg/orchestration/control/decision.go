@@ -83,7 +83,7 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 	if plan.HasIssue {
 		undeferred = c.undeferWaiting(ctx, t, plan, sc.actor)
 	}
-	c.wakeWaits()
+	c.waits.All()
 	return rpc.DecisionResolveResult{Ticket: closed, Undeferred: undeferred}, nil
 }
 

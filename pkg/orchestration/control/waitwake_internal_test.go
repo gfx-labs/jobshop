@@ -29,8 +29,6 @@ import (
 func TestWaitWebhookResume(t *testing.T) {
 	t.Parallel()
 	c, clk, prs, threads := waitController(t)
-	c.waitSource, c.subSource = prs, threads
-	c.waitWake = make(chan struct{}, 1)
 	ctx := t.Context()
 	sess := mkSession(t, c)
 	step := devTask(t, c, "implement")
@@ -46,16 +44,12 @@ func TestWaitWebhookResume(t *testing.T) {
 	require.NoError(t, err)
 	// The pump's first full pass is the startup reconcile; drop the wake
 	// waitAdd queued so only the webhook can wake it below.
-	c.waitWakes.Take()
-	select {
-	case <-c.waitWake:
-	default:
-	}
+	c.waits.Take()
 
 	pctx, cancel := context.WithCancel(ctx)
 	c.ctx = pctx
 	t.Cleanup(func() { cancel(); c.wg.Wait(); c.queue().CloseSpool() })
-	c.wg.Go(c.pumpWaits)
+	c.wg.Go(func() { c.waits.Run(c.ctx, c.waitHost(prs, threads)) })
 	c.wg.Go(c.pumpDrain)
 	// Both pumps parked on their timers: the first full pass is done.
 	require.True(t, clk.WaitFor(2, ctx.Done()))
@@ -141,12 +135,12 @@ func TestWaitWakeTargeted(t *testing.T) {
 		return tk
 	}
 	five, six := park(5), park(6)
-	c.waitWakes.Take()
+	c.waits.Take()
 
-	c.wakeWaitsFor([]domain.InboxItem{{Source: "github", RepoOrTeam: "Acme/Widget", Number: 5}})
-	w := c.waitWakes.Take()
+	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "github", RepoOrTeam: "Acme/Widget", Number: 5}})
+	w := c.waits.Take()
 	assert.False(t, w.All)
-	c.pollWaitsOn(ctx, prs, threads, w.Subjects)
+	c.waits.Reconcile(ctx, c.waitHost(prs, threads), w)
 	assert.Nil(t, waitOf(mustGet(t, c, five.ID)), "PR 5's wait evaluated and cleared")
 	assert.NotNil(t, waitOf(mustGet(t, c, six.ID)), "PR 6's wait not evaluated")
 
@@ -155,25 +149,31 @@ func TestWaitWakeTargeted(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.setRunState(ctx, "controller", run, f, domain.RunDone, "")
 	require.NoError(t, err)
-	assert.True(t, c.waitWakes.Take().Subjects[workflow.RunSubject(run.ID)], "run state change wakes its waits")
+	assert.True(t, c.waits.Take().Subjects[workflow.RunSubject(run.ID)], "run state change wakes its waits")
 
-	c.wakeWaitsFor([]domain.InboxItem{{Source: "github", RepoOrTeam: "acme/widget"}})
-	assert.True(t, c.waitWakes.Take().Subjects[workflow.RepoSubject("acme/widget")], "an event with no number names the repo")
+	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "github", RepoOrTeam: "acme/widget"}})
+	assert.True(t, c.waits.Take().Subjects[workflow.RepoSubject("acme/widget")], "an event with no number names the repo")
 
-	c.wakeWaitsFor([]domain.InboxItem{{Source: "generic"}})
-	assert.True(t, c.waitWakes.Take().All, "an item with no subject wakes a full pass")
+	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "generic"}})
+	assert.True(t, c.waits.Take().All, "an item with no subject wakes a full pass")
 }
 
 // TestWaitNextTime (#679): the pump sleeps until the earliest time
 // condition, not the whole interval.
 func TestWaitNextTime(t *testing.T) {
 	t.Parallel()
-	c, clk, _, _ := waitController(t)
+	c, clk, prs, threads := waitController(t)
 	at := clk.now().Add(30 * time.Second)
 	tk := devTask(t, c, "t")
 	_, err := c.waitAdd(t.Context(), scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "later", Conds: []domain.WaitCond{{Type: domain.WaitTime, At: at}}})
 	require.NoError(t, err)
-	assert.Equal(t, 30*time.Second, c.untilNextTime(t.Context()))
+	c.waits.Take() // Drop the park wake so only the timer can run a second pass.
+	ctx := t.Context()
+	c.wg.Go(func() { c.waits.Run(ctx, c.waitHost(prs, threads)) })
+	require.True(t, clk.WaitFor(1, ctx.Done()))
+	require.NotNil(t, waitOf(mustGet(t, c, tk.ID)))
+	clk.advance(30 * time.Second)
+	untilCommit(t, c, func() bool { return waitOf(mustGet(t, c, tk.ID)) == nil }, "time condition clears before the poll interval")
 }
 
 // TestWaitStaleSnapshot (JOB-144): a decision made from a wait snapshot
@@ -192,26 +192,25 @@ func TestWaitStaleSnapshot(t *testing.T) {
 		require.NoError(t, err)
 	}
 	park("first")
-	stale := mustGet(t, c, tk.ID)
-
-	// Another actor clears the wait and parks a new one after the pass
-	// listed the ticket.
-	_, err := c.waitClear(ctx, admin, rpc.WaitClearParams{ID: tk.ID, Reason: "by hand"})
-	require.NoError(t, err)
-	park("second")
-
-	// The pass read green checks for the stale snapshot: clearing the new
-	// wait on that observation would be wrong.
-	pass := c.newWaitPass(prs, threads)
-	err = c.evalWait(ctx, pass, stale)
-	require.ErrorIs(t, err, domain.ErrConflict)
-	w := waitOf(mustGet(t, c, tk.ID))
-	require.NotNil(t, w, "the newer wait is untouched")
-	assert.Equal(t, "second", w.Reason)
-
-	// The next pass evaluates the current wait.
-	c.pollWaits(ctx, prs, threads)
-	assert.Nil(t, waitOf(mustGet(t, c, tk.ID)))
+	c.waits.Take() // Only the second park can wake the startup pass.
+	pctx, cancel := context.WithTimeout(ctx, commitBound)
+	defer cancel()
+	h := c.waitHost(prs, threads)
+	h.Apply = func(ctx context.Context, snapshot domain.Ticket, w *domain.Wait, d workflow.Decision) error {
+		if w.Reason == "first" {
+			// Replace the wait after observing green checks but before the write.
+			_, err := c.waitClear(ctx, admin, rpc.WaitClearParams{ID: tk.ID, Reason: "by hand"})
+			require.NoError(t, err)
+			park("second")
+			require.ErrorIs(t, c.applyWait(ctx, snapshot, w, d), domain.ErrConflict)
+			return nil
+		}
+		require.Equal(t, "second", w.Reason, "the newer wait is untouched")
+		defer cancel()
+		return c.applyWait(ctx, snapshot, w, d)
+	}
+	c.waits.Run(pctx, h)
+	assert.Nil(t, waitOf(mustGet(t, c, tk.ID)), "the wake during the pass triggers a fresh evaluation without a timer")
 }
 
 // fakeLinearWait serves Linear issue contexts by key.
@@ -239,9 +238,11 @@ func TestWaitEventKinds(t *testing.T) {
 	t.Parallel()
 	c, _, prs, threads := waitController(t)
 	lin := &fakeLinearWait{is: map[string]linear.Context{}}
-	c.linearWait = lin
 	c.opt.Commit = "dddd0000"
 	ctx := t.Context()
+	h := c.waitHost(prs, threads)
+	h.Sources.Linear = lin
+	poll := func() { c.waits.Reconcile(ctx, h, workflow.Pending{All: true}) }
 	admin := scope{admin: true, actor: "admin"}
 	lin.set("ENG-1", "In Progress", "started", "Blocked")
 
@@ -259,7 +260,7 @@ func TestWaitEventKinds(t *testing.T) {
 	lb := park("label", domain.WaitCond{Type: domain.WaitLinearLabel, Thread: "ENG-1", Label: "blocked", Absent: true})
 
 	prs.issues["compare:aaaa1111...dddd0000"] = "behind"
-	c.pollWaits(ctx, prs, threads)
+	poll()
 	assert.Empty(t, readyIDs(t, c), "nothing holds yet")
 	// #716: an unmet condition's note must not read as met.
 	assert.Equal(t, "deployed dddd000 does not contain aaaa111 yet", waitOf(mustGet(t, c, dep.ID)).Conds[0].Note)
@@ -267,7 +268,7 @@ func TestWaitEventKinds(t *testing.T) {
 
 	prs.issues["tag:acme/widget@v1.2.3"] = ""
 	prs.issues["compare:aaaa1111...dddd0000"] = "ahead"
-	c.pollWaits(ctx, prs, threads)
+	poll()
 	assert.ElementsMatch(t, []string{tag.ID, dep.ID}, readyIDs(t, c))
 	cs := mustComments(t, c, dep.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "deployed dddd000 contains aaaa111")
@@ -275,12 +276,12 @@ func TestWaitEventKinds(t *testing.T) {
 	_, err := c.store.Update(ctx, "controller", run.ID, store.Update{Fields: json.RawMessage(`{"workflow":"w","state":"done"}`)})
 	require.NoError(t, err)
 	lin.set("ENG-1", "Done", "completed", "Blocked")
-	c.pollWaits(ctx, prs, threads)
+	poll()
 	assert.ElementsMatch(t, []string{tag.ID, dep.ID, rn.ID, st.ID}, readyIDs(t, c), "state matches the type, case-insensitive")
 	assert.NotNil(t, waitOf(mustGet(t, c, lb.ID)), "label still present")
 
 	lin.set("ENG-1", "Done", "completed")
-	c.pollWaits(ctx, prs, threads)
+	poll()
 	assert.Nil(t, waitOf(mustGet(t, c, lb.ID)))
 }
 
@@ -389,9 +390,9 @@ func parkOnQuestion(t *testing.T, c *Controller, step, sess domain.Ticket, q dom
 // pumpQuestionWake runs what the wait pump does after a targeted wake.
 func pumpQuestionWake(t *testing.T, c *Controller, prs *fakePRs, ths *fakeThreads) {
 	t.Helper()
-	w := c.waitWakes.Take()
+	w := c.waits.Take()
 	require.False(t, w.All)
-	c.pollWaitsOn(t.Context(), prs, ths, w.Subjects)
+	c.waits.Reconcile(t.Context(), c.waitHost(prs, ths), w)
 }
 
 // TestWaitQuestionAnswered (JOB-202): a step parks on its question with
@@ -407,7 +408,7 @@ func TestWaitQuestionAnswered(t *testing.T) {
 	require.NotNil(t, waitOf(got))
 	assert.Equal(t, domain.StatusOpen, got.Status)
 	assert.Empty(t, readyIDs(t, c), "parked")
-	c.waitWakes.Take()
+	c.waits.Take()
 
 	// A full pass with the question open changes nothing.
 	c.pollWaits(ctx, prs, threads)
@@ -415,9 +416,9 @@ func TestWaitQuestionAnswered(t *testing.T) {
 
 	_, err := c.answerQuestion(ctx, scope{admin: true, actor: "admin"}, rpc.AnswerParams{ID: q.ID, Text: "approved, go ahead"})
 	require.NoError(t, err)
-	w := c.waitWakes.Take()
+	w := c.waits.Take()
 	assert.True(t, w.Subjects[workflow.QuestionSubject(q.ID)], "closing the question wakes its waits")
-	c.pollWaitsOn(ctx, prs, threads, w.Subjects)
+	c.waits.Reconcile(ctx, c.waitHost(prs, threads), w)
 	got = mustGet(t, c, step.ID)
 	assert.Nil(t, waitOf(got))
 	assert.Equal(t, sess.ID, got.Holder, "resume hands the step to the parking session")
@@ -443,7 +444,7 @@ func TestWaitQuestionAny(t *testing.T) {
 	prs.set(recPR, `[[]]`, `[]`)
 	step, sess, q := questionStep(t, c, false)
 	parkOnQuestion(t, c, step, sess, q, domain.WaitCond{Type: domain.WaitPR, Repo: "acme/widget", PR: 5, State: "head_changed"})
-	c.waitWakes.Take()
+	c.waits.Take()
 	c.pollWaits(ctx, prs, threads)
 	w := waitOf(mustGet(t, c, step.ID))
 	require.NotNil(t, w, "neither holds")
@@ -469,7 +470,7 @@ func TestWaitQuestionDismissed(t *testing.T) {
 	for _, resolution := range []string{"dismissed", "cancelled", "withdrawn"} {
 		step, sess, q := questionStep(t, c, false)
 		parkOnQuestion(t, c, step, sess, q)
-		c.waitWakes.Take()
+		c.waits.Take()
 		if resolution == "withdrawn" {
 			// The asked ticket going away withdraws the question.
 			c.closeDerived(ctx, q, resolutionWithdrawn, "asked ticket closed", true)
@@ -516,7 +517,7 @@ func TestWaitQuestionValidate(t *testing.T) {
 
 	_, err := c.answerQuestion(ctx, admin, rpc.AnswerParams{ID: q.ID, Text: "done"})
 	require.NoError(t, err)
-	c.waitWakes.Take()
+	c.waits.Take()
 	require.NoError(t, add(sessScope(sess), q.ID))
 	require.NotNil(t, waitOf(mustGet(t, c, step.ID)))
 	c.pollWaits(ctx, prs, threads)
@@ -539,7 +540,7 @@ func TestReportWaitingWait(t *testing.T) {
 	assert.Equal(t, sess.ID, w.Session)
 	assert.Empty(t, got.Holder, "released")
 	assert.Equal(t, domain.StatusOpen, got.Status)
-	c.waitWakes.Take() // the park queued a full pass
+	c.waits.Take() // the park queued a full pass
 
 	_, err := c.answerQuestion(ctx, scope{admin: true, actor: "admin"}, rpc.AnswerParams{ID: q.ID, Text: "yes"})
 	require.NoError(t, err)

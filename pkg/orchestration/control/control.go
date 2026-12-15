@@ -34,6 +34,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
@@ -267,15 +268,7 @@ type Controller struct {
 	// poll-triggered passes, so a thread's news is never delivered out
 	// of order.
 	dispatchMu sync.Mutex
-	// waitSource reads PR state for waits; nil means gh (#381). waitWake
-	// asks for a pass now; waitMu serializes passes.
-	waitSource workflow.Source
-	// linearWait reads Linear issues for linear.* waits; nil means live.
-	linearWait linearWaitSource
-	waitWake   chan struct{}
-	waitMu     sync.Mutex
-	// waitWakes is what a wake asked of the wait pump (#679).
-	waitWakes workflow.Wakes
+	waits      workflow.WaitPump
 	// activitySrc reads GitHub and Linear activity; nil means live APIs
 	// (tests set a fake).
 	activitySrc activity.Source
@@ -378,7 +371,6 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 		probe:  probe,
 		super:  newSupervisor(), sched: newScheduler(),
 		minter:        identity.NewMinter(),
-		waitWake:      make(chan struct{}, 1),
 		events:        ev,
 		configSwapped: make(chan struct{}, 1),
 	}
@@ -422,7 +414,7 @@ func (c *Controller) serve() error {
 	c.wg.Go(c.watcher.run)
 	c.wg.Go(func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) })
 	c.wg.Go(c.pumpSubscriptions)
-	c.wg.Go(c.pumpWaits)
+	c.wg.Go(func() { c.waits.Run(c.ctx, c.waitHost(github.CLI{}, c.threadSrc())) })
 	c.wg.Go(func() { c.activitySvc().Run(c.ctx, c.activitySource()) })
 	c.wg.Go(c.pumpDrain)
 	c.wg.Go(c.pumpReconcile)
