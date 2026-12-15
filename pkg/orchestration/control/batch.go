@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 
@@ -24,34 +23,6 @@ import (
 // defaultBatchWorkflow is the workflow each member run starts.
 const defaultBatchWorkflow = "pr-work"
 
-// parseOrder turns "a>b>c" chains into [a b] [b c] pairs. Every issue named
-// must be in issues.
-func parseOrder(order, issues []string) ([][2]string, error) {
-	var pairs [][2]string
-	for _, chain := range order {
-		parts := strings.Split(chain, ">")
-		if len(parts) < 2 {
-			return nil, fmt.Errorf("%w: order %q: want a>b", domain.ErrInvalid, chain)
-		}
-		for i := range parts {
-			parts[i] = strings.TrimSpace(parts[i])
-			if !slices.Contains(issues, parts[i]) {
-				return nil, fmt.Errorf("%w: order %q: issue %q is not in the batch", domain.ErrInvalid, chain, parts[i])
-			}
-		}
-		for i := 1; i < len(parts); i++ {
-			if parts[i-1] == parts[i] {
-				return nil, fmt.Errorf("%w: order %q: issue %s after itself", domain.ErrInvalid, chain, parts[i])
-			}
-			p := [2]string{parts[i-1], parts[i]}
-			if !slices.Contains(pairs, p) {
-				pairs = append(pairs, p)
-			}
-		}
-	}
-	return pairs, nil
-}
-
 // batchMember is one issue's run while a start is being planned.
 type batchMember struct {
 	id, first, last string
@@ -63,24 +34,11 @@ type batchMember struct {
 func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartParams) (any, error) {
 	// Scope is checked per member by planRun, as for run.start: the
 	// planner is a session and starts batches in its own project.
-	if p.Key == "" {
-		return nil, fmt.Errorf("%w: batch: key is required", domain.ErrInvalid)
-	}
-	if len(p.Issues) == 0 {
-		return nil, fmt.Errorf("%w: batch: issues are required", domain.ErrInvalid)
-	}
-	issues := make([]string, len(p.Issues))
-	for i, n := range p.Issues {
-		n = strings.TrimPrefix(strings.TrimSpace(n), "#")
-		if n == "" || slices.Contains(issues[:i], n) {
-			return nil, fmt.Errorf("%w: batch: empty or repeated issue %q", domain.ErrInvalid, p.Issues[i])
-		}
-		issues[i] = n
-	}
-	pairs, err := parseOrder(p.Order, issues)
+	fields, err := workflow.PlanBatch(p.Key, p.Issues, p.Order)
 	if err != nil {
 		return nil, err
 	}
+	issues := fields.Issues
 	workflow := cmp.Or(p.Workflow, defaultBatchWorkflow)
 	cfg := c.config()
 	issueVar := cmp.Or(cfg.Workflows[workflow].Issue, "issue")
@@ -111,7 +69,7 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 	if err != nil {
 		return nil, err
 	}
-	bf, err := json.Marshal(domain.BatchFields{Key: p.Key, Issues: issues, Order: pairs, State: domain.BatchOpen})
+	bf, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +120,7 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 			return nil, err
 		}
 	}
-	for _, pr := range pairs {
+	for _, pr := range fields.Order {
 		a, b := members[pr[0]], members[pr[1]]
 		if dynamic {
 			g.Edges = append(g.Edges, domain.Edge{From: b.id, To: a.id, Kind: domain.EdgeBlocks})
@@ -243,19 +201,9 @@ func (c *Controller) batchResult(ctx context.Context, b domain.Ticket) (rpc.Batc
 	if err != nil {
 		return res, err
 	}
-	f, err := domain.DecodeFields[domain.BatchFields](b)
-	if err != nil {
+	if err := workflow.OrderMembers(b, kids); err != nil {
 		return res, err
 	}
-	rank := func(t domain.Ticket) int {
-		if rf, err := domain.DecodeFields[domain.RunFields](t); err == nil {
-			if i := slices.Index(f.Issues, strings.TrimPrefix(rf.Key, "issue-")); i >= 0 {
-				return i
-			}
-		}
-		return len(f.Issues)
-	}
-	slices.SortStableFunc(kids, func(x, y domain.Ticket) int { return rank(x) - rank(y) })
 	for _, k := range kids {
 		if k.Kind != domain.KindRun {
 			continue
@@ -346,54 +294,12 @@ func (c *Controller) batchShow(ctx context.Context, sc scope, p rpc.IDParams) (a
 	if err != nil {
 		return nil, err
 	}
-	return res, c.batchBlocked(ctx, &res)
-}
-
-// batchBlocked fills BlockedBy: for each member run, the issues of other
-// members whose open steps block the run's current step.
-func (c *Controller) batchBlocked(ctx context.Context, res *rpc.BatchResult) error {
-	issueOf := map[string]string{} // open step id -> issue
-	for _, r := range res.Runs {
-		rf, err := domain.DecodeFields[domain.RunFields](r.Run)
-		if err != nil {
-			return err
-		}
-		for _, s := range r.Steps {
-			if s.Status != domain.StatusClosed {
-				issueOf[s.ID] = strings.TrimPrefix(rf.Key, "issue-")
-			}
-		}
+	members := make([]workflow.Member, len(res.Runs))
+	for i, r := range res.Runs {
+		members[i] = workflow.Member{Run: r.Run, Steps: r.Steps}
 	}
-	res.BlockedBy = map[string][]string{}
-	for _, r := range res.Runs {
-		cur := currentStep(r.Steps)
-		if cur == nil || r.Run.Status == domain.StatusClosed {
-			continue
-		}
-		edges, err := store.Edges(ctx, c.store, cur.ID)
-		if err != nil {
-			return err
-		}
-		for _, e := range edges {
-			if e.From != cur.ID || !e.Kind.Blocking() {
-				continue
-			}
-			if n, ok := issueOf[e.To]; ok && !slices.Contains(res.BlockedBy[r.Run.ID], n) {
-				res.BlockedBy[r.Run.ID] = append(res.BlockedBy[r.Run.ID], n)
-			}
-		}
-	}
-	return nil
-}
-
-// currentStep is the first step not closed done or skipped, or nil.
-func currentStep(steps []domain.Ticket) *domain.Ticket {
-	for i := range steps {
-		if !domain.StepFinished(steps[i]) {
-			return &steps[i]
-		}
-	}
-	return nil
+	res.BlockedBy, err = workflow.BlockedBy(members, func(id string) ([]domain.Edge, error) { return store.Edges(ctx, c.store, id) })
+	return res, err
 }
 
 func (c *Controller) batchList(ctx context.Context, sc scope, p rpc.BatchListParams) (any, error) {
