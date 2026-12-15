@@ -100,14 +100,6 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-// TestConversationExportRemoved: conversation_export was removed by #530;
-// a config that still sets it loads, without a logs endpoint, and warns.
-func TestConversationExportRemoved(t *testing.T) {
-	c := MustParseConfig(t, poolBase+"    conversation_export: true\n  q:\n    agent: a\n    dir: /w\n")
-	require.Len(t, c.Warnings, 1)
-	assert.Contains(t, c.Warnings[0], "conversation_export is removed, see journal.victorialogs")
-}
-
 func TestParseJournal(t *testing.T) {
 	c := MustParseConfig(t, "projects:\n  js: {}\njournal:\n  victorialogs:\n    url: http://127.0.0.1:9428\n    headers: {Authorization: \"Bearer ${VL_TOKEN}\"}\n")
 	require.NotNil(t, c.Journal.VictoriaLogs)
@@ -395,9 +387,6 @@ func TestIngestPollers(t *testing.T) {
 
 func TestIngestEndpointErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ yaml, want string }{
-		"old github secret":  {"ingest:\n  github_secret_file: x\n", "ingest.endpoints"},
-		"old linear secret":  {"ingest:\n  linear_secret_file: x\n", "ingest.endpoints"},
-		"old spool dir":      {"ingest:\n  spool_dir: x\n", "ingest.spool"},
 		"bad name":           {"ingest:\n  endpoints: [{name: Bad_Name, source: github, secret_file: s}]\n", "[a-z0-9-]+"},
 		"duplicate name":     {"ingest:\n  endpoints: [{name: a, source: github, secret_file: s}, {name: a, source: github, secret_file: t, path: /x}]\n", "duplicate name"},
 		"duplicate path":     {"ingest:\n  endpoints: [{name: a, source: github, secret_file: s, path: /x}, {name: b, source: github, secret_file: t, path: /x}]\n", "already used"},

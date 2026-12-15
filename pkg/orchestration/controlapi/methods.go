@@ -40,10 +40,8 @@ func Register[C, S any](methods map[string]rpc.Method[C, S], request func(C, S) 
 		rpc.MethodSessionCancel:  rpc.Bind((*Service).sessionCancel),
 		rpc.MethodShutdown:       rpc.Bind((*Service).shutdown),
 		rpc.MethodDeskConfig:     rpc.Bind((*Service).deskConfig),
-		rpc.MethodDeskWork:       rpc.Bind((*Service).deskWork),
 		rpc.MethodStatusSummary:  rpc.Bind((*Service).StatusSummary),
 		rpc.MethodSystemStatus:   rpc.Bind((*Service).systemStatus),
-		rpc.MethodDeskExec:       rpc.Bind((*Service).deskExec),
 	}
 	for name, method := range api {
 		if _, ok := methods[name]; ok {
@@ -67,6 +65,13 @@ func (c *Service) whoami(_ context.Context, sc rpc.Whoami, _ struct{}) (any, err
 // with it.
 func (c *Service) version(_ context.Context, _ rpc.Whoami, _ struct{}) (any, error) {
 	return c.Build, nil
+}
+
+func (c *Service) deskConfig(_ context.Context, sc rpc.Whoami, _ struct{}) (any, error) {
+	if err := RequireAdmin(sc, "desk config"); err != nil {
+		return nil, err
+	}
+	return c.Config().Desk, nil
 }
 
 func (c *Service) shutdown(_ context.Context, sc rpc.Whoami, p rpc.ShutdownParams) (any, error) {

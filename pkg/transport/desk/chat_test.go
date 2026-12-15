@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,45 +82,9 @@ func TestChatWritesGuarded(t *testing.T) {
 	w = postJSON(h, "/api/chat/send", `{"key":"k","text":"x"}`, map[string]string{"Origin": "http://127.0.0.1:7480"})
 	assert.Equal(t, http.StatusOK, w.Code, "same origin")
 
-	// No chat pool: key sends and new sessions are refused.
+	// No chat pool: key sends are refused.
 	h = New(Config{}, ctl, nil).Handler()
 	assert.Equal(t, http.StatusBadRequest, postJSON(h, "/api/chat/send", `{"key":"k","text":"x"}`, nil).Code)
-	assert.Equal(t, http.StatusBadRequest, postJSON(h, "/api/chat/new", `{"text":"x"}`, nil).Code)
-}
-
-func TestChatNew(t *testing.T) {
-	ctl := &fakeCtl{results: map[string]any{rpc.MethodSessionSend: rpc.SessionSendResult{Session: "s2", Started: true}}}
-	h := New(Config{ChatPool: "operator"}, ctl, nil).Handler()
-	w := postJSON(h, "/api/chat/new", `{"text":"why is dev quarantined?"}`, nil)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var n ChatNew
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &n))
-	assert.Equal(t, "s2", n.Session)
-	assert.Regexp(t, `^desk:[a-z0-9]{12}$`, n.Key)
-	var p rpc.SessionSendParams
-	_, raw, _ := strings.Cut(ctl.calls[0], " ")
-	require.NoError(t, json.Unmarshal([]byte(raw), &p))
-	assert.Equal(t, rpc.SessionSendParams{Pool: "operator", Key: n.Key, Text: "why is dev quarantined?"}, p)
-
-	w2 := postJSON(h, "/api/chat/new", `{"text":"again"}`, nil)
-	var n2 ChatNew
-	require.NoError(t, json.Unmarshal(w2.Body.Bytes(), &n2))
-	assert.NotEqual(t, n.Key, n2.Key, "each click is a fresh session")
-}
-
-func TestChatAccess(t *testing.T) {
-	ctl := &fakeCtl{results: map[string]any{rpc.MethodSessionSend: rpc.SessionSendResult{Session: "s1"}}}
-	h := New(Config{}, ctl, nil).Handler()
-	var a ChatAccess
-	get(t, h, "/api/session/s1/access", &a)
-	assert.True(t, a.Write)
-	// The probe is an attach send with no text, which delivers nothing.
-	assert.Equal(t, rpc.MethodSessionSend+` {"id":"s1","text":"","attach":true}`, ctl.calls[0])
-
-	ctl.results[rpc.MethodSessionSend] = fmt.Errorf("%w: set attach: rw", domain.ErrInvalid)
-	get(t, h, "/api/session/s1/access", &a)
-	assert.False(t, a.Write)
-	assert.Contains(t, a.Reason, "attach: rw")
 }
 
 func TestChatList(t *testing.T) {
@@ -204,40 +166,6 @@ func TestAttentionChatAttaches(t *testing.T) {
 
 	w = postJSON(h, "/api/attention/chat", `{"kind":"stale","id":"a b"}`, nil)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-// TestAttentionAck: ack hides an item until it leaves the list, in a
-// 0600 desk/attention.json, and closes the item's chat.
-func TestAttentionAck(t *testing.T) {
-	root := t.TempDir()
-	sess := domain.Ticket{ID: "s3", Kind: domain.KindSession, Status: domain.StatusOpen, Fields: json.RawMessage(`{"key":"attention:config:config"}`)}
-	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodSessionList: []rpc.SessionInfo{{ID: "s3", Ticket: &sess}},
-		rpc.MethodTicketClose: domain.Ticket{ID: "s3"},
-		rpc.MethodAttention: rpc.AttentionResult{Items: []rpc.AttentionItem{
-			{Kind: rpc.AttentionConfig, ID: "config", Title: "pack failed", Since: time.Now()},
-			{Kind: rpc.AttentionQuestion, ID: "js-q", Title: "which branch?", Ref: "#4", Since: time.Now()},
-		}},
-	}}
-	h := New(Config{ChatPool: "operator", Root: root}, ctl, nil).Handler()
-
-	var items []AttentionItem
-	get(t, h, "/api/attention", &items)
-	require.Len(t, items, 2)
-	assert.Equal(t, "question", items[1].Kind)
-	assert.Equal(t, "#4", items[1].Ref)
-
-	w := postJSON(h, "/api/attention/ack", `{"kind":"config","id":"config"}`, nil)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	fi, err := os.Stat(filepath.Join(root, "desk", "attention.json"))
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
-	get(t, h, "/api/attention", &items)
-	require.Len(t, items, 1)
-	assert.Equal(t, "js-q", items[0].ID)
-	closes := calls(ctl, rpc.MethodTicketClose)
-	require.Len(t, closes, 1)
-	assert.Contains(t, closes[0], `"id":"s3"`)
 }
 
 // TestSessionEvents pages the journal before a seq and decodes it the

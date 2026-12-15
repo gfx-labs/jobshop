@@ -2399,24 +2399,6 @@ type SessionJournalResult struct {
 	Done    bool           `json:"done"`
 }
 
-// MethodDeskExec runs a desk_commands entry for a Desk plugin (#542).
-var MethodDeskExec = register("desk.exec", DeskExecParams{}, DeskExecResult{})
-
-// DeskExecParams names the command and its input, passed on stdin.
-// Ticket, if set, gets a desk_exec history row with the actor.
-type DeskExecParams struct {
-	Name   string          `json:"name"`
-	Input  json.RawMessage `json:"input,omitempty"`
-	Ticket string          `json:"ticket,omitempty"`
-}
-
-// DeskExecResult is the command's stdout: Output when it is JSON, else
-// Text.
-type DeskExecResult struct {
-	Output json.RawMessage `json:"output,omitempty"`
-	Text   string          `json:"text,omitempty"`
-}
-
 // Journal search on VictoriaLogs (#530).
 var (
 	MethodJournalSearch   = register("journal.search", JournalSearchParams{}, JournalSearchResult{})

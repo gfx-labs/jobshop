@@ -240,12 +240,12 @@ Returning this event batch does not perform a shell command, HTTP request
 or model decision. Those separate capability examples live in
 `packs/demo/capabilities.star` and remain unregistered by default.
 
-## Guard hooks and desk commands
+## Guard hooks
 
-A guard hook (`on: claim`, `action` or `merge`) and a `desk_commands`
-entry may name a Starlark `handler` instead of a `command` or `url`. The
-handler is called as `fn(input, args)` while the caller waits, within the
-entry's `timeout` (30s default), with the entry's static `args`:
+A guard hook (`on: claim`, `action` or `merge`) may name a Starlark `handler`
+instead of a `command` or `url`. The handler is called as `fn(input, args)`
+while the caller waits, within the entry's `timeout` (30s default), with the
+entry's static `args`:
 
 ```cue
 hooks: [{
@@ -255,22 +255,18 @@ hooks: [{
     args: {protected: ["master", "main"]}
     timeout: "5s"
 }]
-desk_commands: "deploy-state": {handler: "deploy.star:state", timeout: "5s"}
 ```
 
 A hook's `input` is the guard event dict (`on`, `action`, `target`,
 `detail`, `session`, `pool`, `project`, `ticket`, `extra`). It returns
 `{"decision": "allow"|"deny"|"ask_human", "reason": "..."}`; `{}` is
-allow, and an error, a timeout or another decision is deny. A desk
-handler gets the plugin's JSON input and returns the dict the plugin
-receives as `output`. Neither may return actions. `on: intake` has no
-handler form.
+allow, and an error, a timeout or another decision is deny. It may not
+return actions. `on: intake` has no handler form.
 
 Each call is journaled with state `sync_done` or `sync_failed` and a
-`sync` field naming `hooks.<on>` or `desk_commands.<name>`, so
-`automation list --state sync_done` and `automation show` list its
-capability calls. Nothing replays or retries a sync call. Its journal is
-deleted after 72 hours.
+`sync` field naming `hooks.<on>`, so `automation list --state sync_done`
+and `automation show` list its capability calls. Nothing replays or
+retries a sync call. Its journal is deleted after 72 hours.
 
 ## Script steps
 

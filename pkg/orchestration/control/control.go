@@ -205,7 +205,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 		StartAdmin:     func(ln net.Listener) { c.start(ln, scope{admin: true, actor: "admin"}) },
 		MetricsServing: func() { c.metricsServing = true }, ServeLinear: func() error { return c.linearSvc().Serve() },
 		List: c.store.List, SetReadOnly: c.super.setReadOnly, OpenSession: c.openSession, StartRunner: c.startRunner,
-		ReapOrphans: c.reapOrphans, PreflightPools: c.preflightPools, BackfillGitHubRepo: c.backfillGitHubRepo,
+		ReapOrphans: c.reapOrphans, PreflightPools: c.preflightPools,
 		Tick: c.tick, Housekeeping: c.housekeeping, Reload: c.reloadWith, CloseSpool: func() { c.queue().CloseSpool() },
 	}, nil
 }

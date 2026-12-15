@@ -271,24 +271,6 @@ func runState(t *testing.T, r rpc.RunResult) string {
 
 // TestRunStart creates the run and its steps in one graph: only step 1 is
 // ready, templates are filled, meta carries the issue.
-func TestDeskWork(t *testing.T) {
-	admin := runRoot(t)
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "42"}})
-	for _, body := range []string{"first", "latest"} {
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodCommentAdd, rpc.CommentParams{ID: r.Run.ID, Body: body}, nil))
-	}
-	var w rpc.Work
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodDeskWork, rpc.DeskWorkParams{State: "running", Detail: true}, &w))
-	require.Len(t, w.Runs, 1)
-	d := w.Detail[r.Run.ID]
-	require.Len(t, d.Steps, len(r.Steps))
-	require.NotNil(t, d.Comment)
-	assert.Equal(t, "latest", d.Comment.Body)
-	var plain rpc.Work
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodDeskWork, rpc.DeskWorkParams{}, &plain))
-	assert.Empty(t, plain.Detail)
-}
-
 func TestRunStart(t *testing.T) {
 	admin := runRoot(t)
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "42"}})

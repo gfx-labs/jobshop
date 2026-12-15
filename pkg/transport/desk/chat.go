@@ -1,7 +1,6 @@
 package desk
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,18 +33,6 @@ type ChatSend struct {
 	Text        string                  `json:"text"`
 	Interrupt   bool                    `json:"interrupt,omitempty"`
 	Refs        []string                `json:"refs,omitempty"`
-}
-
-// ChatAccess is GET /api/session/<id>/access: whether Desk can send to it.
-type ChatAccess struct {
-	Write  bool   `json:"write"`
-	Reason string `json:"reason,omitempty"`
-}
-
-// ChatNew is the result of POST /api/chat/new.
-type ChatNew struct {
-	Key     string `json:"key"`
-	Session string `json:"session"`
 }
 
 // errBadRequest marks client errors (400).
@@ -205,44 +192,6 @@ func (s *Server) keyPool(r *http.Request, key string) (string, error) {
 		return "", fmt.Errorf("%w: no chat pool configured (--chat-pool)", errBadRequest)
 	}
 	return s.cfg.ChatPool, nil
-}
-
-// chatNew starts a fresh operator session keyed desk:<id> with a first
-// message, so the session exists (and streams) from the first click.
-func (s *Server) chatNew(r *http.Request) (any, error) {
-	var b struct {
-		Text string `json:"text"`
-	}
-	if err := s.decode(r, &b); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(b.Text) == "" || len(b.Text) > maxChatText {
-		return nil, fmt.Errorf("%w: text must be 1 to %d bytes", errBadRequest, maxChatText)
-	}
-	if s.cfg.ChatPool == "" {
-		return nil, fmt.Errorf("%w: no chat pool configured (--chat-pool)", errBadRequest)
-	}
-	key := conversation.DeskPrefix + strings.ToLower(rand.Text()[:12])
-	var res rpc.SessionSendResult
-	p := rpc.SessionSendParams{Pool: s.cfg.ChatPool, Key: key, Text: b.Text}
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionSend, p, &res); err != nil {
-		return nil, err
-	}
-	return ChatNew{Key: key, Session: res.Session}, nil
-}
-
-// chatAccess probes rw attach with an empty attach send, which the
-// controller checks without delivering anything.
-func (s *Server) chatAccess(r *http.Request) (any, error) {
-	p := rpc.SessionSendParams{ID: r.PathValue("id"), Attach: true}
-	var res rpc.SessionSendResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionSend, p, &res); err != nil {
-		if errors.Is(err, domain.ErrInvalid) || errors.Is(err, domain.ErrClosed) || errors.Is(err, domain.ErrNotFound) {
-			return ChatAccess{Reason: err.Error()}, nil
-		}
-		return nil, err
-	}
-	return ChatAccess{Write: true}, nil
 }
 
 // ChatSession is one open session of the chat pool, for GET /api/chat.

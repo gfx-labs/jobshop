@@ -13,7 +13,7 @@ import (
 
 // mergedSections are the top-level keys packs contribute to. Their
 // entries merge per key, and inside an entry per field.
-var mergedSections = []string{"agents", "pools", "triggers", "workflows", "desk_commands", "sandbox_profiles", "isolation_profiles", "projects", "resources"}
+var mergedSections = []string{"agents", "pools", "triggers", "workflows", "sandbox_profiles", "isolation_profiles", "projects", "resources"}
 
 func isMergedSection(k string) bool {
 	return slices.Contains(mergedSections, k)

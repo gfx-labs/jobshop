@@ -4,7 +4,6 @@ package controlapi
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"time"
 
@@ -108,11 +107,7 @@ type SessionHost struct {
 	AttachmentDir     func(string) string
 }
 
-// DeskHost supplies the reads and command runners used by Desk and status.
+// DeskHost supplies the attention source used by status summary.
 type DeskHost struct {
-	RunListData     func(context.Context, rpc.Whoami, rpc.RunListParams) ([]domain.Ticket, error)
-	BatchListData   func(context.Context, rpc.Whoami, rpc.BatchListParams) ([]domain.Ticket, error)
 	AttentionSource func() attention.Source
-	RunDeskHandler  func(context.Context, *config.Config, string, config.DeskCommand, []byte) (rpc.DeskExecResult, int, error)
-	RunDeskShell    func(context.Context, string, io.Reader, io.Writer, io.Writer) (exit int, signal string, err error)
 }

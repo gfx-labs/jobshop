@@ -2,48 +2,14 @@ package tracker
 
 import (
 	"context"
-	"math"
 	"strconv"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/prcheck"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// BackfillGitHubRepo adds meta.github.repo to runs created before work
-// references carried the repo (#183), and to their steps and escalation
-// tickets. The repo comes from the run's workflow config: the database
-// does not know it, so this is a controller pass, not a SQL migration.
-// Runs whose workflow is gone or names no repo are left alone. It is
-// idempotent and runs at every start.
-func (s *Service) BackfillGitHubRepo(ctx context.Context) error {
-	cfg := s.d.Config()
-	runs, err := s.d.Store().List(ctx, store.Filter{Kind: domain.KindRun, Limit: math.MaxInt32})
-	if err != nil {
-		return err
-	}
-	n := 0
-	for _, run := range runs {
-		updates, err := prcheck.RepoBackfill(ctx, s.d.Store(), cfg, run)
-		if err != nil {
-			return err
-		}
-		for _, t := range updates {
-			if _, err := s.d.Store().Update(ctx, "controller", t.ID, store.Update{Meta: t.Meta, IfRevision: t.Revision}); err != nil {
-				s.d.Log().WarnContext(ctx, "backfill github repo", "ticket", t.ID, "err", err)
-				continue
-			}
-			n++
-		}
-	}
-	if n > 0 {
-		s.d.Log().InfoContext(ctx, "backfilled meta.github.repo", "tickets", n)
-	}
-	return nil
-}
 
 // existingPRTimeout bounds the PR list read, which runs inside the claim,
 // comment or close call.

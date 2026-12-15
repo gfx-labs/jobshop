@@ -144,11 +144,6 @@ func hookManifestDigest(cfg *config.Config, root config.Root, entry, dir, module
 			owners["hooks."+strconv.Itoa(i)] = h
 		}
 	}
-	for name, d := range cfg.DeskCommands {
-		if d.Handler == entry {
-			owners["desk_commands."+name] = d
-		}
-	}
 	credentials := map[string]string{}
 	pools, workflows := map[string]string{}, map[string]string{}
 	for name, pool := range cfg.Pools {

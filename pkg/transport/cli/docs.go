@@ -17,13 +17,12 @@ var docTopics = []struct {
 	paths      []string
 }{
 	{"packs", "writing a pack, and the example packs", []string{"docs/packs.md", "packs/"}},
-	{"desk-plugins", "Desk API client and migration from plugins", []string{"docs/desk-plugins.md"}},
 	{"readme", "overview, goals and example flows", []string{"README.md"}},
 	{"llm", "entry point for agents: what to read, the full CLI", []string{"llm/README.md"}},
 }
 
 type docsCmd struct {
-	Topic string `arg:"" optional:"" help:"Topic (packs, desk-plugins, readme, llm). Empty lists topics."`
+	Topic string `arg:"" optional:"" help:"Topic (packs, readme, llm). Empty lists topics."`
 }
 
 func (c docsCmd) Run() error {

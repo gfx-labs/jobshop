@@ -36,7 +36,7 @@ var rpcOffByDefault = []string{rpc.MethodIdentityToken, rpc.MethodShutdown}
 // off-by-default methods need an allow glob; with allow globs set, only
 // matching methods.
 func rpcAllowed(m string, p config.DeskRPC) bool {
-	if m == rpc.MethodDeskConfig || m == rpc.MethodDeskWork {
+	if m == rpc.MethodDeskConfig {
 		return false
 	}
 	if _, ok := rpc.Specs[m]; !ok || slices.Contains(rpcSessionOnly, m) {

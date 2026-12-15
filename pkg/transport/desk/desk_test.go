@@ -122,44 +122,12 @@ func TestAttentionEmpty(t *testing.T) {
 func TestAPIError(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{rpc.MethodTicketShow: fmt.Errorf("x: %w", domain.ErrNotFound)}}
 	h := New(Config{}, ctl, nil).Handler()
-	w := get(t, h, "/api/ticket/js-1", nil)
+	w := get(t, h, "/api/trace/js-1", nil)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	ctl.results[rpc.MethodTicketShow] = errors.New("boom")
-	w = get(t, h, "/api/ticket/js-1", nil)
+	w = get(t, h, "/api/trace/js-1", nil)
 	assert.Equal(t, http.StatusBadGateway, w.Code)
 	assert.Contains(t, w.Body.String(), "boom")
-}
-
-func TestViews(t *testing.T) {
-	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodDeskWork:    Work{Runs: []domain.Ticket{{ID: "r1"}}, Batches: []domain.Ticket{{ID: "b1"}}},
-		rpc.MethodTriggerList: []rpc.TriggerInfo{{Name: "z"}, {Name: "a"}},
-		rpc.MethodVersion:     rpc.VersionResult{Version: "v", Commit: "c"},
-		rpc.MethodTicketShow:  rpc.ShowResult{Ticket: domain.Ticket{ID: "r1", Kind: domain.KindRun}},
-		rpc.MethodRunShow:     rpc.RunResult{Steps: []domain.Ticket{{ID: "s1"}}},
-		rpc.MethodTicketTrace: rpc.TraceNode{ID: "r1"},
-	}}
-	h := New(Config{}, ctl, nil).Handler()
-
-	var w Work
-	get(t, h, "/api/work?state=running&limit=5", &w)
-	assert.Equal(t, "r1", w.Runs[0].ID)
-	assert.Equal(t, "b1", w.Batches[0].ID)
-	assert.Contains(t, ctl.calls, rpc.MethodDeskWork+` {"state":"running","limit":5}`)
-
-	var p Pools
-	get(t, h, "/api/pools", &p)
-	assert.Equal(t, "a", p.Triggers[0].Name)
-
-	var tv TicketView
-	get(t, h, "/api/ticket/r1", &tv)
-	require.NotNil(t, tv.Run)
-	assert.Equal(t, "s1", tv.Run.Steps[0].ID)
-	require.NotNil(t, tv.Trace)
-
-	var ss []rpc.SessionInfo
-	get(t, h, "/api/sessions", &ss)
-	assert.NotNil(t, ss)
 }
 
 // TestTraceTimeline (#1103): the trace snapshot carries the timeline only
@@ -182,9 +150,7 @@ func TestTraceTimeline(t *testing.T) {
 	assert.Equal(t, "r1", tv.Timeline.Rows[0].ID)
 }
 
-// TestHolderSessions: api/work?detail=1 carries each run's steps, last
-// comment and the holder of its in-progress step, and api/ticket fills
-// trace nodes with their holder session (JOB-54).
+// TestHolderSessions: api/trace fills trace nodes with their holder session (JOB-54).
 func TestHolderSessions(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{
 		rpc.MethodTicketShow: rpc.ShowResult{
@@ -199,12 +165,9 @@ func TestHolderSessions(t *testing.T) {
 	}}
 	h := New(Config{}, ctl, nil).Handler()
 
-	var w Work
-	get(t, h, "/api/work?state=running&detail=1", &w)
-	assert.Equal(t, []string{rpc.MethodDeskWork + ` {"state":"running","limit":100,"detail":true}`}, ctl.calls)
 	want := rpc.HolderInfo{ID: "js-s-abc123", DisplayName: "dev worker", Pool: "dev", Alive: true, Busy: true, Tool: "go test"}
 	var tv TicketView
-	get(t, h, "/api/ticket/r1", &tv)
+	get(t, h, "/api/trace/r1", &tv)
 	assert.Equal(t, want, tv.Sessions["js-s-abc123"])
 	require.NotNil(t, tv.Trace)
 	require.NotNil(t, tv.Trace.Children[0].Session)
@@ -314,60 +277,6 @@ func TestSessionStream(t *testing.T) {
 	assert.Equal(t, int64(0), ctl.since)
 	assert.Equal(t, int64(100), ctl.tail)
 	assert.Equal(t, []string{"session", "end"}, readSSE(t, w.Body.String()))
-}
-
-func TestActivity(t *testing.T) {
-	ctl := &fakeCtl{results: map[string]any{rpc.MethodActivityList: rpc.ActivityListResult{
-		Items:   []rpc.ActivityItem{{ID: "gh:o/r:1", Source: rpc.ActivityGitHub, Repo: "o/r", Kind: "comment", Actor: "elee1766", Tickets: []string{"js-1"}}},
-		Sources: []string{"github:o/r"},
-	}}}
-	h := New(Config{}, ctl, nil).Handler()
-	var res rpc.ActivityListResult
-	get(t, h, "/api/activity?since=1h&repo=o/r&bots=humans&ticket=js-1&limit=5", &res)
-	require.Len(t, res.Items, 1)
-	assert.Equal(t, []string{"js-1"}, res.Items[0].Tickets)
-	assert.Contains(t, ctl.calls[0], `"since":3600000000000`)
-	assert.Contains(t, ctl.calls[0], `"bots":"humans"`)
-	assert.Contains(t, ctl.calls[0], `"limit":5`)
-	w := get(t, h, "/api/activity?since=soon", nil)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-// TestEscalations: only tickets with a controller-opened chat are listed,
-// open ones first (oldest first), then the latest closed ones.
-func TestEscalations(t *testing.T) {
-	meta := func(session, cause string) json.RawMessage {
-		return json.RawMessage(`{"escalation":{"key":"escalation:x","session":"` + session + `","cause":"` + cause + `","held":"h1"}}`)
-	}
-	t0 := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodTicketList + ":open": []domain.Ticket{
-			{ID: "e2", Title: "newer", Body: "why two\nmore", Meta: meta("s2", "wait"), CreatedAt: t0.Add(time.Hour)},
-			{ID: "e1", Title: "older", Meta: meta("s1", "run"), CreatedAt: t0},
-			{ID: "nochat", Title: "no chat", CreatedAt: t0},
-		},
-		rpc.MethodTicketList + ":closed": []domain.Ticket{
-			{ID: "e0", Title: "done", Status: domain.StatusClosed, Resolution: "done", Meta: meta("s0", "label"), CreatedAt: t0, ClosedAt: t0.Add(2 * time.Hour)},
-		},
-	}}
-	h := New(Config{}, ctl, nil).Handler()
-	var got []Escalation
-	get(t, h, "/api/escalations", &got)
-	var ids []string
-	for _, e := range got {
-		ids = append(ids, e.Ticket)
-	}
-	assert.Equal(t, []string{"e1", "e2", "e0"}, ids)
-	assert.True(t, got[0].Open)
-	assert.Equal(t, "run", got[0].Cause)
-	assert.Equal(t, "s2", got[1].Session)
-	assert.Equal(t, "why two", got[1].Why)
-	assert.False(t, got[2].Open)
-	assert.Equal(t, "done", got[2].Resolution)
-	assert.Contains(t, strings.Join(ctl.calls, "\n"), `"newest":true`)
-
-	h = New(Config{}, &fakeCtl{results: map[string]any{}}, nil).Handler()
-	assert.Equal(t, "[]\n", get(t, h, "/api/escalations", nil).Body.String())
 }
 
 func TestBasePath(t *testing.T) {

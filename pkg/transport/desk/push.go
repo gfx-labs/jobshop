@@ -269,9 +269,3 @@ func (s *Server) pushUnsubscribe(r *http.Request) (any, error) {
 	}
 	return map[string]bool{"ok": true}, s.cfg.Push.unsubscribe(sub.Endpoint)
 }
-
-// pushTest sends a test notification to every subscription.
-func (s *Server) pushTest(r *http.Request) (any, error) {
-	s.cfg.Push.send(r.Context(), PushMessage{Title: "Jobshop Desk", Body: "Test notification", Tag: "test", URL: "./"}, s.log.Warn)
-	return map[string]bool{"ok": true}, nil
-}

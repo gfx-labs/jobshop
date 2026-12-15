@@ -108,9 +108,6 @@ type Config struct {
 	Activity *Activity `yaml:"activity"`
 	// Desk configures the first-party Desk and its generic RPC endpoint.
 	Desk Desk `yaml:"desk,omitempty"`
-	// DeskCommands are commands Desk plugins run by name (#542). Packs
-	// contribute entries like pools.
-	DeskCommands map[string]DeskCommand `yaml:"desk_commands,omitempty"`
 	// Instances summarize each named CUE pack entry as loaded (#248). Not kept in
 	// the last good config.
 	Instances []pack.Instance `yaml:"-"`
@@ -496,8 +493,6 @@ type Gateway struct {
 // Desk is the desk section. Desk reads it through config.show, so a
 // reload applies without restarting Desk.
 type Desk struct {
-	// Plugins is rejected with a migration message rather than silently ignored.
-	Plugins map[string]any `yaml:"plugins,omitempty" json:"plugins,omitempty"`
 	// RPC narrows (deny) or widens (allow) methods API clients may call.
 	RPC DeskRPC `yaml:"rpc,omitempty" json:"rpc"`
 	// Embeds are web apps Desk shows as iframe tabs after the built-in
@@ -513,9 +508,6 @@ type DeskRPC struct {
 }
 
 func (d Desk) validate() error {
-	if len(d.Plugins) > 0 {
-		return errors.New("desk.plugins is no longer supported: remove it and use the controller API with the jobshop-ui-p9 client for custom frontends")
-	}
 	for _, g := range slices.Concat(d.RPC.Allow, d.RPC.Deny) {
 		if _, err := path.Match(g, ""); err != nil {
 			return fmt.Errorf("desk.rpc: bad glob %q: %w", g, err)
@@ -526,11 +518,6 @@ func (d Desk) validate() error {
 
 // Attention configures the attention view: what waits on a human.
 type Attention struct {
-	// RollbackFile and ConfigRepoFile were read for deploy attention
-	// items, removed by #577: deploy tools report through needs-human
-	// tickets. Still parsed so a load can name the replacement.
-	RollbackFile   string `yaml:"rollback_file"`
-	ConfigRepoFile string `yaml:"config_repo_file"`
 	// ResourceWait lists a step waiting on a full resource longer than
 	// this Go duration (#408). Empty: not listed.
 	ResourceWait string `yaml:"resource_wait"`
@@ -635,12 +622,6 @@ type Ingest struct {
 	// and 0.
 	BacklogAfter string `yaml:"backlog_after"`
 	BacklogMax   int    `yaml:"backlog_max"`
-
-	// Removed in #339; set only to fail the load with a pointer to the
-	// replacement instead of silently turning a source off.
-	OldSpoolDir         string `yaml:"spool_dir"`
-	OldGitHubSecretFile string `yaml:"github_secret_file"`
-	OldLinearSecretFile string `yaml:"linear_secret_file"`
 }
 
 // Ingest endpoint sources.
@@ -753,12 +734,6 @@ func (c *Config) validateIngest() error {
 		if d, err := time.ParseDuration(r); err != nil || d < time.Minute {
 			return fmt.Errorf("%s: ingest.github_reconcile %q must be a duration of at least 1m, or off", FileName, r)
 		}
-	}
-	if i.OldGitHubSecretFile != "" || i.OldLinearSecretFile != "" {
-		return fmt.Errorf("%s: ingest.github_secret_file and ingest.linear_secret_file were replaced by ingest.endpoints (#339): list one endpoint per secret", FileName)
-	}
-	if i.OldSpoolDir != "" {
-		return fmt.Errorf("%s: ingest.spool_dir was replaced by ingest.spool, a SQLite database path, and ingest.endpoints (#339)", FileName)
 	}
 	names, paths := map[string]bool{}, map[string]string{}
 	for _, e := range i.Endpoints {
@@ -1487,9 +1462,6 @@ type Pool struct {
 	IdleTimeout string `yaml:"idle_timeout"`
 	// TurnTimeout cancels a single agent turn. Default 2h.
 	TurnTimeout string `yaml:"turn_timeout"`
-	// ConversationExport was OTLP conversation export (#45), removed by
-	// #530. Still parsed so an older config loads, with a warning.
-	ConversationExport bool `yaml:"conversation_export"`
 	// Admin lists admin methods (PoolAdminMethods) this pool's session
 	// sockets may call, e.g. [config-reload, session-list] for an
 	// operator chat pool. Default none.
@@ -1777,10 +1749,6 @@ func (c *Config) checkPools() error {
 		if p.MaxTickets > 0 && p.Chat() {
 			return fmt.Errorf("%s: pool %s: max_tickets does not apply to chat pools", c.sourceFile("pools", name), name)
 		}
-		if p.ConversationExport {
-			// A warning for one release, then an error (#530, as #325).
-			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: pool %s: conversation_export is removed, see journal.victorialogs; ignored", c.sourceFile("pools", name), name))
-		}
 		for _, d := range []struct{ key, v string }{{"idle_timeout", p.IdleTimeout}, {"turn_timeout", p.TurnTimeout}, {"scale_down_after", p.ScaleDownAfter}} {
 			if d.v != "" && Duration(d.v, 0) == 0 {
 				return fmt.Errorf("%s: pool %s: %s %q must be a positive duration", c.sourceFile("pools", name), name, d.key, d.v)
@@ -1895,14 +1863,6 @@ func (c *Config) checkAutomationReferences() error {
 			return fmt.Errorf("%s: hooks[%d]: %w", FileName, i, err)
 		}
 	}
-	for name, d := range c.DeskCommands {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: desk_commands: name %q must match %s", FileName, name, namePattern)
-		}
-		if err := checkDeskCommand(d); err != nil {
-			return fmt.Errorf("%s: desk_commands.%s: %w", c.sourceFile("desk_commands", name), name, err)
-		}
-	}
 	for _, k := range c.Learnings.Kinds {
 		if err := domain.ValidKindPattern(k); err != nil {
 			return fmt.Errorf("%s: learnings.kinds: %w", FileName, err)
@@ -1920,14 +1880,6 @@ func (c *Config) checkAutomationReferences() error {
 }
 
 func (c *Config) checkAttention() error {
-	// A warning for one release, then an error (as conversation_export):
-	// self-deploy checks the new binary against the old module's generated
-	// yaml, which still sets these keys, so an error blocks every deploy.
-	for key, v := range map[string]string{"rollback_file": c.Attention.RollbackFile, "config_repo_file": c.Attention.ConfigRepoFile} {
-		if v != "" {
-			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: attention.%s is removed (#577) and ignored: deploy tools report a problem as a needs-human ticket, `jobshop ticket upsert --key deploy:rollback -l needs-human ...`, and close it when it clears", FileName, key))
-		}
-	}
 	if w := c.Attention.ResourceWait; w != "" {
 		if Duration(w, 0) == 0 {
 			return fmt.Errorf("%s: attention.resource_wait %q must be a positive duration", FileName, w)

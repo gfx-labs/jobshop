@@ -2,14 +2,12 @@ package control
 
 import (
 	"context"
-	"io"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -79,18 +77,7 @@ func (c *Controller) apiHost() *controlapi.Host {
 			RemoveWorktree: c.removeWorktree, AttachmentDir: c.attachmentDir,
 		},
 		DeskHost: controlapi.DeskHost{
-			RunListData: func(ctx context.Context, w rpc.Whoami, p rpc.RunListParams) ([]domain.Ticket, error) {
-				return c.runListData(ctx, apiScope(w), p)
-			},
-			BatchListData: func(ctx context.Context, w rpc.Whoami, p rpc.BatchListParams) ([]domain.Ticket, error) {
-				return c.batchListData(ctx, apiScope(w), p)
-			},
 			AttentionSource: func() attention.Source { return attentionSource{c, c.config()} },
-			RunDeskHandler:  c.runDeskHandler,
-			RunDeskShell: func(ctx context.Context, command string, in io.Reader, out, stderr io.Writer) (int, string, error) {
-				ex, err := c.hooks().RunIsolated(ctx, hooksvc.Command{Argv: hooksvc.ShArgv(command), Dir: c.root.Dir, Stdin: in, Stdout: out, Stderr: stderr, Name: "desk-exec"})
-				return ex.ExitCode, ex.Signal, err
-			},
 		},
 	}
 }

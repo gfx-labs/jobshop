@@ -198,12 +198,12 @@ The root package exports the existing root work-definition fields:
 | `workflows`, `triggers` | Existing declarative forms or Starlark callback wiring |
 | `prompt_rules`, `hooks` | Existing prompt injection rules and guardrail hooks, not Starlark module imports |
 | `escalation`, `learnings` | Existing escalation defaults and learning-loop definitions |
-| `desk_commands`, `sandbox_profiles`, `isolation_profiles`, `meta_packs` | Existing shared work-definition extensions |
+| `sandbox_profiles`, `isolation_profiles`, `meta_packs` | Existing shared work-definition extensions |
 | `packs` | Mapping of names to resolved reusable instances |
 
 Instance values export `path`, optional `prefix`, optional `vars`, optional
 `pools_from`, and reusable work-definition fields (`agents`, `pools`, `workflows`, `triggers`,
-`prompt_rules`, `hooks`, `escalation`, `learnings`, `desk_commands`,
+`prompt_rules`, `hooks`, `escalation`, `learnings`,
 `sandbox_profiles`, `isolation_profiles`). Projects and resources belong
 in the shared root. Unknown exported keys are errors, not ignored data.
 This is the existing model, not a second independent scheduler schema.

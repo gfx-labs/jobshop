@@ -29,8 +29,6 @@ export interface RpcMethods {
   "decision.resolve": { params: DecisionResolveParams; result: DecisionResolveResult };
   "desk.command": { params: DeskCommandParams; result: Event };
   "desk.config": { params: Record<string, never>; result: Desk };
-  "desk.exec": { params: DeskExecParams; result: DeskExecResult };
-  "desk.work": { params: DeskWorkParams; result: Work };
   "edge.add": { params: EdgeParams; result: Record<string, never> };
   "edge.remove": { params: EdgeParams; result: Record<string, never> };
   "events.subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
@@ -441,7 +439,6 @@ export interface DecisionResolveResult {
 }
 
 export interface Desk {
-  plugins?: Record<string, unknown>;
   rpc: DeskRPC;
   embeds?: DeskEmbed[];
 }
@@ -461,26 +458,9 @@ export interface DeskEmbed {
   allow_http?: boolean;
 }
 
-export interface DeskExecParams {
-  name: string;
-  input?: unknown;
-  ticket?: string;
-}
-
-export interface DeskExecResult {
-  output?: unknown;
-  text?: string;
-}
-
 export interface DeskRPC {
   allow?: string[];
   deny?: string[];
-}
-
-export interface DeskWorkParams {
-  state?: string;
-  limit: number;
-  detail?: boolean;
 }
 
 export interface Disabled {
@@ -1179,11 +1159,6 @@ export interface ResourceWait {
 export interface RunCancelParams {
   id?: string;
   reason?: string;
-}
-
-export interface RunDetail {
-  steps: Ticket[];
-  comment?: Comment;
 }
 
 export interface RunListParams {
@@ -1917,13 +1892,6 @@ export interface Whoami {
   session?: string;
   project?: string;
   pool?: string;
-}
-
-export interface Work {
-  runs: Ticket[];
-  batches: Ticket[];
-  detail?: Record<string, RunDetail>;
-  sessions?: Record<string, HolderInfo>;
 }
 
 export interface WriteKey {

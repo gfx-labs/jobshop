@@ -822,16 +822,13 @@ def push(event, args):
         return {"decision": "deny", "reason": "push needs a target"}
     if event["target"] in args["protected"]:
         return {"decision": "deny", "reason": "no push to " + event["target"]}
+    _ = len(tickets(kind="task", status="open"))
     return {}
-def state(input, args):
-    return {"echo": input, "open": len(tickets(kind="task", status="open")), "dir": args["dir"]}
 `)
 	data, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
 	extra := `hooks:
   - {on: action, actions: [push], handler: hooks.star:push, args: {protected: [master, main]}, timeout: 5s}
-desk_commands:
-  state: {handler: hooks.star:state, args: {dir: /srv}}
 `
 	testutil.WriteFile(t, root.Config(), append(data, []byte(extra)...), 0o600)
 	_, err = config.Load(root)
@@ -850,19 +847,17 @@ desk_commands:
 	c.Call(rpc.MethodGuard, rpc.GuardParams{Action: "comment"}, &other)
 	assert.Equal(t, domain.GuardAllow, other.Decision, "actions limits the hook")
 
-	var res rpc.DeskExecResult
-	c.Call(rpc.MethodDeskExec, rpc.DeskExecParams{Name: "state", Input: []byte(`{"a":1}`)}, &res)
-	assert.JSONEq(t, `{"echo":{"a":1},"open":0,"dir":"/srv"}`, string(res.Output))
-
 	var records []store.Record
 	c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{State: hooks.SyncDone}, &records)
-	require.Len(t, records, 4)
-	desk := slices.IndexFunc(records, func(r store.Record) bool {
-		return strings.Contains(string(r.Value), `"sync":"desk_commands.state"`)
-	})
-	require.NotEqual(t, -1, desk)
+	require.Len(t, records, 3)
 	var trace rpc.AutomationResult
-	c.Call(rpc.MethodAutomationShow, rpc.IDParams{ID: records[desk].Key}, &trace)
+	for _, r := range records {
+		var tr rpc.AutomationResult
+		c.Call(rpc.MethodAutomationShow, rpc.IDParams{ID: r.Key}, &tr)
+		if len(tr.Calls) > 0 {
+			trace = tr
+		}
+	}
 	require.Len(t, trace.Calls, 1, "the store read is journaled")
 
 	// Sync journals are pruned after three days; a pass runs the prune.
