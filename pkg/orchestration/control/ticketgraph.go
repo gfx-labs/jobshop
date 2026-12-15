@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,11 +33,7 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 	if p.Limit == 0 {
 		p.Limit = 500
 	}
-	id, err := c.current(ctx, sc, p.ID)
-	if err != nil {
-		return rpc.GraphResult{}, nil, err
-	}
-	id, err = c.traceReference(ctx, sc, id)
+	id, err := c.traceReference(ctx, sc, p.ID)
 	if err != nil {
 		return rpc.GraphResult{}, nil, err
 	}
@@ -50,7 +47,6 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 	cfg := c.config()
 	queue := []string{id}
 	seen := map[string]bool{id: true}
-	included := map[string]bool{}
 	relations := map[rpc.GraphRelation]bool{}
 	enqueue := func(ids ...string) {
 		for _, next := range ids {
@@ -122,7 +118,6 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 		if err != nil {
 			return rpc.GraphResult{}, nil, err
 		}
-		included[t.ID] = true
 		threads[t.ID] = th
 		out.Nodes = append(out.Nodes, rpc.GraphNode{Ticket: t, Links: graphLinks(cfg, t, th.Comments)})
 		connect(t.ParentID, t.ID, "parent")
@@ -160,13 +155,29 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 	}
 	// A bounded graph never contains dangling or out-of-scope endpoints.
 	out.Relations = slices.DeleteFunc(out.Relations, func(r rpc.GraphRelation) bool {
+		_, from := threads[r.From]
+		_, to := threads[r.To]
 		_, external := externals[r.To]
-		return !included[r.From] || !included[r.To] && !external
+		return !from || !to && !external
 	})
 	return out, threads, nil
 }
 
-var trackerLink = regexp.MustCompile(`https://(?:github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+|linear\.app/[\w./%+-]+)`)
+const githubLinkPattern = `https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+`
+
+var trackerLink = regexp.MustCompile(githubLinkPattern + `|https://linear\.app/[\w./%+-]+`)
+
+func scanLinks(pattern *regexp.Regexp, body string, comments []domain.Comment, add func(string)) {
+	scan := func(text string) {
+		for _, link := range pattern.FindAllString(text, -1) {
+			add(link)
+		}
+	}
+	scan(body)
+	for _, cm := range comments {
+		scan(cm.Body)
+	}
+}
 
 func graphLinks(cfg *config.Config, t domain.Ticket, comments []domain.Comment) []string {
 	out := []string{}
@@ -190,18 +201,14 @@ func graphLinks(cfg *config.Config, t domain.Ticket, comments []domain.Comment) 
 		} `json:"linear"`
 	}
 	if len(t.Meta) == 0 || json.Unmarshal(t.Meta, &meta) == nil {
-		if f, err := domain.DecodeFields[domain.RunFields](t); err == nil && t.Kind == domain.KindRun {
-			if meta.GitHub.Repo == "" {
-				meta.GitHub.Repo = f.Vars["repo"]
-			}
-			if meta.GitHub.PR == "" {
-				meta.GitHub.PR = json.Number(f.Vars["pr"])
-			}
-			if meta.Linear.Issue == "" {
-				meta.Linear.Issue = f.Vars["issue"]
+		gh, ln := meta.GitHub, meta.Linear
+		if t.Kind == domain.KindRun {
+			if f, err := domain.DecodeFields[domain.RunFields](t); err == nil {
+				gh.Repo = cmp.Or(gh.Repo, f.Vars["repo"])
+				gh.PR = cmp.Or(gh.PR, json.Number(f.Vars["pr"]))
+				ln.Issue = cmp.Or(ln.Issue, f.Vars["issue"])
 			}
 		}
-		gh, ln := meta.GitHub, meta.Linear
 		if gh.Repo != "" {
 			if _, err := gh.Issue.Int64(); err == nil {
 				add("https://github.com/" + gh.Repo + "/issues/" + gh.Issue.String())
@@ -210,48 +217,13 @@ func graphLinks(cfg *config.Config, t domain.Ticket, comments []domain.Comment) 
 				add("https://github.com/" + gh.Repo + "/pull/" + gh.PR.String())
 			}
 		}
-		key := ln.Issue
-		if key == "" {
-			key = ln.Identifier
-		}
 		if ln.URL != "" {
 			add(ln.URL)
-		} else if key != "" {
-			workspace := ln.Workspace
-			if workspace == "" {
-				// Old tickets may omit workspace. Only use a unique configured match.
-				team, _, _ := strings.Cut(key, "-")
-				matches := map[string]bool{}
-				for _, name := range cfg.Projects[t.Project].Identities {
-					identity := cfg.Identities[name]
-					if config.IsLinear(identity.Kind) && identity.CoversTeam(team) {
-						matches[identity.Workspace] = true
-					}
-				}
-				if len(matches) == 1 {
-					for match := range matches {
-						workspace = match
-					}
-				}
-			}
-			if workspace != "" {
-				add("https://linear.app/" + url.PathEscape(workspace) + "/issue/" + url.PathEscape(key))
-			}
+		} else if key := cmp.Or(ln.Issue, ln.Identifier); key != "" {
+			add(linearIssueURL(cfg, t.Project, key, ln.Workspace))
 		}
 	}
-	for _, body := range append([]string{t.Body}, commentBodies(comments)...) {
-		for _, link := range trackerLink.FindAllString(body, -1) {
-			add(link)
-		}
-	}
-	return out
-}
-
-func commentBodies(comments []domain.Comment) []string {
-	out := make([]string, 0, len(comments))
-	for _, comment := range comments {
-		out = append(out, comment.Body)
-	}
+	scanLinks(trackerLink, t.Body, comments, add)
 	return out
 }
 
@@ -260,12 +232,11 @@ func commentBodies(comments []domain.Comment) []string {
 // merely mentioned in a comment does not match.
 var stepPRComment = regexp.MustCompile(`(?m)^PR (https://github\.com/[\w.-]+/[\w.-]+/pull/\d+)(?:\s|$)`)
 
-// stepPRLinks are the PRs a step records itself: those its wait conditions
+// appendStepPRLinks adds the PRs a step records itself: those its wait conditions
 // watch (structured, set right after the PR is opened) and those it
 // announced with a "PR <url>" comment. It never reads an issue number or
 // a casual mention.
-func stepPRLinks(t domain.Ticket, comments []domain.Comment) []string {
-	var out []string
+func appendStepPRLinks(out []string, t domain.Ticket, comments []domain.Comment) []string {
 	add := func(link string) {
 		if !slices.Contains(out, link) {
 			out = append(out, link)
@@ -278,8 +249,8 @@ func stepPRLinks(t domain.Ticket, comments []domain.Comment) []string {
 			}
 		}
 	}
-	for _, body := range commentBodies(comments) {
-		for _, m := range stepPRComment.FindAllStringSubmatch(body, -1) {
+	for _, cm := range comments {
+		for _, m := range stepPRComment.FindAllStringSubmatch(cm.Body, -1) {
 			add(m[1])
 		}
 	}
@@ -305,11 +276,7 @@ func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []do
 			c.log.WarnContext(ctx, "run PR links: step comments unreadable", "run", run.ID, "step", s.ID, "err", err)
 			complete = false
 		}
-		for _, link := range stepPRLinks(s, th.Comments) {
-			if !slices.Contains(links, link) {
-				links = append(links, link)
-			}
-		}
+		links = appendStepPRLinks(links, s, th.Comments)
 	}
 	state := rpc.PRNone
 	switch {

@@ -114,13 +114,8 @@ func (c *Controller) pumpEvents() {
 	}
 }
 
-// changes reads one batch of history after seq as events.
-func (c *Controller) changes(ctx context.Context, after int64) ([]rpc.Event, error) {
-	return c.readChanges(ctx, after, nil)
-}
-
-// readChanges is changes that also hands each row and its ticket to note,
-// when set (the pump uses it to wake idle runners, JOB-197).
+// readChanges reads one batch after seq. The pump also uses note to wake
+// idle runners (JOB-197). Replay passes nil.
 func (c *Controller) readChanges(ctx context.Context, after int64, note func(store.HistoryEntry, *domain.Ticket)) ([]rpc.Event, error) {
 	page, err := c.store.Changes(ctx, after, 0)
 	if err != nil {
@@ -157,9 +152,10 @@ func toEvent(h store.HistoryEntry, t *domain.Ticket) rpc.Event {
 	}
 	_ = json.Unmarshal(h.Diff, &diff)
 	ev.Label = diff.Label
-	if t != nil {
-		ev.TicketKind, ev.Status, ev.Resolution, ev.Labels = t.Kind, t.Status, t.Resolution, t.Labels
+	if t == nil {
+		return ev
 	}
+	ev.TicketKind, ev.Status, ev.Resolution, ev.Labels = t.Kind, t.Status, t.Resolution, t.Labels
 	switch ev.TicketKind {
 	case domain.KindSession:
 		ev.Kind = rpc.EventKindSession
@@ -174,10 +170,8 @@ func toEvent(h store.HistoryEntry, t *domain.Ticket) rpc.Event {
 		}
 	case domain.KindRun:
 		ev.Kind = rpc.EventKindRun
-		if t != nil {
-			if f, err := domain.DecodeFields[domain.RunFields](*t); err == nil {
-				ev.State = f.State
-			}
+		if f, err := domain.DecodeFields[domain.RunFields](*t); err == nil {
+			ev.State = f.State
 		}
 		if h.Op == "update" && len(diff.Fields) > 0 {
 			var f domain.RunFields
@@ -193,15 +187,9 @@ func eventMatches(p rpc.EventsSubscribeParams, ev rpc.Event) bool {
 	if len(p.Kinds) > 0 && !slices.Contains(p.Kinds, ev.Kind) {
 		return false
 	}
-	if len(p.Labels) == 0 {
-		return true
-	}
-	for _, l := range p.Labels {
-		if l == ev.Label || slices.Contains(ev.Labels, l) {
-			return true
-		}
-	}
-	return false
+	return len(p.Labels) == 0 || slices.ContainsFunc(p.Labels, func(l string) bool {
+		return l == ev.Label || slices.Contains(ev.Labels, l)
+	})
 }
 
 // eventsSubscribe streams change events as events.event notifications
@@ -217,20 +205,22 @@ func (c *Controller) eventsSubscribe(ctx context.Context, sc scope, p rpc.Events
 	defer c.events.remove(sub)
 	res := rpc.EventsSubscribeResult{Seq: p.SinceSeq}
 	send := func(ev rpc.Event) error {
-		// Ready, lagged, activity and pool events are not history rows (seq 0
-		// or a resume mark) and always pass.
-		ctl := ev.Kind == rpc.EventKindReady || ev.Kind == rpc.EventKindLagged || ev.Kind == rpc.EventKindActivity || ev.Kind == rpc.EventKindPool || ev.Kind == rpc.EventKindDesk || ev.Kind == rpc.EventKindSystem || ev.Kind == rpc.EventKindState
-		if ev.Seq <= res.Seq && !ctl {
-			return nil
-		}
+		// Filtered rows advance the resume mark too.
+		prev := res.Seq
 		if ev.Seq > 0 && ev.Kind != rpc.EventKindReady {
 			res.Seq = max(res.Seq, ev.Seq)
 		}
-		if !ctl && !eventMatches(p, ev) {
-			return nil
-		}
-		if (ev.Kind == rpc.EventKindActivity || ev.Kind == rpc.EventKindPool || ev.Kind == rpc.EventKindDesk || ev.Kind == rpc.EventKindSystem || ev.Kind == rpc.EventKindState) && len(p.Kinds) > 0 && !slices.Contains(p.Kinds, ev.Kind) {
-			return nil
+		switch ev.Kind {
+		case rpc.EventKindReady, rpc.EventKindLagged: // always pass
+		case rpc.EventKindActivity, rpc.EventKindPool, rpc.EventKindDesk, rpc.EventKindSystem, rpc.EventKindState:
+			// Transient notifications have no ticket labels or history seq.
+			if len(p.Kinds) > 0 && !slices.Contains(p.Kinds, ev.Kind) {
+				return nil
+			}
+		default:
+			if ev.Seq <= prev || !eventMatches(p, ev) {
+				return nil
+			}
 		}
 		return sc.peer.conn.SendNotification(ctx, rpc.NotifyEvent, ev)
 	}
@@ -238,7 +228,7 @@ func (c *Controller) eventsSubscribe(ctx context.Context, sc scope, p rpc.Events
 	// later ones are already queued on sub.ch.
 	if p.SinceSeq > 0 {
 		for res.Seq < live {
-			evs, err := c.changes(ctx, res.Seq)
+			evs, err := c.readChanges(ctx, res.Seq, nil)
 			if err != nil {
 				return nil, err
 			}

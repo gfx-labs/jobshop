@@ -99,19 +99,11 @@ func (c *Controller) deliverThread(ctx context.Context, th threads.Thread, cs []
 	case domain.StatusInProgress:
 		// The working session gets it now: interrupt, deliver, then the
 		// held ticket is prompted again (runner.work).
-		fields, err := json.Marshal(domain.MessageFields{To: t.Holder, From: author, Interrupt: true})
-		if err != nil {
-			return err
-		}
-		_, err = store.Create(ctx, c.store, "controller", store.NewTicket{
-			Project: t.Project, Kind: domain.KindMessage,
-			Title: fmt.Sprintf("%s has new comments for %s", th.Name(), t.ID),
-			Body:  text, Fields: fields,
-		})
-
-		if err == nil {
-			c.wakeRunner(t.Holder)
-		}
+		_, err := c.notifySession(ctx, "controller", store.NewTicket{
+			Project: t.Project,
+			Title:   fmt.Sprintf("%s has new comments for %s", th.Name(), t.ID),
+			Body:    text,
+		}, domain.MessageFields{To: t.Holder, From: author, Interrupt: true})
 		return err
 	case domain.StatusOpen:
 		return nil // the comment is in the prompt when it is claimed
@@ -129,6 +121,20 @@ func (c *Controller) deliverThread(ctx context.Context, th threads.Thread, cs []
 	return c.resumeFollower(ctx, t, th)
 }
 
+// For relayed comments and answers the store actor need not be the author.
+func (c *Controller) notifySession(ctx context.Context, actor string, msg store.NewTicket, f domain.MessageFields) (domain.Ticket, error) {
+	fields, err := json.Marshal(f)
+	if err != nil {
+		return domain.Ticket{}, err
+	}
+	msg.Kind, msg.Fields = domain.KindMessage, fields
+	m, err := store.Create(ctx, c.store, actor, msg)
+	if err == nil {
+		c.wakeRunner(f.To)
+	}
+	return m, err
+}
+
 // resumeFollower reopens a closed ticket for a human comment and, when
 // the session that last held it is still open, assigns it there so the
 // same conversation continues.
@@ -141,7 +147,7 @@ func (c *Controller) resumeFollower(ctx context.Context, t domain.Ticket, th thr
 	if last == "" {
 		return nil
 	}
-	if s, err := c.store.Get(ctx, last); err != nil || s.Kind != domain.KindSession || s.Status == domain.StatusClosed {
+	if _, err := c.openSessionTicket(ctx, last); err != nil {
 		return nil
 	}
 	if _, err := c.store.Update(ctx, "controller", t.ID, store.Update{Holder: &last}); err != nil {
@@ -155,23 +161,21 @@ func (c *Controller) subscribe(ctx context.Context, sc scope, p rpc.SubscribePar
 	if !config.RepoPattern.MatchString(p.Repo) || p.Number <= 0 {
 		return nil, fmt.Errorf("%w: thread must be owner/name and a positive number", domain.ErrInvalid)
 	}
-	id, err := c.current(ctx, sc, p.ID)
-	if err != nil {
-		return nil, err
-	}
-	t, err := c.store.Get(ctx, id)
+	t, err := c.currentTicket(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
 	}
 	th := threads.Thread{Repo: p.Repo, Number: p.Number, PR: p.PR, Seen: c.now()}
+	key := th.Key()
+	matches := func(x threads.Thread) bool { return x.Key() == key }
 	sm, _ := threads.DecodeMeta(t.Meta)
-	if slices.ContainsFunc(sm.Threads, func(x threads.Thread) bool { return x.Key() == th.Key() }) {
+	if slices.ContainsFunc(sm.Threads, matches) {
 		return t, nil
 	}
 	f := &threads.Follower{T: t, Threads: append(sm.Threads, th)}
 	c.threadEngine().Save(ctx, f)
-	if !slices.ContainsFunc(f.Threads, func(x threads.Thread) bool { return x.Key() == th.Key() }) {
-		return nil, fmt.Errorf("%w: %s changed, try again", domain.ErrConflict, id)
+	if !slices.ContainsFunc(f.Threads, matches) {
+		return nil, fmt.Errorf("%w: %s changed, try again", domain.ErrConflict, t.ID)
 	}
 	return f.T, nil
 }

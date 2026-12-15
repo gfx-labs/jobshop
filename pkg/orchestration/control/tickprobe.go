@@ -68,8 +68,7 @@ type probeSnap struct {
 
 // cpuThrottle is the cgroup cpu.stat throttling counters.
 type cpuThrottle struct {
-	periods, throttled uint64
-	usec               uint64
+	throttled, usec uint64
 }
 
 // tickProbe collects the evidence. The zero value is not usable; build it
@@ -229,8 +228,6 @@ func readThrottle(path string) cpuThrottle {
 			continue
 		}
 		switch k {
-		case "nr_periods":
-			t.periods = n
 		case "nr_throttled":
 			t.throttled = n
 		case "throttled_usec":
@@ -242,7 +239,6 @@ func readThrottle(path string) cpuThrottle {
 
 // tickReport is the evidence for one slow tick.
 type tickReport struct {
-	Seconds     float64
 	SlowestStep string
 	StepSeconds float64
 	// GCCycles and GCPause are the Go collector's work during the tick.
@@ -347,35 +343,22 @@ func (p *tickProbe) writerEvidence(from, to time.Time, step string) (slowest, lo
 	if p.writers == nil {
 		return nil, nil, nil
 	}
-	var calls []sqlite.WriterCall
-	for _, c := range p.writers() {
-		if !c.End().Before(from) && !c.Start.After(to) {
-			calls = append(calls, c)
-		}
-	}
-	if len(calls) == 0 {
-		return nil, nil, nil
-	}
-	pick := func(only string) *sqlite.WriterCall {
-		var best *sqlite.WriterCall
-		for i, c := range calls {
-			if only != "" && c.Step != only {
-				continue
-			}
-			if best == nil || c.Wait+c.Hold > best.Wait+best.Hold {
-				best = &calls[i]
-			}
-		}
-		return best
-	}
-	slowest = pick(step)
-	if slowest == nil {
-		slowest = pick("")
-	}
+	calls := p.writers()
+	var overall *sqlite.WriterCall
 	held := map[string]time.Duration{}
-	for i, c := range calls {
+	for i := range calls {
+		c := &calls[i]
+		if c.End().Before(from) || c.Start.After(to) {
+			continue
+		}
+		if overall == nil || c.Wait+c.Hold > overall.Wait+overall.Hold {
+			overall = c
+		}
+		if c.Step == step && (slowest == nil || c.Wait+c.Hold > slowest.Wait+slowest.Hold) {
+			slowest = c
+		}
 		if longest == nil || c.Hold > longest.Hold {
-			longest = &calls[i]
+			longest = c
 		}
 		// Only the time inside the tick counts.
 		s, e := c.Start.Add(c.Wait), c.End()
@@ -388,6 +371,12 @@ func (p *tickProbe) writerEvidence(from, to time.Time, step string) (slowest, lo
 		if e.After(s) {
 			held[c.Label()] += e.Sub(s)
 		}
+	}
+	if overall == nil {
+		return nil, nil, nil
+	}
+	if step == "" || slowest == nil {
+		slowest = overall
 	}
 	names := slices.SortedFunc(maps.Keys(held), func(x, y string) int {
 		if c := cmp.Compare(held[y], held[x]); c != 0 {
@@ -491,15 +480,6 @@ func (r tickReport) attrs() []attribute.KeyValue {
 	return a
 }
 
-// logArgs is attrs for slog.
-func (r tickReport) logArgs() []any {
-	var out []any
-	for _, kv := range r.attrs() {
-		out = append(out, strings.TrimPrefix(string(kv.Key), "jobshop.tick."), kv.Value.String())
-	}
-	return out
-}
-
 // beginTick snapshots before a tick; the result goes to endTick.
 func (c *Controller) beginTick() probeSnap {
 	if c.probe == nil {
@@ -522,7 +502,11 @@ func (c *Controller) endTick(ctx context.Context, span trace.Span, a probeSnap, 
 	if r.SlowestStep == "run_triggers" && trig.Name != "" {
 		r.SlowestTrigger, r.TriggerSeconds = trig.Name, trig.Took.Seconds()
 	}
-	span.SetAttributes(append(r.attrs(), attribute.Bool("jobshop.tick.slow", true))...)
-	args := append([]any{"seconds", fmt.Sprintf("%.3f", took.Seconds())}, r.logArgs()...)
+	attrs := r.attrs()
+	span.SetAttributes(append(attrs, attribute.Bool("jobshop.tick.slow", true))...)
+	args := []any{"seconds", fmt.Sprintf("%.3f", took.Seconds())}
+	for _, kv := range attrs {
+		args = append(args, strings.TrimPrefix(string(kv.Key), "jobshop.tick."), kv.Value.String())
+	}
 	c.log.WarnContext(ctx, "slow tick", args...)
 }
