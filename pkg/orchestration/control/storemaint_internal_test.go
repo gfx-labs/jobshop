@@ -31,7 +31,7 @@ func TestMaintainStoreInterval(t *testing.T) {
 
 	c.maintainStore(ctx, nil)
 	assert.Zero(t, st.n, "Open just did it")
-	clk.Advance(storeMaintainEvery - time.Minute)
+	clk.Advance(6*time.Hour - time.Minute)
 	c.maintainStore(ctx, nil)
 	assert.Zero(t, st.n, "not yet")
 	clk.Advance(time.Minute)

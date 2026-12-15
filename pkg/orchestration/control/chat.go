@@ -90,7 +90,7 @@ func (c *Controller) queueMessage(ctx context.Context, sess domain.Ticket, id, t
 	}
 	m, err := store.Create(ctx, c.store, f.From, draft)
 	if err == nil {
-		c.wakeRunner(sess.ID)
+		c.super.wakeRunner(sess.ID)
 	}
 	return m, err
 }
@@ -160,7 +160,7 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 	if sc.peer == nil || sc.peer.conn == nil {
 		return nil, fmt.Errorf("%w: subscribe needs a socket connection", domain.ErrInvalid)
 	}
-	defer c.watch(p.ID)()
+	defer c.super.watch(p.ID)()
 	// Events reach Desk, chat gateways and A2A peers (#574): redact with
 	// the session's env and the configured rules, built once per subscription.
 	red := c.redactor(sessionEnv(c.root.SessionDir(p.ID)))

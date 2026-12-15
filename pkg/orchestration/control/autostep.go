@@ -31,13 +31,6 @@ const autoHolder = "controller"
 // retry_after" (EX_TEMPFAIL). It does not count as a failure.
 const ExitNotYet = stepexec.ExitNotYet
 
-// autoSteps tracks attempts the controller is running, by step ticket id,
-// and how many run per workflow step.
-type autoSteps struct {
-	running map[string]bool
-	per     map[string]int // workflow/step -> running attempts
-}
-
 // runAutoSteps starts ready command and http steps, and picks up ones it
 // held when it stopped. Called every tick.
 func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
@@ -50,7 +43,7 @@ func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
 	for _, t := range held {
 		c.startAutoStep(ctx, cfg, t, true)
 	}
-	if c.draining() {
+	if c.super.drain.Load() {
 		return
 	}
 	for proj := range cfg.Projects {
@@ -94,13 +87,8 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 
 // startAutoStep claims t (unless held already) and runs one attempt.
 func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket, held bool) {
-	if held {
-		c.autoMu.Lock()
-		running := c.auto.running[t.ID]
-		c.autoMu.Unlock()
-		if running {
-			return
-		}
+	if held && c.auto.Active(t.ID) {
+		return
 	}
 	s, sf, ok := c.autoStepConfig(cfg, t)
 	if !ok {
@@ -116,24 +104,9 @@ func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t do
 		}
 		return
 	}
-	c.autoMu.Lock()
-	if c.auto.running == nil {
-		c.auto = autoSteps{running: map[string]bool{}, per: map[string]int{}}
-	}
-	// The limit is per step id across runs of one workflow.
-	limKey := t.Project + "/" + s.ID + "/" + s.Type
-	if c.auto.running[t.ID] || c.auto.per[limKey] >= s.ConcurrencyLimit() {
-		c.autoMu.Unlock()
+	done := c.auto.Reserve(t, s)
+	if done == nil {
 		return
-	}
-	c.auto.running[t.ID] = true
-	c.auto.per[limKey]++
-	c.autoMu.Unlock()
-	done := func() {
-		c.autoMu.Lock()
-		delete(c.auto.running, t.ID)
-		c.auto.per[limKey]--
-		c.autoMu.Unlock()
 	}
 	// The lease covers the attempt plus a margin; the controller renews
 	// nothing, so an attempt that outlives it is a lost attempt.

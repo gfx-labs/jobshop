@@ -9,10 +9,9 @@ import (
 )
 
 // Pass caches provider reads within one evaluation pass, so waits on one
-// PR share a fetch. A Pass is used by one goroutine, under the
-// controller's pass lock.
+// PR share a fetch. A Pass is used by one goroutine under WaitPump's lock.
 //
-// The controller lists the waits first and starts the Pass after, so every
+// WaitPump lists the waits first and starts the Pass after, so every
 // cached observation is newer than the snapshot it is applied to. A
 // Decision made from them is still only advice: the controller saves it
 // at the snapshot's revision (see Decision).

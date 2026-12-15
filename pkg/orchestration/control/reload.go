@@ -93,7 +93,7 @@ func (c *Controller) reload() error { return c.reloadWith(c.ctx, "", nil) }
 //
 // It does not wait for a pass in flight: each pass reads the config once
 // at its start (JOB-104). What a pass reads outside the config, pool
-// quarantines, changes under c.mu, conservatively: a pool the new
+// quarantines, changes under the scheduler lock, conservatively: a pool the new
 // config's preflight fails is quarantined before the swap, and old
 // quarantines are cleared after it.
 func (c *Controller) reloadWith(ctx context.Context, by string, files []string) (err error) {
@@ -101,15 +101,13 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 	// half done: keep the span and the metrics, drop the cancellation.
 	ctx, span := telemetry.StartSpan(context.WithoutCancel(ctx), "config reload", attribute.String("jobshop.reload.by", by))
 	defer func() { telemetry.End(span, err) }()
-	defer func() {
-		if err == nil {
-			// Non-blocking: the watcher re-syncs its paths once per burst.
-			notify(c.configSwapped)
-		}
-	}()
 	start := time.Now()
-	c.reloadMu.Lock()
-	defer c.reloadMu.Unlock()
+	return c.configWatch.Reload(by, c.now, func() error {
+		return c.applyReload(ctx, by, files, start)
+	})
+}
+
+func (c *Controller) applyReload(ctx context.Context, by string, files []string, start time.Time) error {
 	telemetry.RecordSlow(ctx, "wait reloadMu", start, lockSpanThreshold, nil, telemetry.AttrLock.String("reloadMu"))
 	// Where a slow reload spent its time (JOB-102).
 	locked := time.Now()
@@ -134,7 +132,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 			preflightTook := time.Since(preflight)
 			already := map[string]bool{}
 			for pool, reason := range failed {
-				already[pool] = c.setQuarantine(pool, reason)
+				already[pool] = c.sched.Quarantine(pool, reason)
 			}
 			c.hooks().Remember(lc.runtime)
 			old := c.live.Swap(lc).cfg
@@ -146,7 +144,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 				c.minter.Forget()
 			}
 			// The fix for a permanent spawn error is a config change.
-			if cleared := c.unquarantineExcept("", failed); len(cleared) > 0 {
+			if cleared := c.sched.ClearExcept(failed); len(cleared) > 0 {
 				c.log.InfoContext(ctx, "config reload: pools unquarantined", "pools", cleared)
 			}
 			for _, pool := range slices.Sorted(maps.Keys(failed)) {
@@ -164,9 +162,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 			c.log.InfoContext(ctx, msg, "files", files, "pools", len(cfg.Pools), "agents", len(cfg.Agents), "triggers", len(cfg.Triggers), "workflows", len(cfg.Workflows),
 				"took", time.Since(start), "lock_wait", locked.Sub(start), "load", loaded.Sub(locked), "preflight", preflightTook)
 			c.saveLastGood(lc.cfg)
-			c.mu.Lock()
-			c.configErr, c.watchErr = "", ""
-			c.mu.Unlock()
+			c.configWatch.Accepted()
 			// Desk reads desk.embeds from the config: tell its live streams.
 			if c.events != nil {
 				c.events.Publish([]rpc.Event{{Kind: rpc.EventKindState}})
@@ -177,11 +173,6 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 		}
 	}
 	c.log.ErrorContext(ctx, "config reload failed, keeping old config", "err", err, "by", by, "files", files)
-	if by == "watch" {
-		c.mu.Lock()
-		c.watchErr, c.watchErrAt = err.Error(), c.now()
-		c.mu.Unlock()
-	}
 	return err
 }
 

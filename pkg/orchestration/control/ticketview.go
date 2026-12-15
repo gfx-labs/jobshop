@@ -34,8 +34,6 @@ func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []do
 
 // sessionBusy reports whether the controller runs a turn on the session now.
 func (c *Controller) sessionBusy(id string) bool {
-	c.mu.Lock()
-	r := c.runners[id]
-	c.mu.Unlock()
+	r := c.super.lookup(id)
 	return r != nil && r.turning.Load()
 }

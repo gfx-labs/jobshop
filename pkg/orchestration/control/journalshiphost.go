@@ -7,19 +7,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 )
-
-// shipper is the journal shipper (#530, pkg/storage/journal/ship), made on
-// first use so controllers built without Run get one too.
-func (c *Controller) shipper() *ship.Shipper {
-	c.shipOnce.Do(func() {
-		c.ship = ship.New(shipHost{journalHost{c}}, c.log, c.metrics)
-	})
-	return c.ship
-}
 
 // journalHost provides the reads shared by shipping and compression.
 type journalHost struct{ c *Controller }

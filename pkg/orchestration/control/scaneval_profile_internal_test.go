@@ -282,8 +282,7 @@ func openProfileController(t *testing.T, dbPath, cfgPath, sessionsDir string) *C
 	t.Cleanup(func() { _ = st.Close() })
 	c := &Controller{
 		root: root, live: live, store: st, log: slog.New(slog.DiscardHandler),
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{},
-		drained: map[string]bool{}, poolCrashLog: map[string][]time.Time{}, poolPausedUntil: map[string]time.Time{},
+		super: newSupervisor(),
 	}
 	c.ctx = ctx
 	return c

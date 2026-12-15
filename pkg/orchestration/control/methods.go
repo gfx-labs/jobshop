@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
@@ -372,7 +373,7 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 	if p.Resolution == "failed" && cl != nil {
 		// A step failing while its pool's credentials are broken is the
 		// host's failure (JOB-194): hand it back, count no attempt.
-		if why, held := c.outageHold(cur); held {
+		if why, held := c.outages.Hold(cur); held {
 			if _, err := c.releaseForOutage(ctx, cfg, sc.actor, *cl, "closed failed", why); err != nil {
 				return nil, err
 			}
@@ -435,7 +436,7 @@ func (c *Controller) checkStepResolution(ctx context.Context, sc scope, id, res 
 // its worktree.
 func (c *Controller) endSession(ctx context.Context, cfg *config.Config, id, reason string) {
 	c.closeSession(id)
-	c.setReadOnly(id, false)
+	c.super.setReadOnly(id, false)
 	// Every caller stopped the host first, so exit.json is written.
 	c.saveEnded(ctx, id)
 	if t, err := c.store.Get(ctx, id); err == nil {
@@ -511,7 +512,7 @@ func (c *Controller) claim(ctx context.Context, sc scope, p rpc.ClaimParams) (an
 	} else if holder == "" {
 		return nil, fmt.Errorf("%w: admin claims need --holder", domain.ErrInvalid)
 	}
-	if !sc.admin && p.ID == "" && c.poolOutaged(pool) {
+	if !sc.admin && p.ID == "" && c.outages.Paused(pool) {
 		// A host outage (JOB-194) pauses the pool's claims.
 		return nil, fmt.Errorf("%w: pool %s is paused by a host outage", domain.ErrNoWork, pool)
 	}
@@ -611,7 +612,7 @@ func (c *Controller) release(ctx context.Context, sc scope, p rpc.ReleaseParams)
 	}
 	if until.IsZero() {
 		if cur, gerr := c.store.Get(ctx, id); gerr == nil {
-			if why, held := c.outageHold(cur); held {
+			if why, held := c.outages.Hold(cur); held {
 				// Not an attempt of the step's own (JOB-194).
 				return c.releaseForOutage(ctx, c.config(), "", cl, "released", why)
 			}
@@ -726,10 +727,10 @@ func (c *Controller) sessionListData(ctx context.Context, sc scope, p rpc.Sessio
 			}
 		}
 	}
-	// The supervisor pass walks the session directories (JOB-32); a
+	// Housekeeping walks the session directories (JOB-32); a
 	// request only rechecks the hosts it found.
 	orphans := map[string]bool{}
-	for _, id := range c.scannedOrphans(ctx, open) {
+	for _, id := range c.sessionScanner().ScannedOrphans(ctx, open) {
 		orphans[id] = true
 	}
 
@@ -793,8 +794,7 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 	dir := c.root.SessionDir(id)
 	info := rpc.LiveSessionInfo(id, sess, held)
 	info.Alive, info.HostPid = session.HostAlive(dir), session.HostPid(dir)
-	c.mu.Lock()
-	r := c.runners[id]
+	r := c.super.lookup(id)
 	if r != nil {
 		r.mu.Lock()
 		info.AgentPid = r.agentPid
@@ -812,13 +812,12 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 			info.Tool, info.ToolTarget, info.ToolIntent = t.Title, t.Target, t.Intent
 		}
 	}
-	c.mu.Unlock()
 	if info.ToolTarget != "" || info.ToolIntent != "" {
 		// A command line can carry a secret: redact as the journal is.
 		red := c.redactor(sessionEnv(dir))
 		info.ToolTarget, info.ToolIntent = red.Text(info.ToolTarget), red.Text(info.ToolIntent)
 	}
-	info.Drained = r != nil && c.poolDrained(r.pool)
+	info.Drained = r != nil && c.sched.Drained(r.pool)
 	if !info.Alive {
 		info.AgentPid = 0
 		if ex, ok := host.ReadExit(dir); ok {
@@ -831,10 +830,8 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 	return info
 }
 
-func (c *Controller) requireRunner(id string) (*runner, error) {
-	c.mu.Lock()
-	r := c.runners[id]
-	c.mu.Unlock()
+func (c *supervisor) requireRunner(id string) (*runner, error) {
+	r := c.lookup(id)
 	if r == nil {
 		return nil, fmt.Errorf("%w: session %s has no controller-driven host", domain.ErrInvalid, id)
 	}
@@ -854,7 +851,7 @@ func (c *Controller) sessionRestart(ctx context.Context, sc scope, p rpc.Session
 	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
 		return nil, err
 	}
-	r, err := c.requireRunner(p.ID)
+	r, err := c.super.requireRunner(p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -872,7 +869,7 @@ func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
 	}
-	r, err := c.requireRunner(p.ID)
+	r, err := c.super.requireRunner(p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -900,7 +897,7 @@ func (c *Controller) sessionReap(ctx context.Context, sc scope, p rpc.SessionRea
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range c.orphans(ctx, open) {
+	for _, id := range c.sessionScanner().Orphans(ctx, open) {
 		if !p.DryRun {
 			c.log.WarnContext(ctx, "stopping orphaned host", "session", id)
 			c.stopHost(c.root.SessionDir(id))

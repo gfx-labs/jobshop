@@ -168,7 +168,7 @@ func (c *Controller) holdChat(ctx context.Context, id string) {
 // sweepEscalationChats repairs chats on every tick: open hold tickets
 // without a session get one, and closed ones get their final message.
 func (c *Controller) sweepEscalationChats(ctx context.Context, cfg *config.Config) {
-	if c.draining() || !conversation.Configured(cfg) {
+	if c.super.drain.Load() || !conversation.Configured(cfg) {
 		return
 	}
 	for _, st := range []domain.Status{domain.StatusOpen, domain.StatusInProgress} {

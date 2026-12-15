@@ -62,38 +62,6 @@ func TestSuperviseQueriesDoNotGrowWithSessions(t *testing.T) {
 	assert.Positive(t, few)
 }
 
-// TestReadyWake (JOB-197): a wake closes the channel every waiter of the
-// pool holds, one taken after it is fresh, and another pool is left alone.
-func TestReadyWake(t *testing.T) {
-	t.Parallel()
-	c := &Controller{}
-	a1, a2, b := c.readyChan("a"), c.readyChan("a"), c.readyChan("b")
-	c.wakePool("a")
-	for _, ch := range []<-chan struct{}{a1, a2} {
-		select {
-		case <-ch:
-		default:
-			t.Fatal("waiter of the woken pool did not wake")
-		}
-	}
-	select {
-	case <-b:
-		t.Fatal("another pool woke")
-	default:
-	}
-	select {
-	case <-c.readyChan("a"):
-		t.Fatal("a channel taken after the wake is already closed")
-	default:
-	}
-	c.wakeAllPools()
-	select {
-	case <-b:
-	default:
-		t.Fatal("wakeAllPools left pool b asleep")
-	}
-}
-
 // TestNoteChangeWakes (JOB-197): history rows that make work claimable
 // wake the pool; rows that cannot do not.
 func TestNoteChangeWakes(t *testing.T) {
@@ -117,8 +85,8 @@ func TestNoteChangeWakes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Controller{runners: map[string]*runner{}}
-			ch := c.readyChan("dev")
+			c := &Controller{super: newSupervisor()}
+			ch := c.sched.ReadyChan("dev")
 			c.noteChange(store.HistoryEntry{Op: tc.op}, &tc.t)
 			select {
 			case <-ch:
@@ -130,8 +98,8 @@ func TestNoteChangeWakes(t *testing.T) {
 	}
 
 	// A close can ready a dependent in any pool.
-	c := &Controller{runners: map[string]*runner{}}
-	other := c.readyChan("other")
+	c := &Controller{super: newSupervisor()}
+	other := c.sched.ReadyChan("other")
 	c.noteChange(store.HistoryEntry{Op: "close"}, &domain.Ticket{Kind: domain.KindTask, Status: domain.StatusClosed, Pool: "dev"})
 	select {
 	case <-other:
@@ -140,8 +108,8 @@ func TestNoteChangeWakes(t *testing.T) {
 	}
 
 	// A message to a pool wakes it.
-	c = &Controller{runners: map[string]*runner{}}
-	ch := c.readyChan("dev")
+	c = &Controller{super: newSupervisor()}
+	ch := c.sched.ReadyChan("dev")
 	c.noteChange(store.HistoryEntry{Op: "create"}, &domain.Ticket{Kind: domain.KindMessage, Fields: []byte(`{"to":"pool:dev"}`)})
 	select {
 	case <-ch:

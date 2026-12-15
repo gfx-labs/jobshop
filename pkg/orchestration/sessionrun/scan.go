@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -32,10 +33,49 @@ func HostEnded(dir string) domain.SessionEnded {
 	return e
 }
 
-// Scan is where one scan spent its time (JOB-221): the substeps,
+// Scan publishes live orphans and backfills closed tickets in bounded batches.
+// The controller supplies saveEnded so all ticket writes stay there.
+func (s Scanner) Scan(ctx context.Context, threshold time.Duration, hook func(string), saveEnded func(context.Context, string)) {
+	tm := &scanTimes{now: s.Now, hook: hook, last: s.Now()}
+	defer tm.report(ctx, s.Log, threshold)
+	open, err := s.Store.List(ctx, store.Filter{Kind: domain.KindSession, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: math.MaxInt32})
+	tm.mark(&tm.ListOpen, "list_open")
+	if err != nil {
+		return
+	}
+	closed := closedSessions{store: s.Store, log: s.Log}
+	// Until Ended is filled the closed tickets are needed for the backfill
+	// anyway: read them once before the walk, so the walk does not read one
+	// ticket per directory (#1345).
+	s.State.mu.Lock()
+	done := s.State.endedFilled
+	s.State.mu.Unlock()
+	var listErr error
+	if !done {
+		listErr = closed.load(ctx)
+		tm.mark(&tm.ListClosed, "list_closed")
+	}
+	orphans := s.walk(ctx, open, closed.has, tm.directory)
+	tm.mark(&tm.Walk, "walk")
+	tm.Orphans = len(orphans)
+	s.State.mu.Lock()
+	s.State.orphans = orphans
+	s.State.scanned = true
+	s.State.mu.Unlock()
+	if !done && listErr == nil {
+		defer tm.mark(&tm.Backfill, "backfill")
+		if tm.fillEnded(ctx, orphans, closed.list, saveEnded) {
+			s.State.mu.Lock()
+			s.State.endedFilled = true
+			s.State.mu.Unlock()
+		}
+	}
+}
+
+// scanTimes is where one scan spent its time (JOB-221): the substeps,
 // what each walked, and the slowest single directory or session, so a
 // slow scan names its cause.
-type Scan struct {
+type scanTimes struct {
 	now                                  func() time.Time
 	hook                                 func(string)
 	last                                 time.Time
@@ -45,10 +85,10 @@ type Scan struct {
 	SlowestDirID, SlowestEndedID         string
 }
 
-func (s Scan) total() time.Duration { return s.ListOpen + s.Walk + s.ListClosed + s.Backfill }
+func (s scanTimes) total() time.Duration { return s.ListOpen + s.Walk + s.ListClosed + s.Backfill }
 
 // attrs is the span and log form of the times.
-func (s Scan) attrs() []attribute.KeyValue {
+func (s scanTimes) attrs() []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.Float64("jobshop.scan.list_open_seconds", s.ListOpen.Seconds()),
 		attribute.Float64("jobshop.scan.walk_seconds", s.Walk.Seconds()),
@@ -64,13 +104,8 @@ func (s Scan) attrs() []attribute.KeyValue {
 	}
 }
 
-// BeginScan starts timing a session directory scan.
-func BeginScan(now func() time.Time, hook func(string)) *Scan {
-	return &Scan{now: now, hook: hook, last: now()}
-}
-
-// Mark adds the elapsed time to the current substep.
-func (s *Scan) Mark(d *time.Duration, name string) {
+// mark adds the elapsed time to the current substep.
+func (s *scanTimes) mark(d *time.Duration, name string) {
 	if s.hook != nil {
 		s.hook(name)
 	}
@@ -79,16 +114,16 @@ func (s *Scan) Mark(d *time.Duration, name string) {
 	s.last = now
 }
 
-// Directory records one directory and tracks the slowest lookup.
-func (s *Scan) Directory(id string, took time.Duration) {
+// directory records one directory and tracks the slowest lookup.
+func (s *scanTimes) directory(id string, took time.Duration) {
 	s.Dirs++
 	if took > s.SlowestDir {
 		s.SlowestDir, s.SlowestDirID = took, id
 	}
 }
 
-// Report annotates the scan span and logs slow scans.
-func (s *Scan) Report(ctx context.Context, log *slog.Logger, threshold time.Duration) {
+// report annotates the scan span and logs slow scans.
+func (s *scanTimes) report(ctx context.Context, log *slog.Logger, threshold time.Duration) {
 	trace.SpanFromContext(ctx).SetAttributes(s.attrs()...)
 	if s.total() < threshold {
 		return
@@ -100,8 +135,8 @@ func (s *Scan) Report(ctx context.Context, log *slog.Logger, threshold time.Dura
 	log.WarnContext(ctx, "slow scan_sessions", args...)
 }
 
-// FillEnded skips live orphans and reports whether backfill is complete.
-func (s *Scan) FillEnded(ctx context.Context, orphans []string, closed []store.ClosedSession, save func(context.Context, string)) bool {
+// fillEnded skips live orphans and reports whether backfill is complete.
+func (s *scanTimes) fillEnded(ctx context.Context, orphans []string, closed []store.ClosedSession, save func(context.Context, string)) bool {
 	n := 0
 	for _, cs := range closed {
 		if cs.Ended || slices.Contains(orphans, cs.ID) {

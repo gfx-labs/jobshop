@@ -121,12 +121,28 @@ type Pending struct {
 type Wakes struct {
 	mu      sync.Mutex
 	pending Pending
+	wake    chan struct{}
+}
+
+func (w *Wakes) channelLocked() chan struct{} {
+	if w.wake == nil {
+		w.wake = make(chan struct{}, 1)
+	}
+	return w.wake
+}
+
+func (w *Wakes) signalLocked() {
+	select {
+	case w.channelLocked() <- struct{}{}:
+	default:
+	}
 }
 
 // All asks for a full pass.
 func (w *Wakes) All() {
 	w.mu.Lock()
 	w.pending.All = true
+	w.signalLocked()
 	w.mu.Unlock()
 }
 
@@ -143,6 +159,7 @@ func (w *Wakes) Subjects(subjects ...string) bool {
 	for _, s := range subjects {
 		w.pending.Subjects[s] = true
 	}
+	w.signalLocked()
 	w.mu.Unlock()
 	return true
 }
@@ -167,6 +184,11 @@ func (w *Wakes) Items(items []domain.InboxItem) bool {
 func (w *Wakes) Take() Pending {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// A request between the pump's receive and Take belongs to this batch.
+	select {
+	case <-w.wake:
+	default:
+	}
 	p := w.pending
 	w.pending = Pending{}
 	return p

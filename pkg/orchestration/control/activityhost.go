@@ -22,13 +22,6 @@ import (
 // ingest admission new items pass through, revert detection, and the
 // identity-scoped clients the readers use.
 
-// activitySvc is the activity service, made on first use so controllers
-// built without Run get one too.
-func (c *Controller) activitySvc() *activity.Service {
-	c.activityOnce.Do(func() { c.activity = activity.New(activityHost{c}, c.log, c.root.Dir) })
-	return c.activity
-}
-
 // activityHost is the controller as activity.Host.
 type activityHost struct{ c *Controller }
 

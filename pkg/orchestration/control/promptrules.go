@@ -6,9 +6,10 @@ import (
 	"io"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
-	"go.opentelemetry.io/otel/metric"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
@@ -81,9 +82,7 @@ func (c *Controller) sessionPrompt(ctx context.Context, sc scope, p rpc.SessionP
 		return nil, err
 	}
 	ts := turnSpec{session: sess.ID, pool: sess.Pool, agent: f.Agent, project: sess.Project, kind: turnMessage}
-	c.mu.Lock()
-	r := c.runners[sess.ID]
-	c.mu.Unlock()
+	r := c.super.lookup(sess.ID)
 	delivered := time.Time{}
 	if f.Delivered != nil {
 		delivered = *f.Delivered

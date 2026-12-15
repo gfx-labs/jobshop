@@ -16,6 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/configwatch"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
+
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 
 	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
@@ -31,22 +38,14 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/browse"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/writekey"
@@ -141,11 +140,12 @@ type Options struct {
 
 // Controller serves one Jobshop root.
 type Controller struct {
-	root  config.Root
-	live  *atomic.Pointer[liveConfig] // swapped by reload
-	store store.Store
-	opt   Options
-	log   *slog.Logger
+	services services
+	root     config.Root
+	live     *atomic.Pointer[liveConfig] // swapped by reload
+	store    store.Store
+	opt      Options
+	log      *slog.Logger
 	// incidents keeps recent WARN/ERROR lines for report.incidents.
 	incidents *incidentLog
 
@@ -156,93 +156,26 @@ type Controller struct {
 	started        time.Time // base for cron triggers that never fired
 	ctx            context.Context
 	cancel         context.CancelFunc
-	mu             sync.Mutex
-	sessions       map[string]context.CancelFunc // open session id -> stops its cli.sock
-	runners        map[string]*runner
-	// readOnly are sessions limited to read methods until a human
-	// writes (#606); mirrors SessionFields.ReadOnly.
-	readOnly map[string]bool
-	// watchers counts Desk streams per session: a watched question chat
-	// stays open (JOB-52).
-	watchers map[string]int
-	drain    bool            // full shutdown in progress: start nothing new
-	drained  map[string]bool // drained pools (drainAll for every pool); persisted in scale.json
-	// Pool scaling (#281): manual targets (persisted with drains), the
-	// stabilization samples and each pool's last desired count.
-	scaleTargets map[string]int
-	scaleHist    map[string][]scaleplan.Sample
-	scaleViews   map[string]poolScaleView
-	// Pool crash-loop quarantine, memory only (see quarantine.go).
-	poolCrashLog    map[string][]time.Time
-	poolPausedUntil map[string]time.Time
-	// poolPauseReason is the last session error and failed preflight
-	// checks behind a crash-loop pause (JOB-27); nil until first set.
-	poolPauseReason map[string]string
+	configWatch    configwatch.State
+	super          supervisor
+	sched          scaleplan.Scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
-	outages map[string]*hostOutage
-	// inboxPrunedAt is the last inbox prune (#321); housekeeping-only state.
-	inboxPrunedAt time.Time
-	// syncPrunedAt is the last guard/desk handler journal prune.
-	syncPrunedAt time.Time
-	// artifactsPrunedAt is the last attachment prune (#508); housekeeping-only state.
-	artifactsPrunedAt time.Time
-	// learnExpiredAt is the last automatic learning expiry (JOB-220);
-	// housekeeping-only state. learnRefs reads the text of open issues and
-	// PRs of repos for it; nil means GitHub.
-	learnExpiredAt time.Time
-	learnRefs      func(ctx context.Context, cfg *config.Config, repos []string) ([]string, error)
+	outages outage.Tracker
+	cleanup housekeeping.Schedule
+	// learnRefs reads open issues and PRs for learning expiry. Nil means GitHub.
+	learnRefs func(ctx context.Context, cfg *config.Config, repos []string) ([]string, error)
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
-	// slotClient is the resource provider client (#407); see slots().
-	slotClient *slotprovider.Client
-	slotsOnce  sync.Once
-	// writeKeysPrunedAt is the last write key prune (#415); housekeeping-only.
-	writeKeysPrunedAt time.Time
-	// storeMaintainedAt is the last planner statistics refresh (JOB-191); housekeeping-only.
-	storeMaintainedAt time.Time
-	// housekeepMu serializes housekeeping runs (housekeeping.go), which
-	// own the *At fields above and do not take tickMu.
-	housekeepMu sync.Mutex
-	// readyWakes are the per-pool wake channels idle runners wait on
-	// (readywake.go, JOB-197); a wake closes and removes a pool's.
-	readyMu    sync.Mutex
-	readyWakes map[string]chan struct{}
-	// poolQuarantined maps a pool to the permanent spawn error that
-	// stopped it; cleared by reload or pool unquarantine (#146).
-	poolQuarantined map[string]string
+
 	// dnsChecks holds the pool and DNS settings whose sandbox DNS check
 	// passed (JOB-20); it has its own lock.
 	dnsChecks sandbox.DNSChecks
-	// configErr is the pack load error the controller started past,
-	// serving the last good config (#227); cleared by a good reload.
-	configErr   string
-	configErrAt time.Time
-	// watchErr is the last failed watch reload (#533), cleared by a good
-	// reload.
-	watchErr   string
-	watchErrAt time.Time
-	// configSwapped tells the config watcher a reload swapped the config.
-	configSwapped chan struct{}
-	// watcher is the config watcher (#533); nil until Run starts it.
-	watcher *configWatcher
 	// orphanWarned maps orphaned ticket id -> reason already logged.
 	orphanMu     sync.Mutex
 	orphanWarned map[string]string
-	// sessOrphans is the last supervisor pass's live hosts with no open
-	// session ticket (JOB-32); endedFilled is set once every closed
-	// session has its Ended state.
-	sessScanMu  sync.Mutex
-	sessOrphans []string
-	sessScanned bool
-	endedFilled bool
-	// sessDead is the session directories whose ticket is closed and
-	// host dead: the orphan walk skips them (#1311).
-	deadMu   sync.Mutex
-	sessDead map[string]bool
-	// sessPruned is the subset of sessDead already pruned (#1324).
-	sessPruned map[string]bool
+	sessionScan  sessionrun.ScanState
 	// hostAlive, if set, replaces session.HostAlive in the orphan walk.
 	hostAlive func(dir string) bool
 	// scanHook, if set, runs at the end of each scan_sessions substep
@@ -250,20 +183,12 @@ type Controller struct {
 	scanHook func(substep string)
 	// gitMu serializes git commands on pool repos: concurrent fetches in
 	// one repo fail on the remote-ref lock.
-	gitMu    sync.Mutex
-	chatMu   sync.Mutex
-	statusMu sync.Mutex
+	gitMu  sync.Mutex
+	chatMu sync.Mutex
+	ticks  tickprobe.History
 	// probe gathers the evidence for a slow tick (JOB-212); nil in tests
 	// that build a Controller by hand.
-	probe     *tickprobe.Probe
-	status    rpc.SystemStatus
-	tickSteps map[string]float64
-	// tickTrigger is the slowest trigger of this tick's run_triggers step
-	// (#1288), under statusMu.
-	tickTrigger triggers.Slowest
-	tickSamples []float64
-	// ticksDone counts finished ticks since the start, under statusMu.
-	ticksDone int
+	probe *tickprobe.Probe
 	// localMemory serializes local memory writes and restores (#592), so
 	// a write's before text is the file it replaced.
 	localMemory knowledge.LocalMemory
@@ -279,9 +204,6 @@ type Controller struct {
 	slotMu sync.Mutex
 	// minter caches identity tokens (#200).
 	minter *identity.Minter
-	// ingestQ is the ingest queue (JOB-141); see queue().
-	ingestQ   *queue.Service
-	queueOnce sync.Once
 	// reconcileAt is the last GitHub App delivery reconcile (#335).
 	reconcileAt time.Time
 	// linearURL is the Linear GraphQL endpoint for identity check; "" is
@@ -292,12 +214,6 @@ type Controller struct {
 	// ghIssueOpen, when set, replaces the GitHub issue state read of the
 	// intake dependency check (JOB-68; tests).
 	ghIssueOpen func(context.Context, linear.GitHubDep) (bool, error)
-	// linSvc is the Linear orchestration (JOB-142, pkg/orchestration/linearsvc):
-	// outage backoff, intake cache, session sweep; see linearSvc().
-	linSvc  *linearsvc.Service
-	linOnce sync.Once
-	// reloadMu serializes reloads so the last file read wins.
-	reloadMu sync.Mutex
 	// tickMu serializes supervisor passes: the tick and the event paths
 	// that run part of one (trigger events, a Linear issue webhook). A
 	// pass reads the config once at its start (JOB-104), so reload does
@@ -314,59 +230,23 @@ type Controller struct {
 	lockWaitHook func()
 	// runMu serializes run start (key dedup) and run state changes.
 	runMu sync.Mutex
-	// autoMu guards auto, the command and http step attempts running in
-	// this process (#396).
-	autoMu sync.Mutex
-	auto   autoSteps
+	auto  stepexec.Reservations
 	// events fans store changes out to events.subscribe.
 	events *eventstream.Hub
 	// subSource reads GitHub threads; nil means gh (tests set a fake).
 	subSource threads.Source
-	// threadsEng is the thread engine (JOB-156, pkg/orchestration/threads); see
-	// threadEngine().
-	threadsEng  *threads.Engine
-	threadsOnce sync.Once
 	// dispatchMu serializes inbox dispatch passes (#442): the pump and
 	// poll-triggered passes, so a thread's news is never delivered out
 	// of order.
 	dispatchMu sync.Mutex
-	// waitSource reads PR state for waits; nil means gh (#381). waitWake
-	// asks for a pass now; waitMu serializes passes.
-	waitSource workflow.Source
-	// linearWait reads Linear issues for linear.* waits; nil means live.
-	linearWait linearWaitSource
-	waitWake   chan struct{}
-	waitMu     sync.Mutex
-	// waitWakes is what a wake asked of the wait pump (#679).
-	waitWakes workflow.Wakes
+	waits      workflow.WaitPump
 	// activitySrc reads GitHub and Linear activity; nil means live APIs
-	// (tests set a fake). activity is the feed service (JOB-149); see
-	// activitySvc().
-	activitySrc  activity.Source
-	activity     *activity.Service
-	activityOnce sync.Once
-	// browse is Desk's read-only Linear and GitHub views (JOB-163); see
-	// browseService().
-	browse     *browse.Service
-	browseOnce sync.Once
-	// ship is journal shipping to VictoriaLogs (#530); see shipper().
-	ship     *ship.Shipper
-	shipOnce sync.Once
-	// compress is the journal compression sweeper (#631); see compressor().
-	compress     *compress.Sweeper
-	compressOnce sync.Once
-	wg           sync.WaitGroup
-	hooksOnce    sync.Once
-	hookEngine   *hooks.Engine
-	// hookDrain is the bounded callback drain (hooks.Worker); see hookWorker().
-	hookDrain      *hooks.Worker
-	hookWorkerOnce sync.Once
+	// (tests set a fake).
+	activitySrc activity.Source
+	wg          sync.WaitGroup
 	// Trigger checks run outside the tick when backgroundChecks is set, by
-	// Run (JOB-109, pkg/orchestration/triggers). trig is the trigger and scan
-	// engine (JOB-145); see triggerEngine().
+	// Run (JOB-109, pkg/orchestration/triggers).
 	backgroundChecks bool
-	trig             *triggers.Engine
-	trigOnce         sync.Once
 	// off is the pass's calls running outside it (JOB-103, offpass.go);
 	// offWake asks the serve loop for a pass that records a finished one.
 	off     offCalls
@@ -458,17 +338,11 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 
 	c := &Controller{
 		root: root, live: live, store: st, opt: opt, log: log, metrics: m, incidents: incidents,
-		tracer:   opt.Tracer,
-		probe:    probe,
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{}, readOnly: map[string]bool{},
-		minter:       identity.NewMinter(),
-		waitWake:     make(chan struct{}, 1),
-		drained:      map[string]bool{},
-		scaleTargets: map[string]int{}, scaleHist: map[string][]scaleplan.Sample{}, scaleViews: map[string]poolScaleView{},
-		poolCrashLog: map[string][]time.Time{}, poolPausedUntil: map[string]time.Time{},
-		poolQuarantined: map[string]string{},
-		events:          ev,
-		configSwapped:   make(chan struct{}, 1),
+		tracer: opt.Tracer,
+		probe:  probe,
+		super:  newSupervisor(),
+		minter: identity.NewMinter(),
+		events: ev,
 	}
 	c.hooks().Remember(lc.runtime)
 	// The stream starts at the current end of history; older rows are
@@ -485,7 +359,7 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	c.ctx, c.cancel = context.WithCancel(telemetry.WithMetrics(ctx, m))
 	c.started = c.now()
 	if loadErr != nil {
-		c.configErr, c.configErrAt = loadErr.Error(), c.started
+		c.configWatch.ServingLastGood(loadErr, c.started)
 		c.log.ErrorContext(ctx, "config load failed in a pack, serving the last good config", "err", loadErr, "last_good", root.LastGood())
 	} else {
 		c.saveLastGood(lc.cfg)
@@ -506,11 +380,16 @@ func (c *Controller) serve() error {
 	if err != nil {
 		return err
 	}
-	c.watcher = newConfigWatcher(c)
-	c.wg.Go(c.watcher.run)
+	c.wg.Go(func() {
+		watcher := c.configWatch.Watch(c.log, c.clk(), c.config)
+		for files := range watcher.Changes(c.ctx) {
+			_ = c.reloadWith(c.ctx, "watch", files)
+			watcher.Sync()
+		}
+	})
 	c.wg.Go(func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) })
 	c.wg.Go(c.pumpSubscriptions)
-	c.wg.Go(c.pumpWaits)
+	c.wg.Go(func() { c.waits.Run(c.ctx, c.waitHost(github.CLI{}, c.threadSrc())) })
 	c.wg.Go(func() { c.activitySvc().Run(c.ctx, c.activitySource()) })
 	c.wg.Go(c.pumpDrain)
 	c.wg.Go(c.pumpReconcile)
@@ -543,7 +422,7 @@ func (c *Controller) serve() error {
 	for _, t := range open {
 		f, decodeErr := domain.DecodeFields[domain.SessionFields](t)
 		if decodeErr == nil && f.ReadOnly {
-			c.setReadOnly(t.ID, true)
+			c.super.setReadOnly(t.ID, true)
 		}
 		if err := c.openSession(t); err != nil {
 			c.log.Warn("session socket", "session", t.ID, "err", err)
@@ -608,10 +487,7 @@ func (c *Controller) tick() {
 	defer c.lockTick(ctx, "tick")()
 	start := time.Now()
 	before := c.beginTick()
-	c.statusMu.Lock()
-	c.tickSteps = map[string]float64{}
-	c.tickTrigger = triggers.Slowest{}
-	c.statusMu.Unlock()
+	c.ticks.Begin()
 	defer c.finishTick(start)
 	// Deferred after finishTick so it runs first, with the step times.
 	defer func() { c.endTick(ctx, span, before, time.Since(start)) }()
@@ -626,7 +502,7 @@ func (c *Controller) tick() {
 	// Before supervise, so a recovered host starts sessions this pass.
 	c.passStep(ctx, cfg, "probe_outages", c.probeOutages)
 	// Before supervise, so a created ticket can get a session this tick.
-	if !c.draining() {
+	if !c.super.drain.Load() {
 		c.passStep(ctx, cfg, "run_triggers", c.runTriggers)
 	}
 	// Placement moves steps between pools before sessions are sized (#409).
@@ -644,29 +520,22 @@ func (c *Controller) tick() {
 	c.step(ctx, "sweep_linear_agent_sessions", func(ctx context.Context) { c.sweepLinearAgentSessions(ctx, cfg, false) })
 }
 
-// inboxPruneEvery spaces inbox prunes; retention is days, so the 50ms
-// tick would only add writes.
-const inboxPruneEvery = time.Hour
-
 // pruneInbox deletes terminal inbox items older than ingest.retention.
 func (c *Controller) pruneInbox(ctx context.Context, cfg *config.Config) {
-	now, due := c.pruneDue(&c.inboxPrunedAt, inboxPruneEvery)
-	if !due {
+	now := c.now()
+	if !c.cleanup.InboxDue(now) {
 		return
 	}
 	n, err := ingest.InboxPrune(ctx, c.store, now.Add(-cfg.Ingest.RetentionDuration()))
 	c.logPrune(ctx, "inbox prune", "inbox pruned", "items", n, err)
 }
 
-// writeKeyPruneEvery spaces write key prunes; retention is hours.
-const writeKeyPruneEvery = 10 * time.Minute
-
 // pruneWriteKeys deletes write keys older than write_keys.retention,
 // done or pending (#415). A pending key's retry then checks the remote
 // key or marker instead of the local row.
 func (c *Controller) pruneWriteKeys(ctx context.Context, cfg *config.Config) {
-	now, due := c.pruneDue(&c.writeKeysPrunedAt, writeKeyPruneEvery)
-	if !due {
+	now := c.now()
+	if !c.cleanup.WriteKeysDue(now) {
 		return
 	}
 	n, err := writekey.Prune(ctx, c.store, now.Add(-cfg.WriteKeys.RetentionDuration()))
@@ -767,13 +636,13 @@ func (c *Controller) socketPath(session string) string {
 
 // openSession binds a session's cli.sock once. The admin socket serves
 // before startup reopens the open sessions, so a session created in that
-// window reaches here twice; binding under c.mu and skipping an open
+// window reaches here twice; binding under the supervisor lock and skipping an open
 // session keeps the second call from removing or rebinding the live
 // socket (#479).
 func (c *Controller) openSession(t domain.Ticket) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.sessions[t.ID]; ok {
+	c.super.mu.Lock()
+	defer c.super.mu.Unlock()
+	if _, ok := c.super.sessions[t.ID]; ok {
 		return nil
 	}
 	ln, err := bootstrap.Listen(c.socketPath(t.ID))
@@ -781,15 +650,15 @@ func (c *Controller) openSession(t domain.Ticket) error {
 		return err
 	}
 	sc := scope{actor: t.ID, session: t.ID, project: t.Project, pool: t.Pool}
-	c.sessions[t.ID] = c.start(ln, sc)
+	c.super.sessions[t.ID] = c.start(ln, sc)
 	return nil
 }
 
 func (c *Controller) closeSession(id string) {
-	c.mu.Lock()
-	stop := c.sessions[id]
-	delete(c.sessions, id)
-	c.mu.Unlock()
+	c.super.mu.Lock()
+	stop := c.super.sessions[id]
+	delete(c.super.sessions, id)
+	c.super.mu.Unlock()
 	if stop != nil {
 		stop()
 		_ = os.Remove(c.socketPath(id))

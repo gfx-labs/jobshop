@@ -1,7 +1,6 @@
 package control
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
@@ -39,16 +38,12 @@ func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *
 	t.Helper()
 	opt := sqlite.Options{Prefix: func(p string) string { return p }}
 	c := &Controller{
-		root:            root,
-		live:            new(atomic.Pointer[liveConfig]),
-		ctx:             t.Context(),
-		log:             slog.New(slog.DiscardHandler),
-		events:          events,
-		sessions:        map[string]context.CancelFunc{},
-		runners:         map[string]*runner{},
-		drained:         map[string]bool{},
-		poolCrashLog:    map[string][]time.Time{},
-		poolPausedUntil: map[string]time.Time{},
+		root:   root,
+		live:   new(atomic.Pointer[liveConfig]),
+		ctx:    t.Context(),
+		log:    slog.New(slog.DiscardHandler),
+		events: events,
+		super:  newSupervisor(),
 	}
 	installConfig(t, c, cfg)
 	if clk != nil {

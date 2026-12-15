@@ -11,15 +11,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
-	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/testutil"
-	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 var containsKey = attention.ContainsKey
@@ -65,7 +67,8 @@ func TestAttention(t *testing.T) {
 	clk.advance(time.Minute)
 	prop := mkTicket(t, c, store.NewTicket{Title: "Proposed target: x (#9)", Labels: []string{proposedLabel}})
 	clk.advance(time.Minute)
-	c.poolQuarantined = map[string]string{"dev": "spawn: no such dir", "plan": "spawn: bad agent"}
+	c.sched.Quarantine("dev", "spawn: no such dir")
+	c.sched.Quarantine("plan", "spawn: bad agent")
 	poolEsc := mkTicket(t, c, store.NewTicket{
 		Title: "Pool dev quarantined", Labels: []string{needsHumanLabel},
 		Meta: json.RawMessage(`{"pool":{"name":"dev","quarantine":"spawn: no such dir"}}`),
@@ -231,7 +234,7 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	got, _ = c.store.Get(ctx, chat.ID)
 	f, _ = domain.DecodeFields[domain.SessionFields](got)
 	assert.False(t, c.questionChatOpen(ctx, got, f), "settled")
-	done := c.watch(chat.ID)
+	done := c.super.watch(chat.ID)
 	assert.True(t, c.questionChatOpen(ctx, got, f), "a Desk client is attached")
 	done()
 }
@@ -289,7 +292,6 @@ func escController(t *testing.T, dir string) *Controller {
 	delete(cfg.Agents, "chatagent")
 	clk := newScanClock(time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC))
 	c := fixtureController(t, root, cfg, clk, nil)
-	c.poolQuarantined = map[string]string{}
 	ctx, cancel := context.WithCancel(t.Context())
 	c.ctx = ctx
 	c.tracer = noop.NewTracerProvider().Tracer("test")
@@ -305,10 +307,10 @@ func escController(t *testing.T, dir string) *Controller {
 
 // liveSessions lists sessions with an open socket.
 func (c *Controller) liveSessions() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]string, 0, len(c.sessions))
-	for id := range c.sessions {
+	c.super.mu.Lock()
+	defer c.super.mu.Unlock()
+	out := make([]string, 0, len(c.super.sessions))
+	for id := range c.super.sessions {
 		out = append(out, id)
 	}
 	return out
@@ -455,7 +457,7 @@ func TestEscalationChatPool(t *testing.T) {
 	t.Parallel()
 	c := escController(t, escDir(t))
 	c.quarantinePool(t.Context(), "dev", "spawn: repo /x: no such file")
-	esc := mustList(t, c, store.Filter{MetaPack: poolMetaPack, MetaKey: "name", MetaValue: "dev"})
+	esc := mustList(t, c, store.Filter{MetaPack: scaleplan.PoolMetaPack, MetaKey: "name", MetaValue: "dev"})
 	require.Len(t, esc, 1)
 	got := mustGet(t, c, esc[0].ID)
 	e, ok := escalationMeta(got)

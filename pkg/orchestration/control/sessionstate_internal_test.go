@@ -108,7 +108,6 @@ func TestBackfillEnded(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, f.Ended)
 	assert.Equal(t, "old exit", f.Ended.Exit)
-	assert.True(t, c.endedFilled)
 }
 
 // TestSessionDirArgExpands (#566): ${SESSION_DIR} in a pack's agent args
@@ -176,17 +175,25 @@ func TestPruneSessions(t *testing.T) {
 	young := mk(true)
 	pruneFixture(t, c, "js-s-noticket")
 
-	c.hostAlive = func(dir string) bool { return filepath.Base(dir) == oldLive.ID }
 	pass := func() {
 		c.scanSessions(ctx)
 		c.pruneSessions(ctx, c.config())
 	}
 
-	pass()
+	// A host starts between the scan and prune. Pruning must recheck it
+	// and discard the cached dead result so the next scan reports it.
+	c.hostAlive = func(string) bool { return false }
+	c.scanSessions(ctx)
+	c.hostAlive = func(dir string) bool { return filepath.Base(dir) == oldLive.ID }
+	c.pruneSessions(ctx, c.config())
 	assert.ElementsMatch(t, []string{"exit.json", "journal.idx", "journal.ndjson", "spec.json"}, dirFiles(t, c.root.SessionDir(old.ID)))
 	for _, id := range []string{oldLive.ID, open.ID, young.ID, "js-s-noticket"} {
 		assert.Len(t, dirFiles(t, c.root.SessionDir(id)), 8, "%s is kept whole", id)
 	}
+
+	pass()
+	assert.Equal(t, []string{oldLive.ID}, c.sessionScanner().ScannedOrphans(ctx, nil))
+	assert.Len(t, dirFiles(t, c.root.SessionDir(oldLive.ID)), 8)
 
 	// The live host stops: it is dead and old, so it goes on the next pass.
 	c.hostAlive = func(string) bool { return false }
@@ -232,7 +239,6 @@ func TestPruneSessionsReopened(t *testing.T) {
 	mustClose(t, c, "controller", s.ID, "done")
 	c.hostAlive = func(string) bool { return false }
 	c.scanSessions(ctx)
-	require.True(t, c.isDead(s.ID))
 
 	_, err := store.Reopen(ctx, c.store, "controller", s.ID)
 	require.NoError(t, err)
@@ -240,9 +246,14 @@ func TestPruneSessionsReopened(t *testing.T) {
 	c.pruneSessions(ctx, c.config()) // before the next scan: the ticket is read again
 	assert.Len(t, dirFiles(t, c.root.SessionDir(s.ID)), 8, "reopened: kept")
 	c.scanSessions(ctx)
-	assert.False(t, c.isDead(s.ID))
 	c.pruneSessions(ctx, c.config())
 	assert.Len(t, dirFiles(t, c.root.SessionDir(s.ID)), 8, "reopened: kept")
+
+	// After the next close the old dead-host result must not hide a live host.
+	mustClose(t, c, "controller", s.ID, "done")
+	c.hostAlive = func(string) bool { return true }
+	c.scanSessions(ctx)
+	assert.Equal(t, []string{s.ID}, c.sessionScanner().ScannedOrphans(ctx, nil))
 }
 
 // detachedHostDir writes a spec for a fake-agent host in a fresh session

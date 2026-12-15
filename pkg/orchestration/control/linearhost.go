@@ -26,13 +26,6 @@ import (
 // controller keeps the clients and their credentials (apiclients.go),
 // every store write, the tick lock and the off-pass machinery.
 
-// linearSvc is the Linear service, made on first use so controllers built
-// without Run get one too.
-func (c *Controller) linearSvc() *linearsvc.Service {
-	c.linOnce.Do(func() { c.linSvc = linearsvc.New(linearHost{engineHost{c}}) })
-	return c.linSvc
-}
-
 // sweepLinearAsks is the tick step that posts open questions and
 // escalations on their Linear issues.
 func (c *Controller) sweepLinearAsks(ctx context.Context, cfg *config.Config) {
@@ -190,7 +183,7 @@ func (h linearHost) RunTriggers(ctx context.Context) {
 	c := h.c
 	unlock := c.lockTick(ctx, "webhook")
 	defer unlock()
-	if !c.draining() {
+	if !c.super.drain.Load() {
 		c.passStep(ctx, c.config(), "run_triggers", c.runTriggers)
 	}
 }

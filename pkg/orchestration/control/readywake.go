@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -19,42 +20,6 @@ import (
 // channel before it asks the store for work: a ticket committed after the
 // ask closes the channel it holds, so no wake falls between the ask and
 // the wait.
-
-// readyChan is the channel the next wake of pool closes.
-func (c *Controller) readyChan(pool string) <-chan struct{} {
-	c.readyMu.Lock()
-	defer c.readyMu.Unlock()
-	ch, ok := c.readyWakes[pool]
-	if !ok {
-		if c.readyWakes == nil {
-			c.readyWakes = map[string]chan struct{}{}
-		}
-		ch = make(chan struct{})
-		c.readyWakes[pool] = ch
-	}
-	return ch
-}
-
-// wakePool ends the idle wait of every runner of pool.
-func (c *Controller) wakePool(pool string) {
-	c.readyMu.Lock()
-	defer c.readyMu.Unlock()
-	if ch, ok := c.readyWakes[pool]; ok {
-		close(ch)
-		delete(c.readyWakes, pool)
-	}
-}
-
-// wakeAllPools wakes every pool. A close can unblock a ticket of another
-// pool, and a reload can change resource caps, so those wake them all.
-func (c *Controller) wakeAllPools() {
-	c.readyMu.Lock()
-	defer c.readyMu.Unlock()
-	for pool, ch := range c.readyWakes {
-		close(ch)
-		delete(c.readyWakes, pool)
-	}
-}
 
 // readyOps are the history ops that can make a ticket claimable: a new
 // ticket, one handed back (release, handoff, an expired lease), reopened,
@@ -82,18 +47,15 @@ func (c *Controller) noteChange(h store.HistoryEntry, t *domain.Ticket) {
 		case h.Op == "close":
 			// Closing a blocker readies its dependents, closing a holder
 			// frees its resource slots: either can be in another pool.
-			c.wakeAllPools()
+			c.sched.WakeAllPools()
 		case slices.Contains(readyOps, h.Op) && t.Status == domain.StatusOpen && t.Pool != "":
-			c.wakePool(t.Pool)
+			c.sched.WakePool(t.Pool)
 		}
 		// Work pre-assigned to a session is claimed by that session whatever
 		// the ticket's pool.
 		if t.Holder != "" && t.Status == domain.StatusOpen {
-			c.mu.Lock()
-			r := c.runners[t.Holder]
-			c.mu.Unlock()
-			if r != nil {
-				c.wakePool(r.pool)
+			if r := c.super.lookup(t.Holder); r != nil {
+				c.sched.WakePool(r.pool)
 			}
 		}
 	}
@@ -108,27 +70,15 @@ func (c *Controller) wakeMessage(t *domain.Ticket) {
 	if err != nil || f.To == "" {
 		return
 	}
-	if pool, ok := cutPoolAddr(f.To); ok {
-		c.wakePool(pool)
+	if pool, ok := strings.CutPrefix(f.To, "pool:"); ok && pool != "" {
+		c.sched.WakePool(pool)
 		return
 	}
-	c.mu.Lock()
-	r := c.runners[f.To]
-	c.mu.Unlock()
-	if r != nil {
-		c.wakePool(r.pool)
+	if r := c.super.lookup(f.To); r != nil {
+		c.sched.WakePool(r.pool)
 		return
 	}
-	c.wakeAllPools()
-}
-
-// cutPoolAddr is the pool of a "pool:<name>" message address.
-func cutPoolAddr(to string) (string, bool) {
-	const prefix = "pool:"
-	if len(to) > len(prefix) && to[:len(prefix)] == prefix {
-		return to[len(prefix):], true
-	}
-	return "", false
+	c.sched.WakeAllPools()
 }
 
 // heldSet is the holders of every in-progress ticket, in one query: a

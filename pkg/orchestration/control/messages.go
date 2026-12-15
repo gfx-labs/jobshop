@@ -121,7 +121,7 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 	said := r.traffic.Said()
 	r.mu.Unlock()
 	r.saveOwn("save delivery time", func(f *domain.SessionFields) { f.Delivered = &delivered })
-	if err == nil && r.c.isReadOnly(r.id) {
+	if err == nil && r.c.super.isReadOnly(r.id) {
 		// The first turn of an attention chat is its summary (#606, #607).
 		r.c.recordAttentionSummary(ctx, r.id, said)
 	}

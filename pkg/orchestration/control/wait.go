@@ -13,7 +13,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
@@ -30,12 +29,6 @@ import (
 // its head invalidates review and checks conditions bound to the old
 // head; that also clears the wait, with the reason, so the agent decides
 // again. Past its timeout a wait is labeled needs-human once.
-
-// linearWaitSource reads a Linear issue for linear.state and
-// linear.label. Tests replace it.
-type linearWaitSource interface {
-	IssueContext(ctx context.Context, key string) (linear.Context, error)
-}
 
 // liveLinearWait reads through the identity covering the issue's team.
 type liveLinearWait struct{ c *Controller }
@@ -56,20 +49,6 @@ func (c *Controller) waitEvery() time.Duration {
 		return config.Duration(s.Interval, threads.DefaultInterval)
 	}
 	return threads.DefaultInterval
-}
-
-func (c *Controller) waitSrc() workflow.Source {
-	if c.waitSource != nil {
-		return c.waitSource
-	}
-	return github.CLI{}
-}
-
-func (c *Controller) linearWaitSrc() linearWaitSource {
-	if c.linearWait != nil {
-		return c.linearWait
-	}
-	return liveLinearWait{c: c}
 }
 
 // waitOf returns fields.wait of a task or step, nil for none.
@@ -149,7 +128,7 @@ func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams)
 			return nil, err
 		}
 	}
-	c.wakeWaits()
+	c.waits.All()
 	return t, nil
 }
 
@@ -228,47 +207,9 @@ func (c *Controller) clearWait(ctx context.Context, t domain.Ticket, w *domain.W
 	return t, nil
 }
 
-// pollWaits runs one pass over every waiting ticket.
-func (c *Controller) pollWaits(ctx context.Context, src workflow.Source, ths threads.Source) {
-	c.reconcileWaits(ctx, src, ths, nil)
-}
-
-// A nil filter is the periodic full pass. Targeted wakes use the same snapshots.
-func (c *Controller) reconcileWaits(ctx context.Context, src workflow.Source, ths threads.Source, subjects map[string]bool) {
-	c.waitMu.Lock()
-	defer c.waitMu.Unlock()
-	ts, err := c.waiting(ctx, "")
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.WarnContext(ctx, "waits: list", "err", err)
-		}
-		return
-	}
-	// The pass starts after the list: every observation it caches is newer
-	// than the snapshots it is applied to (JOB-144).
-	pass := c.newWaitPass(src, ths)
-	for _, t := range ts {
-		if subjects != nil && !workflow.Names(waitOf(t), subjects) {
-			continue
-		}
-		if err := c.evalWait(ctx, pass, t); err != nil && ctx.Err() == nil {
-			c.log.WarnContext(ctx, "waits: evaluate", "ticket", t.ID, "err", err)
-		}
-	}
-}
-
-// evalWait evaluates one ticket's wait with the engine and applies the
-// decision. t is the snapshot the decision was made from: every write
-// below is at t's revision, so a wait that was cleared, replaced or
-// re-parked since the snapshot (by a person, a release, an agent) makes
-// the write fail with store.ErrConflict instead of acting on a stale
-// observation. The next pass or wake evaluates the current wait.
-func (c *Controller) evalWait(ctx context.Context, pass *workflow.Pass, t domain.Ticket) error {
-	w := waitOf(t)
-	if w == nil {
-		return nil
-	}
-	d := workflow.Evaluate(ctx, pass, *w, c.now().UTC())
+// applyWait writes at the snapshot's revision. If the wait was cleared or
+// replaced meanwhile, the next pass evaluates the current wait (JOB-144).
+func (c *Controller) applyWait(ctx context.Context, t domain.Ticket, w *domain.Wait, d workflow.Decision) error {
 	if d.Clear {
 		_, err := c.clearWait(ctx, t, w, d.Why)
 		return err
@@ -299,21 +240,30 @@ func (c *Controller) evalWait(ctx context.Context, pass *workflow.Pass, t domain
 	return errors.Join(errs...)
 }
 
-// waitSources is what a pass observes through: the gh and Linear
-// adapters, this controller's runs and subscription filters, and its
-// build commit.
-func (c *Controller) waitSources(src workflow.Source, ths threads.Source) workflow.Sources {
+func (c *Controller) waitHost(src workflow.Source, ths threads.Source) workflow.WaitHost {
 	tickets := workflow.TicketSource(c.store.Get)
-	return workflow.Sources{
-		GitHub:    src,
-		Linear:    c.linearWaitSrc(),
-		Runs:      tickets,
-		Questions: tickets,
-		Replies:   threads.Replies{E: c.threadEngine(), Src: ths},
-		Commit:    c.opt.Commit,
+	return workflow.WaitHost{
+		Clock: c.clk(), Log: c.log, Every: c.waitEvery,
+		List:  func(ctx context.Context) ([]domain.Ticket, error) { return c.waiting(ctx, "") },
+		Apply: c.applyWait,
+		Sources: workflow.Sources{
+			GitHub:    src,
+			Linear:    liveLinearWait{c: c},
+			Runs:      tickets,
+			Questions: tickets,
+			Replies:   threads.Replies{E: c.threadEngine(), Src: ths},
+			Commit:    c.opt.Commit,
+		},
 	}
 }
 
-func (c *Controller) newWaitPass(src workflow.Source, ths threads.Source) *workflow.Pass {
-	return workflow.NewPass(c.waitSources(src, ths))
+// wakeQuestionClosed wakes the waits on question t once it is closed, by
+// whichever path closed it (JOB-202). Any other ticket is ignored.
+func (c *Controller) wakeQuestionClosed(t domain.Ticket) {
+	if t.Kind != domain.KindMessage || t.Status != domain.StatusClosed {
+		return
+	}
+	if _, ok := questionOf(t); ok {
+		c.waits.Subjects(workflow.QuestionSubject(t.ID))
+	}
 }

@@ -108,12 +108,7 @@ func (c *Controller) step(ctx context.Context, name string, fn func(ctx context.
 	start := time.Now()
 	defer func() {
 		c.metrics.SinceStep(ctx, name, start)
-		c.statusMu.Lock()
-		if c.tickSteps == nil {
-			c.tickSteps = map[string]float64{}
-		}
-		c.tickSteps[name] = time.Since(start).Seconds()
-		c.statusMu.Unlock()
+		c.ticks.Step(name, time.Since(start))
 		span.End()
 	}()
 	fn(ctx)

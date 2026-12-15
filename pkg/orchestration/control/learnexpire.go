@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -21,9 +20,6 @@ import (
 // GitHub issue or PR still cites: the curator names learning ids in the
 // issue and PR of a prompt fix, so a cited learning is being worked on.
 
-// learnExpireEvery spaces expiry runs; the age is days.
-const learnExpireEvery = time.Hour
-
 // learnRefPages bounds the open issues and PRs read per repo (100 a page).
 const learnRefPages = 10
 
@@ -36,10 +32,9 @@ func (c *Controller) expireLearnings(ctx context.Context, cfg *config.Config) {
 		return
 	}
 	now := c.now()
-	if now.Sub(c.learnExpiredAt) < learnExpireEvery {
+	if !c.cleanup.LearningsDue(now) {
 		return
 	}
-	c.learnExpiredAt = now
 	ls, err := knowledge.ExpireLearnings(ctx, c.store, now.Add(-after), "", "", func(ctx context.Context, cands []domain.Learning) (map[int64]bool, error) {
 		texts, err := c.openRefTexts(ctx, cfg, learnRepos(cfg, cands))
 		if err != nil {

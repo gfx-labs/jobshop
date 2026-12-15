@@ -339,7 +339,7 @@ func (c *Controller) setRunState(ctx context.Context, actor string, t domain.Tic
 	if err != nil {
 		return t, err
 	}
-	c.wakeWaitsSubjects(workflow.RunSubject(t.ID))
+	c.waits.Subjects(workflow.RunSubject(t.ID))
 	if state == domain.RunNeedsHuman {
 		c.recordRunFinding(ctx, t, f)
 	}

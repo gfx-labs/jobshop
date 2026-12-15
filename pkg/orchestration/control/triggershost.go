@@ -44,22 +44,9 @@ const (
 	blockedLabel = triggers.BlockedLabel
 )
 
-// triggerEngine is the trigger and scan engine, made on first use so
-// controllers built in tests without Run get one too.
-func (c *Controller) triggerEngine() *triggers.Engine {
-	c.trigOnce.Do(func() { c.trig = triggers.New(triggerHost{engineHost{c}}) })
-	return c.trig
-}
-
 // runTriggers fires every trigger whose conditions hold. Called each tick.
 func (c *Controller) runTriggers(ctx context.Context, cfg *config.Config) {
-	s := c.triggerEngine().Run(ctx, cfg)
-	// The slow tick report names the slowest trigger (#1288).
-	c.statusMu.Lock()
-	defer c.statusMu.Unlock()
-	if s.Took > c.tickTrigger.Took {
-		c.tickTrigger = s
-	}
+	c.ticks.Trigger(c.triggerEngine().Run(ctx, cfg))
 }
 
 // Only these capabilities are common to triggers, Linear and threads.
@@ -76,7 +63,7 @@ func (h triggerHost) Store() store.Store       { return h.c.store }
 func (h triggerHost) Background() bool         { return h.c.backgroundChecks }
 func (h triggerHost) Context() context.Context { return h.c.ctx }
 func (h triggerHost) Go(fn func())             { h.c.wg.Go(fn) }
-func (h triggerHost) Draining() bool           { return h.c.draining() }
+func (h triggerHost) Draining() bool           { return h.c.super.drain.Load() }
 func (h triggerHost) KickHooks()               { h.c.kickHooks() }
 
 func (h triggerHost) TriggerTook(ctx context.Context, name string, took time.Duration) {
@@ -167,17 +154,13 @@ func (h triggerHost) Script(ctx context.Context, cfg *config.Config, name, entry
 // max_runs does not carry over from the last one.
 func (c *Controller) signalPoolQuarantined(cfg *config.Config) []triggers.Finding {
 	var out []triggers.Finding
+	health := c.sched.Health(c.now())
 	for _, p := range slices.Sorted(maps.Keys(cfg.Pools)) {
-		if c.poolPaused(p) {
-			c.mu.Lock()
-			until := c.poolPausedUntil[p]
-			_, permanent := c.poolQuarantined[p]
-			why := c.poolPauseWhy(p)
-			c.mu.Unlock()
-			if permanent {
+		if pause, ok := health.Paused[p]; ok {
+			if _, permanent := health.Quarantined[p]; permanent {
 				continue // already escalated as "Pool <p> quarantined" (#146)
 			}
-			out = append(out, triggers.Finding{Signal: config.SignalPoolQuarantined, Subject: p + "@" + until.UTC().Format("20060102T150405Z"), Detail: "pool " + p + ": sessions crash-looping, paused until " + until.UTC().Format(time.RFC3339) + ": " + why})
+			out = append(out, triggers.Finding{Signal: config.SignalPoolQuarantined, Subject: p + "@" + pause.Until.UTC().Format("20060102T150405Z"), Detail: "pool " + p + ": sessions crash-looping, paused until " + pause.Until.UTC().Format(time.RFC3339) + ": " + pause.Why})
 		}
 	}
 	return out

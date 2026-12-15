@@ -394,6 +394,10 @@ func (f *fakePRs) WorkflowRuns(_ context.Context, _, sha string) ([]github.Workf
 	return github.ParseRunList([]byte(f.runs[sha]))
 }
 
+func (c *Controller) pollWaits(ctx context.Context, prs *fakePRs, ths *fakeThreads) {
+	c.waits.Reconcile(ctx, c.waitHost(prs, ths), workflow.Pending{All: true})
+}
+
 func waitController(t *testing.T) (*Controller, *scanClock, *fakePRs, *fakeThreads) {
 	t.Helper()
 	c, clk, threads := subController(t)

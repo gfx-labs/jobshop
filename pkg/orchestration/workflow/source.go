@@ -2,9 +2,9 @@
 // and evaluates ticket waits against observed state.
 //
 // The controller owns all writes, the run lock and the atomic graph commit.
-// For waits it owns the
-// persisted transition: authorization, the waitMu pass lock, the
-// revision-checked update that clears or saves a wait, labels, comments
+// WaitPump schedules and serializes wait passes. The controller owns
+// the persisted transition: authorization, the revision-checked update
+// that clears or saves a wait, labels, comments
 // and dispatch eligibility. A Decision is advice computed from a
 // snapshot, and the controller applies it only if the ticket is still at
 // the revision the snapshot came from, so a stale observation cannot

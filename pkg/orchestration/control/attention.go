@@ -8,6 +8,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -99,22 +100,18 @@ func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error)
 
 func (s attentionSource) Health() attention.Health {
 	c := s.c
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	health := c.sched.Health(c.now())
+	configHealth := c.configWatch.Health()
 	h := attention.Health{
-		Started: c.started, ConfigErr: c.configErr, ConfigErrAt: c.configErrAt, WatchErr: c.watchErr, WatchErrAt: c.watchErrAt,
-		Quarantined: make(map[string]string, len(c.poolQuarantined)), PausedFor: poolPause,
+		Started: c.started, ConfigErr: configHealth.ConfigErr, ConfigErrAt: configHealth.ConfigErrAt,
+		WatchErr: configHealth.WatchErr, WatchErrAt: configHealth.WatchErrAt,
+		Quarantined: health.Quarantined, PausedFor: scaleplan.PoolPause,
 	}
-	for p, why := range c.poolQuarantined {
-		h.Quarantined[p] = why
+
+	for pool, pause := range health.Paused {
+		h.Paused = append(h.Paused, attention.Pause{Pool: pool, Until: pause.Until, Why: pause.Why})
 	}
-	now := c.now()
-	for p, until := range c.poolPausedUntil {
-		if now.Before(until) {
-			h.Paused = append(h.Paused, attention.Pause{Pool: p, Until: until, Why: c.poolPauseWhy(p)})
-		}
-	}
-	h.Outages = c.outageHealthLocked()
+	h.Outages = c.outages.Health()
 	return h
 }
 

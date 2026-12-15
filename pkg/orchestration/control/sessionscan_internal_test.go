@@ -9,13 +9,16 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -24,9 +27,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // TestScanSessionsOffTick (JOB-221): scan_sessions walks every session
@@ -37,7 +37,7 @@ func TestScanSessionsOffTick(t *testing.T) {
 	var log lockedBuf
 	c, _, _ := offTickController(t, quietYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
-	c.tickSteps = map[string]float64{}
+	c.ticks.Begin()
 	var scans int
 	c.scanHook = func(name string) {
 		if name == "list_open" {
@@ -47,7 +47,8 @@ func TestScanSessionsOffTick(t *testing.T) {
 
 	c.tick()
 	assert.Zero(t, scans, "a tick does not scan")
-	_, ok := c.tickSteps["scan_sessions"]
+	steps, _ := c.ticks.Current()
+	_, ok := steps["scan_sessions"]
 	assert.False(t, ok, "scan_sessions is not a tick step")
 
 	c.housekeeping()
@@ -132,7 +133,10 @@ func TestScanSessionsSkipsDeadClosed(t *testing.T) {
 	c.scanSessions(ctx)
 	assert.Equal(t, dead+2, total(), "first scan probes every directory but the open session")
 	assert.Zero(t, probes[open.ID])
-	assert.Equal(t, []string{live.ID}, c.scannedOrphans(ctx, nil), "closed ticket with a live host is an orphan")
+	ids := c.sessionScanner().ScannedOrphans(ctx, nil)
+	require.Equal(t, []string{live.ID}, ids, "closed ticket with a live host is an orphan")
+	ids[0] = "changed"
+	assert.Equal(t, []string{live.ID}, c.sessionScanner().ScannedOrphans(ctx, nil), "readers cannot change the published scan")
 
 	clear(probes)
 	fresh := mk()
@@ -141,12 +145,12 @@ func TestScanSessionsSkipsDeadClosed(t *testing.T) {
 	assert.Equal(t, 3, total(), "second scan probes the live host, the ticketless dir and the new dir")
 	assert.Equal(t, 1, probes[live.ID])
 	assert.Equal(t, 1, probes[fresh.ID])
-	assert.Equal(t, []string{live.ID}, c.scannedOrphans(ctx, nil))
+	assert.Equal(t, []string{live.ID}, c.sessionScanner().ScannedOrphans(ctx, nil))
 
 	alive[live.ID] = false
 	clear(probes)
 	c.scanSessions(ctx)
-	assert.Empty(t, c.scannedOrphans(ctx, nil), "the stopped host is no longer an orphan")
+	assert.Empty(t, c.sessionScanner().ScannedOrphans(ctx, nil), "the stopped host is no longer an orphan")
 	clear(probes)
 	c.scanSessions(ctx)
 	assert.Equal(t, 1, total(), "only the ticketless dir is probed once the live host is cached dead")
@@ -208,7 +212,11 @@ func TestScanSessionsFirstScanReadsOnce(t *testing.T) {
 		lists0 := rc.lists.Load()
 		c.scanSessions(ctx)
 		lists = rc.lists.Load() - lists0
-		assert.Equal(t, dirs, len(c.sessDead), "every closed dead directory is cached")
+		c.hostAlive = func(dir string) bool {
+			t.Errorf("unexpected second probe of %s", dir)
+			return false
+		}
+		c.sessionScanner().Orphans(ctx, nil)
 		return gets, lists
 	}
 	g1, l1 := walkReads(t, 20)
@@ -235,7 +243,6 @@ func TestScanSessionsFirstScanReadsOnce(t *testing.T) {
 			mk()
 		}
 		c.scanSessions(ctx)
-		require.True(t, c.endedFilled)
 		for range 3 {
 			mk()
 		}
@@ -282,62 +289,17 @@ func TestScanSessionsBackfillEnded(t *testing.T) {
 		return f.Ended
 	}
 	c.scanSessions(ctx)
-	require.True(t, c.endedFilled)
 	if e := ended(filled); assert.NotNil(t, e) {
 		assert.Equal(t, 99, e.HostPid, "an existing Ended is not rewritten")
 	}
 	assert.NotNil(t, ended(bare), "a closed session without Ended is filled")
 	assert.Nil(t, ended(running), "a running host is filled once it is reaped")
 	assert.Nil(t, ended(open), "an open session is not touched")
-	assert.Equal(t, []string{running}, c.scannedOrphans(ctx, nil))
+	assert.Equal(t, []string{running}, c.sessionScanner().ScannedOrphans(ctx, nil))
 	assert.Equal(t, int64(1), rc.closedReads.Load())
 
 	c.scanSessions(ctx)
 	assert.Equal(t, int64(1), rc.closedReads.Load(), "no closed read once Ended is filled")
-}
-
-// TestScanSessionsParallelProbe (#1354): a walk with many directories to
-// probe overlaps the probes, but still reports each directory once, in
-// directory order, with the same orphans as a sequential walk. The first
-// probe waits for a second one to start, so a sequential walk would hang.
-func TestScanSessionsParallelProbe(t *testing.T) {
-	t.Parallel()
-	var log lockedBuf
-	c, _, _ := offTickController(t, quietYAML, &log)
-	n := parallelProbeMin * 3
-	var ids, live []string
-	for i := range n {
-		id := fmt.Sprintf("js-s-%04d", i)
-		require.NoError(t, os.MkdirAll(c.root.SessionDir(id), 0o700))
-		ids = append(ids, id)
-		if i%50 == 7 {
-			live = append(live, id)
-		}
-	}
-	var mu sync.Mutex
-	probes := map[string]int{}
-	overlap := make(chan struct{})
-	var first atomic.Bool
-	var release sync.Once
-	c.hostAlive = func(dir string) bool {
-		id := filepath.Base(dir)
-		mu.Lock()
-		probes[id]++
-		mu.Unlock()
-		if first.CompareAndSwap(false, true) {
-			<-overlap
-		} else {
-			release.Do(func() { close(overlap) })
-		}
-		return slices.Contains(live, id)
-	}
-	var seen []string
-	got := c.orphansWith(t.Context(), nil, c.newClosedSessions(), func(id string, _ time.Duration) { seen = append(seen, id) })
-	assert.Equal(t, live, got, "orphans keep directory order")
-	assert.Equal(t, ids, seen, "each reports every directory once, in order")
-	for _, id := range ids {
-		assert.Equal(t, 1, probes[id], id)
-	}
 }
 
 // Opt-in timing harness for scan_sessions (#1360). See
@@ -415,8 +377,7 @@ func runScanTiming(t *testing.T, dbPath, sessionsDir string, runs int, out io.Wr
 	ts := &timedStore{Store: st}
 	c := &Controller{
 		root: config.Root{Dir: rootDir}, store: ts, log: slog.New(slog.DiscardHandler),
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{},
-		drained: map[string]bool{}, poolCrashLog: map[string][]time.Time{}, poolPausedUntil: map[string]time.Time{},
+		super: newSupervisor(),
 	}
 	c.ctx = ctx
 
@@ -440,7 +401,7 @@ func runScanTiming(t *testing.T, dbPath, sessionsDir string, runs int, out io.Wr
 				line += fmt.Sprintf(" %s=-", name) // the substep did not run in this scan
 			}
 		}
-		line += fmt.Sprintf(" total=%s orphans=%d", total.Round(time.Microsecond), len(c.scannedOrphans(ctx, nil)))
+		line += fmt.Sprintf(" total=%s orphans=%d", total.Round(time.Microsecond), len(c.sessionScanner().ScannedOrphans(ctx, nil)))
 		_, _ = fmt.Fprintln(out, line)
 		_, _ = fmt.Fprintf(out, "  store: %s\n", strings.Join(ts.take(), ", "))
 	}

@@ -2,7 +2,6 @@ package sessionrun
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,42 +28,32 @@ var keptSessionFiles = map[string]bool{
 	host.ExitFile:              true,
 }
 
-// Pruner rechecks the ticket and host before deleting runtime files. The
-// controller serializes git removals and owns the scan and pruning caches.
-type Pruner struct {
-	Dir                    func(string) string
-	Get                    func(context.Context, string) (domain.Ticket, error)
-	HostAlive              func(string) bool
-	RemoveWorktree         func(domain.Ticket)
-	MarkPruned, ForgetDead func(string)
-	Log                    *slog.Logger
-}
-
-// Prune removes expired session data.
-func (p Pruner) Prune(ctx context.Context, ids []string, cutoff time.Time) {
+// Prune removes expired session data. Recheck the ticket and host before
+// removing files. The controller serializes worktree removals through git.
+func (s Scanner) Prune(ctx context.Context, cutoff time.Time, removeWorktree func(domain.Ticket)) {
 	n := 0
-	for _, id := range ids {
+	for _, id := range s.State.pruneCandidates() {
 		if ctx.Err() != nil || n >= pruneBatch {
 			break
 		}
-		if p.pruneSession(ctx, id, cutoff) {
+		if s.pruneSession(ctx, id, cutoff, removeWorktree) {
 			n++
 		}
 	}
 	if n > 0 {
-		p.Log.InfoContext(ctx, "session dirs pruned", "dirs", n)
+		s.Log.InfoContext(ctx, "session dirs pruned", "dirs", n)
 	}
 }
 
 // pruneSession prunes one directory and reports whether it removed
 // anything. A directory with nothing left to remove is marked pruned and
 // not looked at again.
-func (p Pruner) pruneSession(ctx context.Context, id string, cutoff time.Time) bool {
-	dir := p.Dir(id)
+func (s Scanner) pruneSession(ctx context.Context, id string, cutoff time.Time, removeWorktree func(domain.Ticket)) bool {
+	dir := s.Dir(id)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			p.MarkPruned(id)
+			s.State.markPruned(id)
 		}
 		return false
 	}
@@ -75,23 +64,23 @@ func (p Pruner) pruneSession(ctx context.Context, id string, cutoff time.Time) b
 		}
 	}
 	if len(rm) == 0 {
-		p.MarkPruned(id)
+		s.State.markPruned(id)
 		return false
 	}
 	// The ticket is read again here, not trusted from the scan: it may
 	// have been reopened since.
-	t, err := p.Get(ctx, id)
+	t, err := s.Store.Get(ctx, id)
 	if err != nil || t.Kind != domain.KindSession || t.Status != domain.StatusClosed ||
 		t.ClosedAt.IsZero() || !t.ClosedAt.Before(cutoff) {
 		return false
 	}
-	if p.HostAlive(dir) {
-		p.ForgetDead(id)
+	if s.HostAlive(dir) {
+		s.State.forgetDead(id)
 		return false
 	}
 	// A worktree is removed through git so the pool repo forgets it.
 	// removeWorktree is a no-op without one.
-	p.RemoveWorktree(t)
+	removeWorktree(t)
 	for _, name := range rm {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
 			continue // removed already, by git for the worktree
@@ -100,13 +89,13 @@ func (p Pruner) pruneSession(ctx context.Context, id string, cutoff time.Time) b
 			// git did not remove it (pool gone from the config, repo
 			// moved): a plain delete would leave a locked worktree
 			// entry in the repo, so it stays for a person.
-			p.Log.WarnContext(ctx, "session prune: worktree left", "session", id)
+			s.Log.WarnContext(ctx, "session prune: worktree left", "session", id)
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
-			p.Log.WarnContext(ctx, "session prune: remove", "session", id, "name", name, "err", err)
+			s.Log.WarnContext(ctx, "session prune: remove", "session", id, "name", name, "err", err)
 		}
 	}
-	p.MarkPruned(id)
+	s.State.markPruned(id)
 	return true
 }

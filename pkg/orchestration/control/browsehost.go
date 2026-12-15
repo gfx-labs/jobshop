@@ -18,12 +18,6 @@ import (
 // admin socket do not need it.
 const grantBrowse = "browse"
 
-// browseService is the browse service, made on first use.
-func (c *Controller) browseService() *browse.Service {
-	c.browseOnce.Do(func() { c.browse = browse.New(browseHost{trackerClients{c}}, c.log) })
-	return c.browse
-}
-
 // browseHost is the controller as browse.Host.
 type browseHost struct{ trackerClients }
 
