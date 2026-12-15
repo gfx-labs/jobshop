@@ -272,9 +272,13 @@ func (p Planner) Plan(ctx context.Context, runtime *Runtime, key string, in Invo
 				return g, err
 			}
 			nt := store.NewTicket{ID: id, Project: run.Project, Title: title, Body: prompt, Pool: ticketPool, Meta: meta}
-			if err := workflow.AppendStep(&g, nt, f, ids, fields.Automation.After); err != nil {
+			data, edges, err := workflow.PlanStep(nt.ID, f, ids, fields.Automation.After)
+			if err != nil {
 				return g, err
 			}
+			nt.Kind, nt.ParentID, nt.Fields = domain.KindStep, f.Run, data
+			g.Tickets = append(g.Tickets, nt)
+			g.Edges = append(g.Edges, edges...)
 			previous = action.ID
 			newSteps++
 		case "finish_run":
