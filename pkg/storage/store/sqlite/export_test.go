@@ -70,12 +70,12 @@ func ClaimSQL(ctx context.Context, s *Store, spec store.CollectionSpec, f store.
 
 // ClaimNextSQL returns the ClaimNext candidate statement, for plan tests.
 func ClaimNextSQL(s *Store, req store.ClaimNext) (string, []any, error) {
-	return s.render(candidateQuery(req, ns(s.now())))
+	return s.render(candidateQuery(req, ns(s.Now())))
 }
 
 // TicketListSQL returns the List statement for f, for plan tests.
 func TicketListSQL(s *Store, f store.Filter) (string, []any, error) {
-	q, err := listQuery(f, ns(s.now()))
+	q, err := listQuery(f, ns(s.Now()))
 	if err != nil {
 		return "", nil, err
 	}
