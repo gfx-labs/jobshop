@@ -21,27 +21,17 @@ import (
 func TestInboxMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
+	path := migrationPath(t)
 
-	db, err := openAt21(t, path)
-	require.NoError(t, err)
-	for _, q := range []string{
+	seedAt21(t, path,
 		`INSERT INTO inbox (id, source, delivery_id, kind, repo_or_team, number, comment_id, actor, received_at, payload, admitted, state, hook_results, holder, lease_until, attempts, updated_at, endpoint, natural_key)
 		 VALUES (40, 'github', 'd40', 'issue_comment', 'a/b', 7, 'c1', 'x', 5000, '{"x":1}', '{"ok":true}', 'admitted', '[{"name":"h"}]', 'w', 9000, 2, 6000, 'gh-app', 'github:comment:a/b:c1:t')`,
 		`INSERT INTO inbox (id, source, delivery_id, received_at, updated_at) VALUES (12, 'linear', 'd12', 8000, 8000)`,
-	} {
-		_, err = db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	require.NoError(t, db.Close())
+	)
 
 	check := func() {
 		t.Helper()
-		s, err := sqlite.Open(ctx, path, sqlite.Options{})
-		require.NoError(t, err)
+		s := openAt(t, path, sqlite.Options{})
 		defer func() { _ = s.Close() }()
 		it, err := ingest.InboxGet(ctx, s, 40)
 		require.NoError(t, err)
@@ -79,8 +69,7 @@ func TestInboxMigrate(t *testing.T) {
 	check()
 
 	// Down and up again: the rows survive the round trip.
-	db, err = openAt21(t, path)
-	require.NoError(t, err)
+	db := openVersion(t, path, 21)
 	var cnt int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM inbox").Scan(&cnt))
 	assert.Equal(t, 3, cnt)
@@ -91,7 +80,7 @@ func TestInboxMigrate(t *testing.T) {
 	var null bool
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT admitted IS NULL FROM inbox WHERE id = 12").Scan(&null))
 	assert.True(t, null, "no admitted stays NULL")
-	_, err = db.ExecContext(ctx, "DELETE FROM inbox WHERE id = 41")
+	_, err := db.ExecContext(ctx, "DELETE FROM inbox WHERE id = 41")
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	check()

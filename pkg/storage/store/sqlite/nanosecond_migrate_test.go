@@ -1,7 +1,6 @@
 package sqlite_test
 
 import (
-	"database/sql"
 	"testing"
 	"time"
 
@@ -19,15 +18,10 @@ import (
 func TestNanosecondMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
+	path := migrationPath(t)
 
-	db, err := sql.Open("sqlite", "file:"+path)
-	require.NoError(t, err)
-	require.NoError(t, sqlite.MigrateDownTo(ctx, db, 25))
-	_, err = db.ExecContext(ctx, `INSERT INTO tickets (id, project, kind, created_at, updated_at, lease_until, defer_until) VALUES
+	db := openVersion(t, path, 25)
+	_, err := db.ExecContext(ctx, `INSERT INTO tickets (id, project, kind, created_at, updated_at, lease_until, defer_until) VALUES
 		('p-b', 'p', 'task', 2000, 2500, 0, 0),
 		('p-a', 'p', 'task', 3000, 3000, 9000, 253370764800000)`)
 	require.NoError(t, err)
@@ -35,8 +29,7 @@ func TestNanosecondMigrate(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s := openAt(t, path, sqlite.Options{})
 	b, err := s.Get(ctx, "p-b")
 	require.NoError(t, err)
 	assert.Equal(t, time.UnixMilli(2000).UTC(), b.CreatedAt)
@@ -55,9 +48,7 @@ func TestNanosecondMigrate(t *testing.T) {
 	assert.Equal(t, time.UnixMilli(4000).UTC(), hits[0].At)
 	require.NoError(t, s.Close())
 
-	db, err = sql.Open("sqlite", "file:"+path)
-	require.NoError(t, err)
-	require.NoError(t, sqlite.MigrateDownTo(ctx, db, 25))
+	db = openVersion(t, path, 25)
 	var created int64
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT created_at FROM tickets WHERE id = 'p-b'").Scan(&created))
 	assert.EqualValues(t, 2000, created)

@@ -54,10 +54,8 @@ func testResources(t *testing.T, s store.Store, c *Clock) {
 		return store.ClaimNext{Project: proj, Pool: "dev", Holder: h, Lease: lease}
 	}
 
-	_, ca, err := s.Claim(ctx, "js-a", "s1", lease)
-	require.NoError(t, err)
-	_, cc, err := s.Claim(ctx, "js-c", "s2", lease)
-	require.NoError(t, err)
+	ca := claimTicket(t, s, "js-a", "s1")
+	cc := claimTicket(t, s, "js-c", "s2")
 	assert.ElementsMatch(t, []string{"js-e", "js-f", "js-g"}, ready(), "emu and pr:x#1 full; pr:x#2 and uncapped free")
 
 	_, _, err = s.Claim(ctx, "js-b", "s3", lease)
@@ -90,8 +88,7 @@ func testResources(t *testing.T, s store.Store, c *Clock) {
 	_, err = s.Release(ctx, "", cb.TicketID, &cb, store.Outcome{Reason: "x"})
 	require.NoError(t, err)
 	assert.Contains(t, ready(), "js-b")
-	_, cb, err = s.Claim(ctx, "js-b", "s3", lease)
-	require.NoError(t, err)
+	cb = claimTicket(t, s, "js-b", "s3")
 
 	// A dead holder frees it.
 	_, err = s.Expire(ctx, "controller", "s3", "session died")
@@ -111,8 +108,7 @@ func testResources(t *testing.T, s store.Store, c *Clock) {
 
 	// No cap: unlimited.
 	require.NoError(t, setCaps(ctx, s, nil))
-	_, _, err = s.Claim(ctx, "js-c", "s4", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-c", "s4")
 	assert.Contains(t, ready(), "js-d", "caps removed: no limit")
 
 	require.ErrorIs(t, setCaps(ctx, s, map[string]int{"x": 0}), domain.ErrInvalid)

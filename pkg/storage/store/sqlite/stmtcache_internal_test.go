@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // TestStmtCacheInTx: a text first run inside a transaction on the only
@@ -92,7 +94,7 @@ func TestSeedMatchesMigrate(t *testing.T) {
 	require.NoFileExists(t, seeded+".seed")
 
 	// An existing file is never replaced.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("keep"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "x"), "keep")
 	seed(ctx, filepath.Join(dir, "x"))
 	got, err := os.ReadFile(filepath.Join(dir, "x"))
 	require.NoError(t, err)

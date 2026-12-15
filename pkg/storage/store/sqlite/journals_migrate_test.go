@@ -1,7 +1,6 @@
 package sqlite_test
 
 import (
-	"database/sql"
 	"testing"
 	"time"
 
@@ -19,23 +18,17 @@ import (
 func TestJournalsMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
+	path := migrationPath(t)
 
-	db, err := sql.Open("sqlite", "file:"+path)
-	require.NoError(t, err)
-	require.NoError(t, sqlite.MigrateDownTo(ctx, db, 23))
-	_, err = db.ExecContext(ctx, `INSERT INTO recall (body, kind, ref, ticket_id, project, at)
+	db := openVersion(t, path, 23)
+	_, err := db.ExecContext(ctx, `INSERT INTO recall (body, kind, ref, ticket_id, project, at)
 		VALUES ('nix vendorHash mismatch, paste got', 'journal', 'sess1', 'p-1', 'p', '1000')`)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
 	check := func() {
 		t.Helper()
-		s, err := sqlite.Open(ctx, path, sqlite.Options{})
-		require.NoError(t, err)
+		s := openAt(t, path, sqlite.Options{})
 		defer func() { _ = s.Close() }()
 		hits, err := journal.Recall(ctx, s, "vendorHash", "p", "p-1", 0)
 		require.NoError(t, err)
@@ -48,9 +41,7 @@ func TestJournalsMigrate(t *testing.T) {
 	}
 	check()
 
-	db, err = sql.Open("sqlite", "file:"+path)
-	require.NoError(t, err)
-	require.NoError(t, sqlite.MigrateDownTo(ctx, db, 23))
+	db = openVersion(t, path, 23)
 	var n int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM recall WHERE kind = 'journal' AND ref = 'sess1'").Scan(&n))
 	assert.Equal(t, 1, n)

@@ -19,6 +19,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // fakeHost serves a fixed list of sessions from a temp dir and runs
@@ -58,7 +59,7 @@ func (h *fakeHost) add(id string, status domain.Status, closedAgo time.Duration)
 	for i := 1; i <= 5; i++ {
 		fmt.Fprintf(&b, `{"seq":%d,"t":%d,"from":"agent","msg":{"jsonrpc":"2.0","method":"session/update","params":{}}}`+"\n", i, 1000+i)
 	}
-	require.NoError(h.t, os.WriteFile(filepath.Join(dir, host.JournalFile), []byte(b.String()), 0o600))
+	testutil.WriteText(h.t, filepath.Join(dir, host.JournalFile), b.String())
 }
 
 func (h *fakeHost) plain(id string) string { return filepath.Join(h.SessionDir(id), host.JournalFile) }

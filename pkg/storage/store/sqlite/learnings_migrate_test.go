@@ -20,28 +20,20 @@ func TestLearningsMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s := openAt(t, path, sqlite.Options{})
 	tk, err := store.Create(ctx, s, "admin", store.NewTicket{Project: "p", Kind: domain.KindTask, Title: "t"})
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	db, err := openAt21(t, path)
-	require.NoError(t, err)
-	for _, q := range []string{
+	seedAt21(t, path,
 		`INSERT INTO learnings (id, kind, summary, fix, scope, ticket, session, source, status, created_at, pr, gate)
-		 VALUES (7, 'workaround', 'nix vendorHash mismatch', 'paste got', 'repo:a/b', '` + tk.ID + `', 'sess', 'agent', 'applied', 1000, 'https://x/pull/1', 'helped: x')`,
+		 VALUES (7, 'workaround', 'nix vendorHash mismatch', 'paste got', 'repo:a/b', '`+tk.ID+`', 'sess', 'agent', 'applied', 1000, 'https://x/pull/1', 'helped: x')`,
 		`INSERT INTO learnings (id, kind, summary, source, created_at) VALUES (12, 'failure', 'flaky dial timeout', 'controller', 2000)`,
-	} {
-		_, err = db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	require.NoError(t, db.Close())
+	)
 
 	check := func() {
 		t.Helper()
-		s, err := sqlite.Open(ctx, path, sqlite.Options{})
-		require.NoError(t, err)
+		s := openAt(t, path, sqlite.Options{})
 		defer func() { _ = s.Close() }()
 		l, err := knowledge.GetLearning(ctx, s, 7)
 		require.NoError(t, err)
@@ -70,8 +62,7 @@ func TestLearningsMigrate(t *testing.T) {
 	check()
 
 	// Down and up again: the rows survive the round trip.
-	db, err = openAt21(t, path)
-	require.NoError(t, err)
+	db := openVersion(t, path, 21)
 	var cnt int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM learnings").Scan(&cnt))
 	assert.Equal(t, 3, cnt)

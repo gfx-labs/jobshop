@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -37,7 +37,7 @@ func writeJournal(t *testing.T, dir string, n int) {
 		}
 		fmt.Fprintf(&b, `{"seq":%d,"t":%d,"from":%q,"msg":%s}`+"\n", i, 1000+i, from, msg)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.JournalFile), []byte(b.String()), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, host.JournalFile), b.String())
 }
 
 func seqs(r rpc.SessionJournalResult) []int64 {
@@ -140,7 +140,7 @@ func TestSummaryEmpty(t *testing.T) {
 	_, _, ok := journal.Summary(t.TempDir())
 	assert.False(t, ok, "no journal")
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.JournalFile), nil, 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, host.JournalFile), nil, 0o600)
 	_, _, ok = journal.Summary(dir)
 	assert.False(t, ok, "no frames")
 }

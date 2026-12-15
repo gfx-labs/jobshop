@@ -92,8 +92,7 @@ func testStructuredStepResultFences(t *testing.T, s store.Store, _ *Clock) {
 		},
 	}})
 	require.NoError(t, err)
-	_, stale, err := s.Claim(ctx, "js-step", "worker", lease)
-	require.NoError(t, err)
+	stale := claimTicket(t, s, "js-step", "worker")
 	_, err = s.Release(ctx, "worker", "js-step", &stale, store.Outcome{Pool: "dev"})
 	require.NoError(t, err)
 	claimed, current, err := s.Claim(ctx, "js-step", "worker", lease)

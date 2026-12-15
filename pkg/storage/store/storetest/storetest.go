@@ -129,6 +129,36 @@ func task(t *testing.T, s store.Store, title, pool string, opts ...func(*store.N
 
 func prio(p int) func(*store.NewTicket) { return func(n *store.NewTicket) { n.Priority = &p } }
 
+func withMeta(meta string) func(*store.NewTicket) {
+	return func(n *store.NewTicket) { n.Meta = json.RawMessage(meta) }
+}
+
+func withHolder(holder string) func(*store.NewTicket) {
+	return func(n *store.NewTicket) { n.Holder = holder }
+}
+
+func claimTicket(t *testing.T, s store.Store, id, holder string) store.Claim {
+	t.Helper()
+	_, cl, err := s.Claim(t.Context(), id, holder, lease)
+	require.NoError(t, err)
+	return cl
+}
+
+func closeDone(t *testing.T, s store.Store, id string) {
+	t.Helper()
+	_, err := store.Close(t.Context(), s, "test", id, nil, "done")
+	require.NoError(t, err)
+}
+
+func listIDs(t *testing.T, s store.Store) func(store.Filter) []string {
+	return func(f store.Filter) []string {
+		t.Helper()
+		tickets, err := s.List(t.Context(), f)
+		require.NoError(t, err)
+		return ids(tickets)
+	}
+}
+
 func ids(ts []domain.Ticket) []string {
 	out := make([]string, len(ts))
 	for i, t := range ts {
@@ -138,9 +168,6 @@ func ids(ts []domain.Ticket) []string {
 }
 
 func testListMetaNewest(t *testing.T, s store.Store, c *Clock) {
-	withMeta := func(m string) func(*store.NewTicket) {
-		return func(n *store.NewTicket) { n.Meta = json.RawMessage(m) }
-	}
 	a := task(t, s, "a", "p", withMeta(`{"trigger":{"name":"x"}}`))
 	c.Advance(time.Second)
 	task(t, s, "b", "p", withMeta(`{"trigger":{"name":"y"}}`))
@@ -164,21 +191,13 @@ func testListMetaNewest(t *testing.T, s store.Store, c *Clock) {
 
 func testListFilters(t *testing.T, s store.Store, c *Clock) {
 	ctx := t.Context()
-	withMeta := func(meta string) func(*store.NewTicket) {
-		return func(n *store.NewTicket) { n.Meta = json.RawMessage(meta) }
-	}
 	a := task(t, s, "a", "p", withMeta(`{"myflow":{"stage":"review","owner":"x"}}`))
 	c.Advance(time.Second)
 	b := task(t, s, "b", "p", withMeta(`{"myflow":{"stage":"review","owner":"y"}}`))
 	c.Advance(time.Second)
 	cc := task(t, s, "c", "p", withMeta(`{"myflow":{"stage":"done","owner":"x"}}`))
 
-	list := func(f store.Filter) []string {
-		t.Helper()
-		l, err := s.List(ctx, f)
-		require.NoError(t, err)
-		return ids(l)
-	}
+	list := listIDs(t, s)
 	assert.Equal(t, []string{a.ID, b.ID}, list(store.Filter{Meta: []store.MetaMatch{{Pack: "myflow", Key: "stage", Value: "review"}}}))
 	assert.Equal(t, []string{a.ID}, list(store.Filter{Meta: []store.MetaMatch{{Pack: "myflow", Key: "stage", Value: "review"}, {Pack: "myflow", Key: "owner", Value: "x"}}}))
 	assert.Equal(t, []string{a.ID, cc.ID}, list(store.Filter{MetaPack: "myflow", MetaKey: "owner", MetaValue: "x"}))
@@ -213,18 +232,16 @@ func testListLinearIssue(t *testing.T, s store.Store, _ *Clock) {
 		return run
 	}
 	closed := newRun("ENG-42")
-	_, err := store.Close(ctx, s, "test", closed.ID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, closed.ID)
 	mixed := newRun("eNg-42")
 	newRun("ENG-43")
-	task(t, s, "task", "p", func(n *store.NewTicket) { n.Meta = json.RawMessage(`{"linear":{"issue":"ENG-42"}}`) })
+	task(t, s, "task", "p", withMeta(`{"linear":{"issue":"ENG-42"}}`))
 
 	f := store.Filter{Kind: domain.KindRun, Statuses: store.OpenStatuses, LinearIssue: "eng-42", Limit: 1}
 	rows, err := s.List(ctx, f)
 	require.NoError(t, err)
 	assert.Equal(t, []string{mixed.ID}, ids(rows))
-	_, err = store.Close(ctx, s, "test", mixed.ID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, mixed.ID)
 	rows, err = s.List(ctx, f)
 	require.NoError(t, err)
 	assert.Empty(t, rows)
@@ -324,8 +341,7 @@ func testReadyRespectsEdges(t *testing.T, s store.Store, _ *Clock) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{b.ID, c.ID}, ids(r), "a is blocked; tracks does not block")
 
-	_, err = store.Close(ctx, s, "test", b.ID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, b.ID)
 	r, err = s.List(ctx, store.Filter{Project: proj, Pool: "dev", Ready: true})
 	require.NoError(t, err)
 	assert.Equal(t, []string{a.ID, c.ID}, ids(r))
@@ -376,10 +392,9 @@ func testOrphaned(t *testing.T, s store.Store, _ *Clock) {
 	none := task(t, s, "none", "")
 	gone := task(t, s, "gone", "gone")
 	_ = task(t, s, "queued", "dev")
-	_ = task(t, s, "held", "gone", func(n *store.NewTicket) { n.Holder = "s1" })
+	_ = task(t, s, "held", "gone", withHolder("s1"))
 	closed := task(t, s, "closed", "")
-	_, err := store.Close(ctx, s, "test", closed.ID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, closed.ID)
 
 	orphaned := func(project string, pools []string) ([]domain.Ticket, error) {
 		return s.List(ctx, store.Filter{Project: project, Kinds: domain.ClaimableKinds, Status: domain.StatusOpen, Unheld: true, PoolNotIn: pools})
@@ -437,8 +452,7 @@ func testRuns(t *testing.T, s store.Store, _ *Clock) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"js-a", "js-b"}, ids(ready))
 
-	_, err = store.Close(ctx, s, "test", runID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, runID)
 	_, err = store.OpenRun(ctx, s, "w", "k1")
 	assert.ErrorIs(t, err, domain.ErrNotFound, "closed runs do not dedup")
 }
@@ -483,15 +497,13 @@ func testStepFailures(t *testing.T, s store.Store, c *Clock) {
 	assert.Equal(t, 1, fails())
 
 	// Release.
-	_, cl, err := s.Claim(ctx, "js-a", "s1", lease)
-	require.NoError(t, err)
+	cl := claimTicket(t, s, "js-a", "s1")
 	_, err = s.Release(ctx, "", cl.TicketID, &cl, store.Outcome{Reason: "gave up"})
 	require.NoError(t, err)
 	assert.Equal(t, 2, fails())
 
 	// A deferred release is not a failure and hides the step until then (#139).
-	_, cl, err = s.Claim(ctx, "js-a", "s1", lease)
-	require.NoError(t, err)
+	cl = claimTicket(t, s, "js-a", "s1")
 	tk, err = s.Release(ctx, "", cl.TicketID, &cl, store.Outcome{Reason: "not yet", Until: c.T.Add(time.Hour)})
 	require.NoError(t, err)
 	assert.Equal(t, domain.StatusOpen, tk.Status)
@@ -505,15 +517,13 @@ func testStepFailures(t *testing.T, s store.Store, c *Clock) {
 	assert.Contains(t, ids(r), "js-a")
 
 	// Dead holder.
-	_, _, err = s.Claim(ctx, "js-a", "s2", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-a", "s2")
 	_, err = s.Expire(ctx, "controller", "s2", "session died")
 	require.NoError(t, err)
 	assert.Equal(t, 3, fails())
 
 	// Lease expiry reaches the limit: closed failed.
-	_, _, err = s.Claim(ctx, "js-a", "s3", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-a", "s3")
 	c.Advance(2 * lease)
 	_, err = s.Expire(ctx, "controller", "", "")
 	require.NoError(t, err)
@@ -570,10 +580,8 @@ func testRequestChanges(t *testing.T, s store.Store, _ *Clock) {
 	}
 	requestChanges := func(findings string) domain.Ticket {
 		t.Helper()
-		_, err := store.Close(ctx, s, "test", "js-a", nil, "done")
-		require.NoError(t, err)
-		_, cl, err := s.Claim(ctx, "js-b", "s1", lease)
-		require.NoError(t, err)
+		closeDone(t, s, "js-a")
+		cl := claimTicket(t, s, "js-b", "s1")
 		tk, err := s.Release(ctx, "", "js-b", &cl, store.Outcome{Close: domain.ResolutionRequestChanges, Reopen: "js-a", Note: findings})
 		require.NoError(t, err)
 		return tk
@@ -628,7 +636,7 @@ func testRequestChanges(t *testing.T, s store.Store, _ *Clock) {
 func testClaimNextTiers(t *testing.T, s store.Store, _ *Clock) {
 	ctx := t.Context()
 	queue := task(t, s, "queue", "dev", prio(0))
-	assigned := task(t, s, "assigned", "other", prio(4), func(n *store.NewTicket) { n.Holder = "s1" })
+	assigned := task(t, s, "assigned", "other", prio(4), withHolder("s1"))
 	_ = task(t, s, "elsewhere", "other", prio(0))
 	req := store.ClaimNext{Project: proj, Pool: "dev", Holder: "s1", Lease: lease}
 
@@ -663,7 +671,7 @@ func testClaimNextTiers(t *testing.T, s store.Store, _ *Clock) {
 func testClaimNextRepo(t *testing.T, s store.Store, _ *Clock) {
 	ctx := t.Context()
 	repo := func(r string) func(*store.NewTicket) {
-		return func(n *store.NewTicket) { n.Meta = json.RawMessage(`{"github":{"repo":"` + r + `","issue":1}}`) }
+		return withMeta(`{"github":{"repo":"` + r + `","issue":1}}`)
 	}
 	gizmo := task(t, s, "gizmo", "dev", prio(0), repo("Acme/Gizmo"))
 	widget := task(t, s, "widget", "dev", prio(1), repo("acme/widget"))
@@ -690,7 +698,7 @@ func testClaimNextRepo(t *testing.T, s store.Store, _ *Clock) {
 	_, _, err = s.ClaimNext(ctx, def)
 	require.ErrorIs(t, err, domain.ErrNoWork)
 
-	other := task(t, s, "assigned", "dev", repo("acme/gizmo"), func(n *store.NewTicket) { n.Holder = "s1" })
+	other := task(t, s, "assigned", "dev", repo("acme/gizmo"), withHolder("s1"))
 	got, c, err = s.ClaimNext(ctx, def)
 	require.NoError(t, err)
 	assert.Equal(t, other.ID, got.ID, "pre-assigned work is not narrowed by repo")
@@ -737,10 +745,9 @@ func testReleaseOutcomeRules(t *testing.T, s store.Store, _ *Clock) {
 	ctx := t.Context()
 	a := task(t, s, "a", "dev")
 	b := task(t, s, "b", "dev")
-	_, cl, err := s.Claim(ctx, a.ID, "s1", lease)
-	require.NoError(t, err)
+	cl := claimTicket(t, s, a.ID, "s1")
 
-	_, err = s.Release(ctx, "s1", a.ID, &cl, store.Outcome{Close: "done", Pool: "refinery"})
+	_, err := s.Release(ctx, "s1", a.ID, &cl, store.Outcome{Close: "done", Pool: "refinery"})
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	_, err = s.Release(ctx, "s1", b.ID, &cl, store.Outcome{Close: "done"})
 	require.ErrorIs(t, err, domain.ErrInvalid)
@@ -757,12 +764,10 @@ func testReleaseOutcomeRules(t *testing.T, s store.Store, _ *Clock) {
 func testFencedClose(t *testing.T, s store.Store, c *Clock) {
 	ctx := t.Context()
 	a := task(t, s, "a", "dev")
-	_, old, err := s.Claim(ctx, a.ID, "s1", lease)
+	old := claimTicket(t, s, a.ID, "s1")
+	_, err := s.Release(ctx, "", old.TicketID, &old, store.Outcome{Reason: "handoff"})
 	require.NoError(t, err)
-	_, err = s.Release(ctx, "", old.TicketID, &old, store.Outcome{Reason: "handoff"})
-	require.NoError(t, err)
-	_, cur, err := s.Claim(ctx, a.ID, "s1", lease)
-	require.NoError(t, err)
+	cur := claimTicket(t, s, a.ID, "s1")
 	assert.Greater(t, cur.Fence, old.Fence)
 
 	_, err = store.Close(ctx, s, "s1", a.ID, &old, "stale")
@@ -807,12 +812,10 @@ func testHeartbeat(t *testing.T, s store.Store, c *Clock) {
 func testReleaseHolder(t *testing.T, s store.Store, _ *Clock) {
 	ctx := t.Context()
 	a := task(t, s, "a", "dev")
-	b := task(t, s, "b", "dev", func(n *store.NewTicket) { n.Holder = "s1" })
+	b := task(t, s, "b", "dev", withHolder("s1"))
 	other := task(t, s, "other", "dev")
-	_, _, err := s.Claim(ctx, a.ID, "s1", lease)
-	require.NoError(t, err)
-	_, _, err = s.Claim(ctx, other.ID, "s2", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, a.ID, "s1")
+	claimTicket(t, s, other.ID, "s2")
 
 	released, err := s.Expire(ctx, "controller", "s1", "session died")
 	require.NoError(t, err)
@@ -832,12 +835,10 @@ func testSweepLeases(t *testing.T, s store.Store, c *Clock) {
 	ctx := t.Context()
 	a := task(t, s, "a", "dev")
 	b := task(t, s, "b", "dev")
-	_, ca, err := s.Claim(ctx, a.ID, "s1", lease)
-	require.NoError(t, err)
-	_, cb, err := s.Claim(ctx, b.ID, "s2", lease)
-	require.NoError(t, err)
+	ca := claimTicket(t, s, a.ID, "s1")
+	cb := claimTicket(t, s, b.ID, "s2")
 	c.Advance(20 * time.Minute)
-	_, err = s.Heartbeat(ctx, cb, lease)
+	_, err := s.Heartbeat(ctx, cb, lease)
 	require.NoError(t, err)
 	c.Advance(11 * time.Minute)
 
@@ -1106,8 +1107,7 @@ func testHeldAt(t *testing.T, s store.Store, c *Clock) {
 	a, b, d := task(t, s, "a", ""), task(t, s, "b", ""), task(t, s, "d", "")
 	claim := func(id, holder string) store.Claim {
 		t.Helper()
-		_, cl, err := s.Claim(ctx, id, holder, lease)
-		require.NoError(t, err)
+		cl := claimTicket(t, s, id, holder)
 		c.Advance(time.Second)
 		return cl
 	}

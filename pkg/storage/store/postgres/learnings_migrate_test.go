@@ -1,8 +1,6 @@
 package postgres_test
 
 import (
-	"database/sql"
-	"os"
 	"testing"
 	"time"
 
@@ -20,13 +18,10 @@ import (
 func TestLearningsMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s, name := openNamed(t, postgres.Options{})
-	db, err := sql.Open("pgx", withDB(os.Getenv(dsnEnv), name))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := openRaw(t)
 
 	require.NoError(t, postgres.MigrateDownTo(ctx, db, 6))
-	_, err = db.ExecContext(ctx, `INSERT INTO learnings (id, kind, summary, fix, scope, source, status, created_at, pr, gate)
+	_, err := db.ExecContext(ctx, `INSERT INTO learnings (id, kind, summary, fix, scope, source, status, created_at, pr, gate)
 		VALUES (7, 'workaround', 'nix vendorHash mismatch', 'paste got', 'repo:a/b', 'agent', 'applied', 1000, 'https://x/pull/1', 'helped: x')`)
 	require.NoError(t, err)
 	require.NoError(t, postgres.Migrate(ctx, db))
