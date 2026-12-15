@@ -21,7 +21,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,7 +65,7 @@ func TestScanKeyPrefix(t *testing.T) {
 	t.Parallel()
 	c, clk, dir := scanControllerYAML(t, scanPrefixYAML)
 	ctx := t.Context()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "reviews"), []byte("5@abc review requested\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "reviews"), "5@abc review requested\n")
 
 	res, err := c.triggerList(ctx, scope{admin: true}, struct{}{})
 	require.NoError(t, err)
@@ -89,10 +89,8 @@ func TestScanKeyPrefix(t *testing.T) {
 
 	closeRun := func(run domain.Ticket) {
 		t.Helper()
-		steps, err := store.Children(ctx, c.store, run.ID)
-		require.NoError(t, err)
-		_, err = store.Close(ctx, c.store, "admin", steps[0].ID, nil, "done")
-		require.NoError(t, err)
+		steps := mustChildren(t, c, run.ID)
+		mustClose(t, c, "admin", steps[0].ID, "done")
 		c.completeRun(ctx, run.ID)
 	}
 	closeRun(rs[0])
@@ -100,8 +98,7 @@ func TestScanKeyPrefix(t *testing.T) {
 	assert.Len(t, triggerTickets(t, c, "intake"), 1, "cooldown")
 	clk.advance(11 * time.Minute)
 	c.runTriggers(t.Context(), c.config())
-	rs, err = c.store.List(ctx, store.Filter{Kind: domain.KindRun, MetaPack: triggerPack, MetaKey: "name", MetaValue: "intake", Order: store.OrderNewest})
-	require.NoError(t, err)
+	rs = mustList(t, c, store.Filter{Kind: domain.KindRun, MetaPack: triggerPack, MetaKey: "name", MetaValue: "intake", Order: store.OrderNewest})
 	require.Len(t, rs, 2, "past the cooldown")
 	closeRun(rs[0])
 	clk.advance(11 * time.Minute)
@@ -115,8 +112,8 @@ func TestScanKeyPrefixHold(t *testing.T) {
 	t.Parallel()
 	c, _, dir := scanControllerYAML(t, scanPrefixYAML)
 	ctx := t.Context()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "reviews"), []byte("5@abc\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plain"), []byte("5@abc\n9@fed\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "reviews"), "5@abc\n")
+	testutil.WriteText(t, filepath.Join(dir, "plain"), "5@abc\n9@fed\n")
 
 	c.runTriggers(t.Context(), c.config())
 	assert.Equal(t, []string{"review:review_requested:5@abc"}, scanRunKeys(t, c, "intake"))
@@ -202,7 +199,7 @@ func TestScanTriggerOn(t *testing.T) {
 	t.Parallel()
 	c, clk, dir := scanControllerYAML(t, scanEventYAML)
 	seen := filepath.Join(dir, "seen")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "reviews"), []byte("5@abc review requested\n7@def review requested\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "reviews"), "5@abc review requested\n7@def review requested\n")
 
 	fireEvents(c, pullRequest("d1", "closed", 5, "feat", "abc"))
 	assert.Empty(t, scanRunKeys(t, c, "review"), "other action: no check")
@@ -217,7 +214,7 @@ func TestScanTriggerOn(t *testing.T) {
 		"the poll lists every PR; 5 already has a run")
 	assert.Equal(t, []string{"pr=5 branch=", "pr= branch="}, readLines(t, seen))
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "reviews"), []byte("5@abc\n7@def\n9@fed\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "reviews"), "5@abc\n7@def\n9@fed\n")
 	c.runTriggers(t.Context(), c.config())
 	assert.Len(t, scanRunKeys(t, c, "review"), 2, "within fallback: not polled")
 	assert.Len(t, readLines(t, seen), 2, "the check did not run")
@@ -233,7 +230,7 @@ func TestScanTriggerOn(t *testing.T) {
 func TestScanTriggerNoOn(t *testing.T) {
 	t.Parallel()
 	c, _, dir := scanControllerYAML(t, scanEventYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plain"), []byte("a\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "plain"), "a\n")
 	c.runTriggers(t.Context(), c.config())
 	c.runTriggers(t.Context(), c.config())
 	c.runTriggers(t.Context(), c.config())
@@ -304,8 +301,7 @@ func workflowRun(delivery, branch, conclusion, sha string) domain.InboxItem {
 
 func triggerTickets(t *testing.T, c *Controller, name string) []domain.Ticket {
 	t.Helper()
-	ts, err := c.store.List(t.Context(), store.Filter{MetaPack: triggerPack, MetaKey: "name", MetaValue: name})
-	require.NoError(t, err)
+	ts := mustList(t, c, store.Filter{MetaPack: triggerPack, MetaKey: "name", MetaValue: name})
 	return ts
 }
 
@@ -351,7 +347,7 @@ func TestEventTrigger(t *testing.T) {
 func TestEventTriggerFallback(t *testing.T) {
 	t.Parallel()
 	c, clk, dir := scanControllerYAML(t, eventTriggerYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "red"), []byte("sha1\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "red"), "sha1\n")
 	c.root = config.Root{Dir: dir}
 
 	fireEvents(c, workflowRun("d1", "master", "failure", "sha1"))
@@ -362,9 +358,8 @@ func TestEventTriggerFallback(t *testing.T) {
 	// Close it; a new failure arrives with no event. The poll waits for
 	// the fallback interval.
 	red := triggerTickets(t, c, "red")[0]
-	_, err := store.Close(t.Context(), c.store, "admin", red.ID, nil, "done")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "red"), []byte("sha2\n"), 0o600))
+	mustClose(t, c, "admin", red.ID, "done")
+	testutil.WriteText(t, filepath.Join(dir, "red"), "sha2\n")
 	c.runTriggers(t.Context(), c.config())
 	assert.Len(t, triggerTickets(t, c, "red"), 1, "within fallback: no poll")
 	clk.advance(11 * time.Minute)
@@ -430,9 +425,7 @@ func offTickController(t *testing.T, yaml string, log io.Writer) (*Controller, *
 	c, clk, dir := scanControllerYAML(t, yaml)
 	c.root.Dir = dir
 	c.log = slog.New(slog.NewTextHandler(log, nil))
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	c.backgroundChecks = true
 	c.offWake = make(chan struct{}, 1)
 	t.Cleanup(c.wg.Wait)
@@ -475,11 +468,10 @@ func TestLinearIntakeOffTick(t *testing.T) {
 		}
 	})
 	c, _, dir := offTickController(t, linearIntakeYAML, io.Discard)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_test\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_test\n")
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
 	runs := func() int {
-		rs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindRun})
-		require.NoError(t, err)
+		rs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 		return len(rs)
 	}
 
@@ -527,7 +519,7 @@ func TestTriggerCommandOffTick(t *testing.T) {
 	c.testTriggerPass(t)
 	assert.Len(t, records(), 1, "the open record holds the trigger")
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go"), nil, 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, "go"), nil, 0o600)
 	c.wg.Wait()
 	rs = records()
 	require.Len(t, rs, 1)

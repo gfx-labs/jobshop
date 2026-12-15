@@ -12,7 +12,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,10 +26,27 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const linearWorkflowsYAML = `workflows:
+  triage:
+    vars: [signal, subject, detail]
+    escalate_pool: plan
+    steps:
+      - {id: diagnose, pool: plan, retries: 1, title: "Finding {{.signal}} {{.subject}}", prompt: x}
+  pr-work:
+    vars: [issue]
+    issue: issue
+    repo: acme/app
+    tracker: linear
+    linear_workspace: acme
+    steps:
+      - {id: implement, pool: dev, title: "Implement {{.issue}}", prompt: x}
+`
 
 const linearIntakeYAML = `projects:
   js: {}
@@ -45,21 +61,7 @@ identities:
 pools:
   dev: {agent: fake, dir: %[1]q}
   plan: {agent: fake, dir: %[1]q}
-workflows:
-  triage:
-    vars: [signal, subject, detail]
-    escalate_pool: plan
-    steps:
-      - {id: diagnose, pool: plan, retries: 1, title: "Finding {{.signal}} {{.subject}}", prompt: "x"}
-  pr-work:
-    vars: [issue]
-    issue: issue
-    repo: acme/app
-    tracker: linear
-    linear_workspace: acme
-    steps:
-      - {id: implement, pool: dev, title: "Implement {{.issue}}", prompt: x}
-triggers:
+` + linearWorkflowsYAML + `triggers:
   scan:
     when:
       scan:
@@ -101,7 +103,7 @@ func TestLinearIntake(t *testing.T) {
 	t.Cleanup(gql.Close)
 
 	c, clk, dir := scanControllerYAML(t, linearIntakeYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_test\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_test\n")
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
 
 	// ENG-4 already has an open run.
@@ -112,18 +114,7 @@ func TestLinearIntake(t *testing.T) {
 	assert.Equal(t, int32(1), reads.Load())
 
 	c.runTriggers(t.Context(), c.config())
-	scanRuns := func() []domain.Ticket {
-		rs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindRun, Order: store.OrderNewest})
-		require.NoError(t, err)
-		var out []domain.Ticket
-		for _, r := range rs {
-			if f, _ := domain.DecodeFields[domain.RunFields](r); f.Workflow == "triage" {
-				out = append(out, r)
-			}
-		}
-		return out
-	}
-	rs := scanRuns()
+	rs := triageRuns(t, c)
 	require.Len(t, rs, 1)
 	f, err := domain.DecodeFields[domain.RunFields](rs[0])
 	require.NoError(t, err)
@@ -132,7 +123,7 @@ func TestLinearIntake(t *testing.T) {
 	assert.Equal(t, int32(1), reads.Load(), "within the poll interval the cached read is used")
 
 	c.runTriggers(t.Context(), c.config())
-	assert.Len(t, scanRuns(), 1, "fires once: the open run holds the key")
+	assert.Len(t, triageRuns(t, c), 1, "fires once: the open run holds the key")
 
 	// triage starts pr-work with key linear-ENG-1; the issue then
 	// has an open run and is no longer a finding, and the start repeats safely.
@@ -188,7 +179,7 @@ func TestLinearIntakeBlocked(t *testing.T) {
 	}))
 	t.Cleanup(gql.Close)
 	c, _, dir := scanControllerYAML(t, linearIntakeYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_test\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_test\n")
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
 	var asked []string
 	c.ghIssueOpen = func(_ context.Context, d linear.GitHubDep) (bool, error) {
@@ -223,7 +214,7 @@ func TestLinearPlannerIntakeKey(t *testing.T) {
 	}))
 	t.Cleanup(gql.Close)
 	c, clk, dir := scanControllerYAML(t, linearIntakeYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_test\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_test\n")
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
 	require.Equal(t, []string{"scan:linear_issue_no_run:ENG-1"}, findingKeys(t, c))
 
@@ -263,12 +254,11 @@ func TestLinearIntakeRunDuringScan(t *testing.T) {
 
 	c2, clk, dir := scanControllerYAML(t, strings.Replace(linearIntakeYAML, "poll: 5m}", "poll: 5m, grace: 5m}", 1))
 	c = c2
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_test\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_test\n")
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
 
 	scanRuns := func() []string {
-		rs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindRun})
-		require.NoError(t, err)
+		rs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 		var out []string
 		for _, r := range rs {
 			if f, _ := domain.DecodeFields[domain.RunFields](r); f.Workflow == "triage" {
@@ -338,7 +328,7 @@ func TestLinearScanStart(t *testing.T) {
 	t.Parallel()
 	c, clk, dir := scanControllerYAML(t, linearStartYAML)
 	ctx := t.Context()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_x\n")
 	issue := func(key string, labels ...any) map[string]any {
 		return map[string]any{"identifier": key, "title": "Issue " + key, "url": "u", "updatedAt": "2026-11-01T00:00:00Z", "state": map[string]any{"id": "s", "name": "Todo", "type": "unstarted"}, "assignee": nil, "labels": map[string]any{"nodes": labels}}
 	}
@@ -370,8 +360,7 @@ func TestLinearScanStart(t *testing.T) {
 	require.NoError(t, err)
 
 	runs := func() []domain.Ticket {
-		rs, err := c.store.List(ctx, store.Filter{Kind: domain.KindRun})
-		require.NoError(t, err)
+		rs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 		return rs
 	}
 	c.runTriggers(ctx, c.config())
@@ -415,8 +404,8 @@ identities:
   eng: {kind: linear, token_file: %[1]s/eng, workspace: acme, teams: [ENG]}
   ops: {kind: linear, token_file: %[1]s/ops, workspace: acme, teams: [OPS]}
 `)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "eng"), []byte("lin_api_eng\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ops"), []byte("lin_api_ops\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "eng"), "lin_api_eng\n")
+	testutil.WriteText(t, filepath.Join(dir, "ops"), "lin_api_ops\n")
 	var auth []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = append(auth, r.Header.Get("Authorization"))
@@ -438,7 +427,7 @@ identities:
 	assert.Same(t, eng, again, "one client per identity")
 	assert.Same(t, eng, c.linearFor(c.config(), "eng"), "the controller's own callers share it")
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "eng"), []byte("lin_api_rotated\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "eng"), "lin_api_rotated\n")
 	_, err = eng.Viewer(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"lin_api_ops", "lin_api_rotated"}, auth, "key read per request")
@@ -495,21 +484,7 @@ pools:
   plan: {agent: fake, dir: %[1]q}
 subscriptions:
   resume_window: 24h
-workflows:
-  triage:
-    vars: [signal, subject, detail]
-    escalate_pool: plan
-    steps:
-      - {id: diagnose, pool: plan, retries: 1, title: "Finding {{.signal}} {{.subject}}", prompt: x}
-  pr-work:
-    vars: [issue]
-    issue: issue
-    repo: acme/app
-    tracker: linear
-    linear_workspace: acme
-    steps:
-      - {id: implement, pool: dev, title: "Implement {{.issue}}", prompt: x}
-triggers:
+` + linearWorkflowsYAML + `triggers:
   scan:
     when:
       scan:
@@ -594,15 +569,13 @@ func webhookController(t *testing.T) (*Controller, *scanClock, *webhookLinear) {
 	f.ask = &askLinear{now: clk.now}
 	srv := f.serve(t)
 	for name, s := range map[string]string{"cid": "cid", "csecret": "cs", "whsecret": webhookSecret + "\n"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600))
+		testutil.WriteText(t, filepath.Join(dir, name), s)
 	}
 	cfg := *c.config()
 	id := cfg.Identities["lapp"]
 	id.TokenURL = srv.URL + "/token"
 	cfg.Identities = map[string]config.Identity{"lapp": id}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter, c.linearURL = identity.NewMinter(), srv.URL
 	sp, err := ingest.OpenSpool(t.Context(), c.config().Ingest.SpoolPath(c.root))
 	require.NoError(t, err)
@@ -687,8 +660,7 @@ func TestLinearWebhookIssue(t *testing.T) {
 	}
 
 	assert.Equal(t, http.StatusAccepted, postWebhook(c, good, sign(webhookSecret, good)))
-	runs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
+	runs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 	require.Len(t, runs, 1, "the webhook started the intake run")
 	assert.Contains(t, string(runs[0].Meta), "ENG-5")
 }
@@ -701,8 +673,7 @@ func TestLinearWebhookComment(t *testing.T) {
 	ctx := t.Context()
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"linear":{"workspace":"acme","issue":"ENG-5"},"github":{"repo":"acme/app"}}`)})
-	_, _, err := c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 	out, err := c.report(ctx, scope{actor: sess.ID, session: sess.ID, project: tk.Project, pool: "dev"}, rpc.ReportParams{State: rpc.ReportWaiting, Question: "Keep it?"})
 	require.NoError(t, err)
 	q := out.(rpc.ReportResult).Question
@@ -726,8 +697,7 @@ func TestLinearWebhookComment(t *testing.T) {
 		eps = append(eps, it.Endpoint)
 	}
 	assert.Contains(t, eps, "linear-lapp", "drained into the inbox from the implicit identity endpoint")
-	got, err := c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, q.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status)
 	assert.Equal(t, resolutionAnswered, got.Resolution)
 }
@@ -820,7 +790,7 @@ func TestTwoTrackersLinearIntake(t *testing.T) {
 	t.Parallel()
 	c, clk, dir := scanControllerYAML(t, twoTrackersYAML)
 	ctx := t.Context()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_x\n")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		var q struct {
@@ -841,8 +811,7 @@ func TestTwoTrackersLinearIntake(t *testing.T) {
 
 	assert.Equal(t, []string{"scan:linear_issue_no_run:JOB-1"}, findingKeys(t, c))
 	c.runTriggers(t.Context(), c.config())
-	runs, err := c.store.List(ctx, store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
+	runs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 	require.Len(t, runs, 1, "one triage run")
 
 	admin := scope{admin: true, actor: "admin"}

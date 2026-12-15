@@ -1,7 +1,6 @@
 package control
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,10 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,9 +23,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // Ingest pipeline tests (#453): one GitHub comment goes through the
@@ -71,35 +67,20 @@ func e2eController(t *testing.T, dir string, clk *scanClock, hooks ...config.Adm
 	fresh := dir == ""
 	if fresh {
 		dir = t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, e2eYAML, dir), 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "ghsecret"), []byte(e2eSecret+"\n"), 0o600))
+		testutil.WriteFile(t, filepath.Join(dir, config.FileName), fmt.Appendf(nil, e2eYAML, dir), 0o600)
+		testutil.WriteText(t, filepath.Join(dir, "ghsecret"), e2eSecret+"\n")
 		clk = newScanClock(time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC))
 	}
 	root := config.Root{Dir: dir}
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
+	cfg := loadConfig(t, root)
 	cfg.Ingest.Admission = hooks
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	live := new(atomic.Pointer[liveConfig])
-	live.Store(lc)
-	st, err := sqlite.Open(t.Context(), filepath.Join(dir, "db"), sqlite.Options{Now: clk.now, Prefix: func(p string) string { return p }})
-	require.NoError(t, err)
-	c := &Controller{
-		root: root, live: live, store: st, opt: Options{Clock: clk}, log: slog.New(slog.DiscardHandler),
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{},
-	}
-	c.ctx = t.Context()
-	t.Cleanup(func() {
-		c.queue().CloseSpool()
-		_ = st.Close()
-	})
-	e := &e2eEnv{c: c, clk: clk, dir: dir, src: &fakeThreads{cs: map[string][]threads.Comment{}, since: map[string]time.Time{}, pr: map[string]bool{}}}
+	c := fixtureController(t, root, cfg, clk, nil)
+	t.Cleanup(func() { c.queue().CloseSpool() })
+	e := &e2eEnv{c: c, clk: clk, dir: dir, src: newFakeThreads()}
 	if fresh {
 		e.sess = mkSession(t, c)
 		tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"github":{"repo":"acme/widget","issue":7}}`)})
-		_, _, err = c.store.Claim(t.Context(), tk.ID, e.sess.ID, time.Hour)
-		require.NoError(t, err)
+		mustClaim(t, c, tk.ID, e.sess.ID)
 		c.pollSubscriptions(t.Context(), e.src)
 	}
 	return e
@@ -409,7 +390,7 @@ func TestIngestE2EURLHookSignature(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sec := filepath.Join(t.TempDir(), "sec")
-			require.NoError(t, os.WriteFile(sec, []byte(tc.secret), 0o600))
+			testutil.WriteText(t, sec, tc.secret)
 			h := config.AdmissionHook{Name: "remote", Type: config.AdmissionValidating, URL: srv.URL, SecretFile: config.SecretPath(sec), FailurePolicy: tc.policy}
 			e := e2eController(t, "", nil, h)
 			cm := e.newComment(47, "ship it")

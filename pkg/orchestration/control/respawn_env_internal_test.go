@@ -13,6 +13,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,7 +54,7 @@ func TestResumeShellEnv(t *testing.T) {
 	assert.Contains(t, spec.Env, "__NIXOS_SET_ENVIRONMENT_DONE=1")
 
 	profile := filepath.Join(t.TempDir(), "profile")
-	require.NoError(t, os.WriteFile(profile, []byte(nixosProfile), 0o600))
+	testutil.WriteText(t, profile, nixosProfile)
 	run := func(script string) string {
 		cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script)
 		cmd.Env = append([]string{"HOME=" + t.TempDir()}, spec.Env...)

@@ -63,7 +63,7 @@ func TestWaitChecksCancelledPR(t *testing.T) {
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
 	park := func() domain.Ticket {
-		tk := mkTicket(t, c, store.NewTicket{Title: "ci", Pool: "dev"})
+		tk := devTask(t, c, "ci")
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{
 			ID: tk.ID, Reason: "CI", Any: true,
 			Conds: []domain.WaitCond{
@@ -75,8 +75,7 @@ func TestWaitChecksCancelledPR(t *testing.T) {
 		return tk
 	}
 	last := func(id string) string {
-		cs, err := store.Comments(ctx, c.store, id)
-		require.NoError(t, err)
+		cs := mustComments(t, c, id)
 		require.NotEmpty(t, cs)
 		return cs[len(cs)-1].Body
 	}
@@ -157,15 +156,14 @@ func TestWaitChecksWorkflow(t *testing.T) {
 					cond.SHA = head
 				}
 				prs.runs[head] = tc.runs
-				tk := mkTicket(t, c, store.NewTicket{Title: "ci", Pool: "dev"})
+				tk := devTask(t, c, "ci")
 				_, err := c.waitAdd(ctx, scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "CI", Conds: []domain.WaitCond{cond}})
 				require.NoError(t, err)
 				c.pollWaits(ctx, prs, threads)
 				w := waitOf(mustGet(t, c, tk.ID))
 				if tc.met || tc.invalid {
 					assert.Nil(t, w, "wait ended")
-					cs, err := store.Comments(ctx, c.store, tk.ID)
-					require.NoError(t, err)
+					cs := mustComments(t, c, tk.ID)
 					require.NotEmpty(t, cs)
 					body := cs[len(cs)-1].Body
 					assert.Contains(t, body, tc.note)
@@ -194,7 +192,7 @@ func TestWaitChecksCommit(t *testing.T) {
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
 	park := func() domain.Ticket {
-		tk := mkTicket(t, c, store.NewTicket{Title: "post-merge", Pool: "dev"})
+		tk := devTask(t, c, "post-merge")
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{
 			ID: tk.ID, Reason: "master CI", Any: true,
 			Conds: []domain.WaitCond{
@@ -211,8 +209,7 @@ func TestWaitChecksCommit(t *testing.T) {
 		prs.checks["acme/widget#0"] = cs
 	}
 	lastComment := func(id string) string {
-		cs, err := store.Comments(ctx, c.store, id)
-		require.NoError(t, err)
+		cs := mustComments(t, c, id)
 		require.NotEmpty(t, cs)
 		return cs[len(cs)-1].Body
 	}
@@ -291,15 +288,14 @@ func TestWaitChecksCheckName(t *testing.T) {
 					cond.SHA = "aaaa1111"
 					prs.checks["acme/widget#0"] = tc.checks
 				}
-				tk := mkTicket(t, c, store.NewTicket{Title: "ci", Pool: "dev"})
+				tk := devTask(t, c, "ci")
 				_, err := c.waitAdd(ctx, scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "CI", Conds: []domain.WaitCond{cond}})
 				require.NoError(t, err)
 				c.pollWaits(ctx, prs, threads)
 				w := waitOf(mustGet(t, c, tk.ID))
 				if tc.met {
 					assert.Nil(t, w, "wait ended")
-					cs, err := store.Comments(ctx, c.store, tk.ID)
-					require.NoError(t, err)
+					cs := mustComments(t, c, tk.ID)
 					require.NotEmpty(t, cs)
 					assert.Contains(t, cs[len(cs)-1].Body, "condition met: "+tc.note)
 					return
@@ -319,15 +315,14 @@ func TestWaitChecksCheckCancelled(t *testing.T) {
 	c, _, prs, threads := waitController(t)
 	ctx := t.Context()
 	prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pending"}]`)
-	tk := mkTicket(t, c, store.NewTicket{Title: "ci", Pool: "dev"})
+	tk := devTask(t, c, "ci")
 	_, err := c.waitAdd(ctx, scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "CI", Conds: []domain.WaitCond{
 		{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Check: "go", Required: true},
 	}})
 	require.NoError(t, err)
 	c.pollWaits(ctx, prs, threads)
 	assert.Nil(t, waitOf(mustGet(t, c, tk.ID)))
-	cs, err := store.Comments(ctx, c.store, tk.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, tk.ID)
 	require.NotEmpty(t, cs)
 	assert.Contains(t, cs[len(cs)-1].Body, "invalidated: go cancelled on aaaa111: go")
 }
@@ -411,8 +406,7 @@ func sessScope(s domain.Ticket) scope {
 
 func readyIDs(t *testing.T, c *Controller) []string {
 	t.Helper()
-	r, err := c.store.List(t.Context(), store.Filter{Project: "js", Ready: true})
-	require.NoError(t, err)
+	r := mustList(t, c, store.Filter{Project: "js", Ready: true})
 	var ids []string
 	for _, x := range r {
 		ids = append(ids, x.ID)
@@ -434,11 +428,10 @@ func TestWaitApprovalAndChecks(t *testing.T) {
 		Kind: domain.KindStep, Title: "review", Pool: "dev", ParentID: run.ID,
 		Fields: json.RawMessage(`{"run":"` + run.ID + `","step":"review","index":0,"retries":3,"failures":0}`),
 	})
-	_, _, err := c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, step.ID, sess.ID)
 
 	prs.set(recPR, `[[]]`, recChecks)
-	_, err = c.waitAdd(ctx, sessScope(sess), rpc.WaitAddParams{
+	_, err := c.waitAdd(ctx, sessScope(sess), rpc.WaitAddParams{
 		Conds: []domain.WaitCond{
 			{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob"},
 			{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Required: true},
@@ -446,8 +439,7 @@ func TestWaitApprovalAndChecks(t *testing.T) {
 		Reason: "needs bob's approval", Owner: "bob", Resume: true,
 	})
 	require.NoError(t, err)
-	got, err := c.store.Get(ctx, step.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, step.ID)
 	assert.Equal(t, domain.StatusOpen, got.Status)
 	sf, err := domain.DecodeFields[domain.StepFields](got)
 	require.NoError(t, err)
@@ -476,16 +468,8 @@ func TestWaitApprovalAndChecks(t *testing.T) {
 	assert.Nil(t, waitOf(got))
 	assert.Equal(t, sess.ID, got.Holder, "resume pre-assigns the parking session")
 	assert.Equal(t, []string{step.ID}, readyIDs(t, c))
-	cs, err := store.Comments(ctx, c.store, step.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, step.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "wants APPROVED by bob on aaaa111, observed APPROVED")
-}
-
-func mustGet(t *testing.T, c *Controller, id string) domain.Ticket {
-	t.Helper()
-	tk, err := c.store.Get(t.Context(), id)
-	require.NoError(t, err)
-	return tk
 }
 
 // TestWaitHeadMoved: an approval wait on a head is invalidated when the
@@ -494,8 +478,8 @@ func TestWaitHeadMoved(t *testing.T) {
 	t.Parallel()
 	c, _, prs, threads := waitController(t)
 	ctx := t.Context()
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
-	b := mkTicket(t, c, store.NewTicket{Title: "b", Pool: "dev"})
+	a := devTask(t, c, "a")
+	b := devTask(t, c, "b")
 	prs.set(recPR, `[[]]`, `[]`)
 	_, err := c.waitAdd(ctx, scope{admin: true, actor: "admin"}, rpc.WaitAddParams{
 		ID: a.ID, Reason: "approval",
@@ -514,8 +498,7 @@ func TestWaitHeadMoved(t *testing.T) {
 	prs.set(`{"state":"open","merged":false,"head":{"sha":"cccc2222"}}`, `[[]]`, `[]`)
 	c.pollWaits(ctx, prs, threads)
 	assert.Nil(t, waitOf(mustGet(t, c, a.ID)))
-	cs, err := store.Comments(ctx, c.store, a.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, a.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "invalidated: acme/widget#5 head moved aaaa111 -> cccc222")
 	assert.NotNil(t, waitOf(mustGet(t, c, b.ID)))
 
@@ -532,7 +515,7 @@ func TestWaitChecksConflicting(t *testing.T) {
 	t.Parallel()
 	c, _, prs, threads := waitController(t)
 	ctx := t.Context()
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
+	a := devTask(t, c, "a")
 	prs.set(`{"state":"open","merged":false,"mergeable":null,"head":{"sha":"aaaa1111bbbb"}}`, `[[]]`, `[]`)
 	_, err := c.waitAdd(ctx, scope{admin: true, actor: "admin"}, rpc.WaitAddParams{
 		ID: a.ID, Reason: "ci",
@@ -545,8 +528,7 @@ func TestWaitChecksConflicting(t *testing.T) {
 	prs.set(`{"state":"open","merged":false,"mergeable":false,"mergeable_state":"dirty","head":{"sha":"aaaa1111bbbb"}}`, `[[]]`, `[]`)
 	c.pollWaits(ctx, prs, threads)
 	assert.Nil(t, waitOf(mustGet(t, c, a.ID)))
-	cs, err := store.Comments(ctx, c.store, a.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, a.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "invalidated: acme/widget#5 conflicts with its base")
 }
 
@@ -558,14 +540,14 @@ func TestWaitTimeoutAttention(t *testing.T) {
 	c, clk, prs, threads := waitController(t)
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
+	a := devTask(t, c, "a")
 	timeout := clk.now().Add(time.Hour)
 	_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{
 		ID: a.ID, Reason: "reply from alice", Owner: "alice", Timeout: &timeout,
 		Conds: []domain.WaitCond{{Type: domain.WaitReply, Thread: "acme/widget#7", From: "alice"}},
 	})
 	require.NoError(t, err)
-	b := mkTicket(t, c, store.NewTicket{Title: "b", Pool: "dev"})
+	b := devTask(t, c, "b")
 	_, err = c.waitAdd(ctx, admin, rpc.WaitAddParams{
 		ID: b.ID, Reason: "recheck tomorrow",
 		Conds: []domain.WaitCond{{Type: domain.WaitTime, At: clk.now().Add(2 * time.Hour)}},
@@ -584,8 +566,7 @@ func TestWaitTimeoutAttention(t *testing.T) {
 	got := mustGet(t, c, a.ID)
 	assert.Contains(t, got.Labels, needsHumanLabel)
 	assert.True(t, waitOf(got).TimedOut)
-	cs, err := store.Comments(ctx, c.store, a.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, a.ID)
 	assert.Len(t, cs, 1, "timeout noted once")
 	items, err = c.attentionItems(ctx, c.config())
 	require.NoError(t, err)
@@ -610,7 +591,7 @@ func TestWaitTimeoutAttention(t *testing.T) {
 func TestWaitValidate(t *testing.T) {
 	t.Parallel()
 	c, _, _, _ := waitController(t)
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
+	a := devTask(t, c, "a")
 	admin := scope{admin: true, actor: "admin"}
 	for _, conds := range [][]domain.WaitCond{
 		nil,

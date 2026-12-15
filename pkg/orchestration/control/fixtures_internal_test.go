@@ -1,0 +1,137 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/stretchr/testify/require"
+)
+
+func loadConfig(t *testing.T, root config.Root) *config.Config {
+	t.Helper()
+	cfg, err := config.Load(root)
+	require.NoError(t, err)
+	return cfg
+}
+
+func installConfig(t *testing.T, c *Controller, cfg *config.Config) {
+	t.Helper()
+	lc, err := newLiveConfig(cfg)
+	require.NoError(t, err)
+	c.live.Store(lc)
+}
+
+// fixtureController opens the real store without starting the supervisor.
+func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *scanClock, events *hub) *Controller {
+	t.Helper()
+	opt := sqlite.Options{Prefix: func(p string) string { return p }}
+	c := &Controller{
+		root:            root,
+		live:            new(atomic.Pointer[liveConfig]),
+		ctx:             t.Context(),
+		log:             slog.New(slog.DiscardHandler),
+		events:          events,
+		sessions:        map[string]context.CancelFunc{},
+		runners:         map[string]*runner{},
+		drained:         map[string]bool{},
+		poolCrashLog:    map[string][]time.Time{},
+		poolPausedUntil: map[string]time.Time{},
+	}
+	installConfig(t, c, cfg)
+	if clk != nil {
+		opt.Now = clk.now
+		c.opt.Clock = clk
+	}
+	if events != nil {
+		opt.OnCommit = events.kick
+	}
+	st, err := sqlite.Open(t.Context(), filepath.Join(root.Dir, "db"), opt)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	c.store = st
+	return c
+}
+
+func testMetrics(t *testing.T) *telemetry.Metrics {
+	t.Helper()
+	m, err := telemetry.NewMetrics()
+	require.NoError(t, err)
+	return m
+}
+
+func mkTicket(t *testing.T, c *Controller, nt store.NewTicket) domain.Ticket {
+	t.Helper()
+	if nt.Project == "" {
+		nt.Project = "js"
+	}
+	if nt.Kind == "" {
+		nt.Kind = domain.KindTask
+	}
+	tk, err := store.Create(t.Context(), c.store, "admin", nt)
+	require.NoError(t, err)
+	return tk
+}
+
+func mustGet(t *testing.T, c *Controller, id string) domain.Ticket {
+	t.Helper()
+	tk, err := c.store.Get(t.Context(), id)
+	require.NoError(t, err)
+	return tk
+}
+
+func mustList(t *testing.T, c *Controller, f store.Filter) []domain.Ticket {
+	t.Helper()
+	tickets, err := c.store.List(t.Context(), f)
+	require.NoError(t, err)
+	return tickets
+}
+
+func mustComments(t *testing.T, c *Controller, id string) []domain.Comment {
+	t.Helper()
+	comments, err := store.Comments(t.Context(), c.store, id)
+	require.NoError(t, err)
+	return comments
+}
+
+func mustChildren(t *testing.T, c *Controller, id string) []domain.Ticket {
+	t.Helper()
+	children, err := store.Children(t.Context(), c.store, id)
+	require.NoError(t, err)
+	return children
+}
+
+func mustClaim(t *testing.T, c *Controller, id, holder string) {
+	t.Helper()
+	_, _, err := c.store.Claim(t.Context(), id, holder, time.Hour)
+	require.NoError(t, err)
+}
+
+func mustClose(t *testing.T, c *Controller, actor, id, resolution string) {
+	t.Helper()
+	_, err := store.Close(t.Context(), c.store, actor, id, nil, resolution)
+	require.NoError(t, err)
+}
+
+func devTask(t *testing.T, c *Controller, title string) domain.Ticket {
+	t.Helper()
+	return mkTicket(t, c, store.NewTicket{Title: title, Pool: "dev"})
+}
+
+func fakeAgentSession(t *testing.T, c *Controller) domain.Ticket {
+	t.Helper()
+	return mkTicket(t, c, store.NewTicket{
+		Kind:   domain.KindSession,
+		Pool:   "dev",
+		Fields: json.RawMessage(`{"agent":"fake"}`),
+	})
+}

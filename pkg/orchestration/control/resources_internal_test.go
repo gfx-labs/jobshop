@@ -13,6 +13,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,8 +36,7 @@ func TestResourceWaitSignalAndAttention(t *testing.T) {
 	}
 	a := step("a")
 	b := step("b")
-	_, _, err := c.store.Claim(ctx, a.ID, "s1", time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, a.ID, "s1")
 
 	found, err := c.signalResourceWait(ctx, clk.now(), 30*time.Minute)
 	require.NoError(t, err)
@@ -120,8 +120,7 @@ func TestSlotAllocation(t *testing.T) {
 	require.ErrorIs(t, err, errSlotsFull)
 
 	// Ending the slot-0 session frees slot 0, the lowest free.
-	_, err = store.Close(ctx, c.store, "test", a.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "test", a.ID, "done")
 	assert.Equal(t, 1, c.slotCapacity(ctx, c.config(), "dev"))
 	d, err := createSlotSession(t, c, "dev")
 	require.NoError(t, err)
@@ -140,7 +139,7 @@ func TestRemoveSlotHome(t *testing.T) {
 	ha, hb := c.mappedHomeDir("dev", new(slotOf(t, a))), c.mappedHomeDir("dev", new(slotOf(t, b)))
 	for _, h := range []string{ha, hb} {
 		require.NoError(t, os.MkdirAll(filepath.Join(h, ".cache"), 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(h, ".cache", "f"), []byte("x"), 0o600))
+		testutil.WriteText(t, filepath.Join(h, ".cache", "f"), "x")
 	}
 
 	c.removeSlotHome(c.config(), a)

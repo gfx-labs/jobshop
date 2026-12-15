@@ -36,7 +36,6 @@ func TestScanSessionsOffTick(t *testing.T) {
 	c, _, _ := offTickController(t, quietYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	c.tickSteps = map[string]float64{}
-	c.ctx = t.Context()
 	var scans int
 	c.scanHook = func(name string) {
 		if name == "list_open" {
@@ -61,7 +60,6 @@ func TestScanSessionsSlowSubstep(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
 	c, clk, _ := offTickController(t, quietYAML, &log)
-	c.ctx = t.Context()
 	require.NoError(t, os.MkdirAll(c.root.SessionDir("js-s-old"), 0o700))
 	c.scanHook = func(name string) {
 		if name == "walk" {
@@ -83,7 +81,6 @@ func TestScanSessionsQuiet(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
 	c, _, _ := offTickController(t, quietYAML, &log)
-	c.ctx = t.Context()
 	c.scanSessions(t.Context())
 	assert.NotContains(t, log.String(), "slow scan_sessions")
 }
@@ -97,17 +94,15 @@ func TestScanSessionsSkipsDeadClosed(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
 	c, _, _ := offTickController(t, quietYAML, &log)
-	c.ctx = t.Context()
 	ctx := t.Context()
 
 	mk := func() domain.Ticket {
-		s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+		s := fakeAgentSession(t, c)
 		require.NoError(t, os.MkdirAll(c.root.SessionDir(s.ID), 0o700))
 		return s
 	}
 	closeIt := func(s domain.Ticket) {
-		_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-		require.NoError(t, err)
+		mustClose(t, c, "controller", s.ID, "done")
 	}
 	const dead = 5
 	for range dead {
@@ -190,15 +185,13 @@ func TestScanSessionsFirstScanReadsOnce(t *testing.T) {
 		t.Helper()
 		var log lockedBuf
 		c, _, _ := offTickController(t, quietYAML, &log)
-		c.ctx = t.Context()
 		ctx := t.Context()
 		rc := &readCounter{Store: c.store}
 		c.store = rc
 		for range dirs {
-			s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+			s := fakeAgentSession(t, c)
 			require.NoError(t, os.MkdirAll(c.root.SessionDir(s.ID), 0o700))
-			_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-			require.NoError(t, err)
+			mustClose(t, c, "controller", s.ID, "done")
 		}
 		c.hostAlive = func(string) bool { return false }
 		var gets0 int64
@@ -227,16 +220,14 @@ func TestScanSessionsFirstScanReadsOnce(t *testing.T) {
 		t.Parallel()
 		var log lockedBuf
 		c, _, _ := offTickController(t, quietYAML, &log)
-		c.ctx = t.Context()
 		ctx := t.Context()
 		rc := &readCounter{Store: c.store}
 		c.store = rc
 		c.hostAlive = func(string) bool { return false }
 		mk := func() {
-			s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+			s := fakeAgentSession(t, c)
 			require.NoError(t, os.MkdirAll(c.root.SessionDir(s.ID), 0o700))
-			_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-			require.NoError(t, err)
+			mustClose(t, c, "controller", s.ID, "done")
 		}
 		for range 30 {
 			mk()
@@ -263,7 +254,6 @@ func TestScanSessionsBackfillEnded(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
 	c, _, _ := offTickController(t, quietYAML, &log)
-	c.ctx = t.Context()
 	ctx := t.Context()
 	rc := &readCounter{Store: c.store}
 	c.store = rc
@@ -272,8 +262,7 @@ func TestScanSessionsBackfillEnded(t *testing.T) {
 		s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(fields)})
 		require.NoError(t, os.MkdirAll(c.root.SessionDir(s.ID), 0o700))
 		if closeIt {
-			_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-			require.NoError(t, err)
+			mustClose(t, c, "controller", s.ID, "done")
 		}
 		return s.ID
 	}
@@ -285,8 +274,7 @@ func TestScanSessionsBackfillEnded(t *testing.T) {
 
 	ended := func(id string) *domain.SessionEnded {
 		t.Helper()
-		tk, err := c.store.Get(ctx, id)
-		require.NoError(t, err)
+		tk := mustGet(t, c, id)
 		f, err := domain.DecodeFields[domain.SessionFields](tk)
 		require.NoError(t, err)
 		return f.Ended
@@ -314,7 +302,6 @@ func TestScanSessionsParallelProbe(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
 	c, _, _ := offTickController(t, quietYAML, &log)
-	c.ctx = t.Context()
 	n := parallelProbeMin * 3
 	var ids, live []string
 	for i := range n {
@@ -486,12 +473,10 @@ func TestScanTimingHarness(t *testing.T) {
 func TestScanTimingHarnessFixture(t *testing.T) {
 	t.Parallel()
 	c, _, dir := scanControllerYAML(t, quietYAML)
-	ctx := t.Context()
 	for range 3 {
-		s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: []byte(`{"agent":"fake"}`)})
+		s := fakeAgentSession(t, c)
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "sessions", s.ID), 0o700))
-		_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-		require.NoError(t, err)
+		mustClose(t, c, "controller", s.ID, "done")
 	}
 	require.NoError(t, c.store.(interface{ Close() error }).Close())
 
@@ -592,16 +577,14 @@ func TestSuspendedSessionsTakeNoSlot(t *testing.T) {
 	require.Error(t, c.humanSlot(ctx, c.config(), "dev"), "two live sessions fill max_sessions + 1")
 
 	// A suspended attention chat frees its slot; so does a parked session.
-	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"})
-	require.NoError(t, err)
+	open := mustList(t, c, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"})
 	require.Len(t, open, 2)
 	require.NoError(t, c.updateSessionFields(ctx, open[0].ID, func(f *domain.SessionFields) { f.Suspended = true }))
 	require.NoError(t, c.humanSlot(ctx, c.config(), "dev"), "a suspended chat takes no slot")
 	require.NoError(t, c.updateSessionFields(ctx, open[0].ID, func(f *domain.SessionFields) { f.Parked = "t-1" }))
 	require.NoError(t, c.humanSlot(ctx, c.config(), "dev"), "nor does a parked session")
 
-	open, err = c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"})
-	require.NoError(t, err)
+	open = mustList(t, c, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"})
 	assert.Equal(t, 1, countedSessions(open))
 }
 
@@ -614,7 +597,7 @@ func TestStaleAttention(t *testing.T) {
 	ctx := t.Context()
 	none := mkTicket(t, c, store.NewTicket{Title: "Self-deploy stalled"})
 	gone := mkTicket(t, c, store.NewTicket{Title: "old pool", Pool: "removed"})
-	mkTicket(t, c, store.NewTicket{Title: "claimable", Pool: "dev"})
+	devTask(t, c, "claimable")
 	human := mkTicket(t, c, store.NewTicket{Title: "ask", Labels: []string{needsHumanLabel}})
 
 	stale := func() []rpc.AttentionItem {

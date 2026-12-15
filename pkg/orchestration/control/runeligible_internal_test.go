@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,7 +85,7 @@ func TestRunStartEligibleGate(t *testing.T) {
 	t.Parallel()
 	c, _, _ := subController(t)
 	tokFile := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(tokFile, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"ENG"}}}
 	cfg.Workflows = map[string]config.Workflow{"lw": {
@@ -96,9 +96,7 @@ func TestRunStartEligibleGate(t *testing.T) {
 		{Signal: config.SignalLinearIssueNoRun, Team: "ENG", SkipLabels: "Blocked, tracking"},
 	}}}}
 	cfg.Hooks = nil
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	f := &gateLinear{}
 	c.minter, c.linearURL = identity.NewMinter(), f.serve(t).URL
 	admin := scope{admin: true, actor: "admin"}
@@ -111,7 +109,7 @@ func TestRunStartEligibleGate(t *testing.T) {
 	}
 
 	f.set(true)
-	_, err = start(false)
+	_, err := start(false)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	assert.Contains(t, err.Error(), "blocked by ENG-4")
 	assert.Contains(t, err.Error(), "--force")
@@ -242,7 +240,7 @@ func titleController(t *testing.T) (*Controller, *titleGitHub) {
 	srv := httptest.NewServer(gh)
 	t.Cleanup(srv.Close)
 	pat := filepath.Join(t.TempDir(), "pat")
-	require.NoError(t, os.WriteFile(pat, []byte("ghp_x\n"), 0o600))
+	testutil.WriteText(t, pat, "ghp_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"me": {Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"acme/*"}, APIURL: srv.URL}}
 	step := []config.Step{{ID: "work", Pool: "dev", Title: "Work", Prompt: "do it"}}
@@ -251,9 +249,7 @@ func titleController(t *testing.T) (*Controller, *titleGitHub) {
 		"rv":    {Vars: []string{"pr"}, PR: "pr", Repo: "acme/app", Steps: step},
 		"plain": {Steps: step},
 	}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
 	return c, gh
 }
@@ -516,8 +512,7 @@ func implementStep(t *testing.T, c *Controller, workflow, meta string) domain.Ti
 // controllerComments are the controller's comments on id.
 func controllerComments(t *testing.T, c *Controller, id string) []string {
 	t.Helper()
-	cs, err := store.Comments(t.Context(), c.store, id)
-	require.NoError(t, err)
+	cs := mustComments(t, c, id)
 	var out []string
 	for _, cm := range cs {
 		if cm.Author == "controller" {

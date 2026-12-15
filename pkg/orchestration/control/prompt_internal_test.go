@@ -8,14 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,19 +51,10 @@ func rulesController(t *testing.T, cfgYAML string) (*Controller, *bytesLog) {
 	t.Helper()
 	dir := t.TempDir()
 	root := config.Root{Dir: dir}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(cfgYAML), 0o600))
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	live := new(atomic.Pointer[liveConfig])
-	live.Store(lc)
-	st, err := sqlite.Open(t.Context(), filepath.Join(dir, "db"), sqlite.Options{Prefix: func(p string) string { return p }})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfgYAML)
+	c := fixtureController(t, root, loadConfig(t, root), nil, nil)
 	logs := &bytesLog{}
-	c := &Controller{root: root, live: live, store: st, log: slog.New(slog.NewTextHandler(logs, nil)), runners: map[string]*runner{}}
-	c.ctx = t.Context()
+	c.log = slog.New(slog.NewTextHandler(logs, nil))
 	return c, logs
 }
 
@@ -190,7 +180,7 @@ func TestRuleMemory(t *testing.T) {
 		"skills/logs/SKILL.md":             "---\nname: logs\ndescription: Read host logs\n---\n",
 	} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(mem, p)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(mem, p), []byte(s), 0o600))
+		testutil.WriteText(t, filepath.Join(mem, p), s)
 	}
 	c, logs := rulesController(t, rulesBase+fmt.Sprintf(`prompt_rules:
   - {name: mem, at: system, memory: {dir: %q, cap: 20}}

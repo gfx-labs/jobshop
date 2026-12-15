@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -76,7 +76,7 @@ func TestTickTraces(t *testing.T) {
 	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
 
 	c, _, dir := scanControllerYAML(t, tracingYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_SECRET\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_SECRET\n")
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
 	c.tracer = tp.Tracer("test")
 	m, err := telemetry.NewMetrics()

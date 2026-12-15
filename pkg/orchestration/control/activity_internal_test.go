@@ -66,12 +66,7 @@ func (f *fakeActivity) Linear(context.Context, string, time.Time) ([]rpc.Activit
 func activityController(t *testing.T) (*Controller, *scanClock, *fakeActivity) {
 	t.Helper()
 	c, clk, _ := subController(t)
-	require.NoError(t, os.WriteFile(filepath.Join(c.root.Dir, config.FileName), fmt.Appendf(nil, activityYAML, c.root.Dir, c.root.Dir), 0o600))
-	cfg, err := config.Load(c.root)
-	require.NoError(t, err)
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	setConfig(t, c, fmt.Sprintf(activityYAML, c.root.Dir, c.root.Dir))
 	c.activitySvc().Load()
 	return c, clk, &fakeActivity{gh: map[string][]rpc.ActivityItem{}, calls: map[string]int{}}
 }
@@ -354,7 +349,7 @@ func TestTurnRowsAreNotActivity(t *testing.T) {
 	c, clk, _, _ := waitController(t)
 	ctx := t.Context()
 	sess := mkSession(t, c)
-	task := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev"})
+	task := devTask(t, c, "work")
 	claimed, _, err := c.store.Claim(ctx, task.ID, sess.ID, time.Hour)
 	require.NoError(t, err)
 	before, err := triggers.LastActivity(ctx, c.store, claimed)
@@ -368,8 +363,7 @@ func TestTurnRowsAreNotActivity(t *testing.T) {
 	after, err := triggers.LastActivity(ctx, c.store, claimed)
 	require.NoError(t, err)
 	assert.Equal(t, before, after, "a turn is not activity on the ticket")
-	got, err := c.store.Get(ctx, task.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, task.ID)
 	assert.Equal(t, claimed.Revision, got.Revision, "a turn row does not bump the revision")
 	hist, err := store.History(ctx, c.store, task.ID)
 	require.NoError(t, err)

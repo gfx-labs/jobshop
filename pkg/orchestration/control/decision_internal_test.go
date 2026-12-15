@@ -19,7 +19,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,16 +80,12 @@ func decisionController(t *testing.T) (*Controller, *scanClock, func() []ghCall)
 	c, clk, _ := subController(t)
 	srv, calls := decisionGitHub(t)
 	pat := filepath.Join(t.TempDir(), "pat")
-	require.NoError(t, os.WriteFile(pat, []byte("ghp_x\n"), 0o600))
+	testutil.WriteText(t, pat, "ghp_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"me": {Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"acme/*"}, APIURL: srv.URL}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	return c, clk, calls
 }
 
@@ -124,8 +120,7 @@ func TestDecisionApprove(t *testing.T) {
 	assert.Equal(t, ghCall{"DELETE", "/repos/acme/app/issues/56/labels/proposed", nil}, got[1])
 	assert.Equal(t, "POST", got[2].Method)
 	assert.Equal(t, "Approved as target by desk:alice.\n\ngo", got[2].Body["body"])
-	p, err := c.store.Get(ctx, parked.ID)
-	require.NoError(t, err)
+	p := mustGet(t, c, parked.ID)
 	assert.True(t, p.DeferUntil.IsZero(), "the parked planner ticket is ready now")
 
 	_, err = c.decisionResolve(ctx, scope{admin: true, actor: "x"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionApprove})
@@ -187,9 +182,7 @@ func TestDecisionGrant(t *testing.T) {
 	p.Admin = []string{grantTicketUndefer, grantDecisionResolve}
 	pools["dev"] = p
 	cfg.Pools = pools
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 
 	out, err := c.ticketUndefer(ctx, sc, rpc.IDParams{ID: parked.ID})
 	require.NoError(t, err)
@@ -210,20 +203,18 @@ func TestWaitLabel(t *testing.T) {
 	require.NoError(t, err)
 	var rec map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &rec))
-	tk := mkTicket(t, c, store.NewTicket{Title: "proposal", Pool: "dev"})
+	tk := devTask(t, c, "proposal")
 	_, err = c.waitAdd(ctx, scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "approval", Conds: []domain.WaitCond{{Type: domain.WaitLabel, Repo: "acme/app", Issue: 56, Label: "target"}}})
 	require.NoError(t, err)
 	prs.issues["acme/app#56"] = string(rec["issue_proposed"])
 	c.pollWaits(ctx, prs, threads)
-	got, err := c.store.Get(ctx, tk.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, tk.ID)
 	require.NotNil(t, waitOf(got), "still proposed")
 	prs.mu.Lock()
 	prs.issues["acme/app#56"] = string(rec["issue_target"])
 	prs.mu.Unlock()
 	c.pollWaits(ctx, prs, threads)
-	got, err = c.store.Get(ctx, tk.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, tk.ID)
 	assert.Nil(t, waitOf(got), "labeled target")
 
 	is, err := github.ParseIssue(rec["issue_closed"])
@@ -344,16 +335,12 @@ func propController(t *testing.T) (*Controller, *propLinear) {
 	t.Helper()
 	c, _, _ := subController(t)
 	tokFile := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(tokFile, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"JOB"}}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	f := &propLinear{
 		state:    map[string]string{"JOB-1": "Backlog", "JOB-2": "Backlog", "JOB-3": "Done", "JOB-4": "Backlog"},
 		labels:   map[string][]string{"JOB-1": {proposedLabel}},

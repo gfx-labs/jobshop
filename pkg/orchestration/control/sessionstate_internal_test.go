@@ -2,7 +2,6 @@ package control
 
 import (
 	"bufio"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,10 +46,9 @@ func TestSessionListState(t *testing.T) {
 	sess := mkSession(t, c)
 	dir := c.root.SessionDir(sess.ID)
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.ExitFile), []byte(`{"reason":"agent exited"}`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.JournalFile), []byte(`{"seq":7,"t":1762387200000,"dir":"out"}`+"\n"), 0o600))
-	_, err := store.Close(ctx, c.store, "controller", sess.ID, nil, "done")
-	require.NoError(t, err)
+	testutil.WriteText(t, filepath.Join(dir, host.ExitFile), `{"reason":"agent exited"}`)
+	testutil.WriteText(t, filepath.Join(dir, host.JournalFile), `{"seq":7,"t":1762387200000,"dir":"out"}`+"\n")
+	mustClose(t, c, "controller", sess.ID, "done")
 	c.endSession(ctx, c.config(), sess.ID, "test")
 
 	// The directory goes; the listing does not read it.
@@ -69,7 +68,7 @@ func TestSessionListState(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = lf.Close() })
 	require.NoError(t, syscall.Flock(int(lf.Fd()), syscall.LOCK_EX))
-	require.NoError(t, os.WriteFile(filepath.Join(odir, proc.SupervisorPidFile), strconv.AppendInt(nil, int64(os.Getpid()), 10), 0o600))
+	testutil.WriteFile(t, filepath.Join(odir, proc.SupervisorPidFile), strconv.AppendInt(nil, int64(os.Getpid()), 10), 0o600)
 	assert.NotContains(t, list(), "js-orphan", "no pass has seen it")
 
 	c.scanSessions(t.Context())
@@ -100,13 +99,11 @@ func TestBackfillEnded(t *testing.T) {
 	sess := mkSession(t, c)
 	dir := c.root.SessionDir(sess.ID)
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.ExitFile), []byte(`{"reason":"old exit"}`), 0o600))
-	_, err := store.Close(ctx, c.store, "controller", sess.ID, nil, "done")
-	require.NoError(t, err)
+	testutil.WriteText(t, filepath.Join(dir, host.ExitFile), `{"reason":"old exit"}`)
+	mustClose(t, c, "controller", sess.ID, "done")
 
 	c.scanSessions(t.Context())
-	got, err := c.store.Get(ctx, sess.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, sess.ID)
 	f, err := domain.DecodeFields[domain.SessionFields](got)
 	require.NoError(t, err)
 	require.NotNil(t, f.Ended)
@@ -120,11 +117,10 @@ func TestSessionDirArgExpands(t *testing.T) {
 	dir := t.TempDir()
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.CUEFileName),
-		[]byte(`packs: pk: {path: ".", prefix: "", vars: {n: 1}
+	testutil.WriteText(t, filepath.Join(pack, packpkg.CUEFileName), `packs: pk: {path: ".", prefix: "", vars: {n: 1}
 agents: j: {command: "/bin/true", args: ["acp", "--socket", "${SESSION_DIR}/jcode.sock"]}
 pools: dev: {agent: "j", dir: "/tmp", prompt: "x 1"}
-}`), 0o600))
+}`)
 	c, _, _ := scanControllerYAML(t, "projects: {js: {}}\npack: "+filepath.Join(pack, packpkg.CUEFileName)+"\n# %[1]s\n")
 	spec, _, err := c.hostSpec(domain.Ticket{ID: "js-s1", Pool: "dev"}, domain.SessionFields{Agent: "j"})
 	require.NoError(t, err)
@@ -139,7 +135,7 @@ func pruneFixture(t *testing.T, c *Controller, id string) {
 	dir := c.root.SessionDir(id)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "scratch"), 0o700))
 	for _, f := range []string{"journal.ndjson", "journal.idx", "spec.json", "exit.json", "host.log", "host.pid", "isolation.json", "scratch/tmp"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600))
+		testutil.WriteText(t, filepath.Join(dir, f), "x")
 	}
 }
 
@@ -166,11 +162,10 @@ func TestPruneSessions(t *testing.T) {
 	ctx := t.Context()
 
 	mk := func(closed bool) domain.Ticket {
-		s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+		s := fakeAgentSession(t, c)
 		pruneFixture(t, c, s.ID)
 		if closed {
-			_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-			require.NoError(t, err)
+			mustClose(t, c, "controller", s.ID, "done")
 		}
 		return s
 	}
@@ -214,10 +209,9 @@ func TestPruneSessionsOffByDefault(t *testing.T) {
 	var log lockedBuf
 	c, clk, _ := offTickController(t, quietYAML, &log)
 	ctx := t.Context()
-	s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+	s := fakeAgentSession(t, c)
 	pruneFixture(t, c, s.ID)
-	_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "controller", s.ID, "done")
 	clk.advance(400 * 24 * time.Hour)
 	c.hostAlive = func(string) bool { return false }
 
@@ -233,15 +227,14 @@ func TestPruneSessionsReopened(t *testing.T) {
 	var log lockedBuf
 	c, clk, _ := offTickController(t, pruneYAML, &log)
 	ctx := t.Context()
-	s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+	s := fakeAgentSession(t, c)
 	pruneFixture(t, c, s.ID)
-	_, err := store.Close(ctx, c.store, "controller", s.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "controller", s.ID, "done")
 	c.hostAlive = func(string) bool { return false }
 	c.scanSessions(ctx)
 	require.True(t, c.isDead(s.ID))
 
-	_, err = store.Reopen(ctx, c.store, "controller", s.ID)
+	_, err := store.Reopen(ctx, c.store, "controller", s.ID)
 	require.NoError(t, err)
 	clk.advance(30 * 24 * time.Hour)
 	c.pruneSessions(ctx, c.config()) // before the next scan: the ticket is read again
@@ -278,7 +271,7 @@ func TestDetachedHostSpawnStop(t *testing.T) {
 	t.Parallel()
 	c, _ := rulesController(t, rulesBase)
 	dir := detachedHostDir(t)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.ExitFile), []byte(`{"reason":"old"}`), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, host.ExitFile), `{"reason":"old"}`)
 
 	d, err := c.startDetachedHost("js-s1", dir)
 	require.NoError(t, err)
@@ -372,7 +365,7 @@ func TestNoSupervisorPid(t *testing.T) {
 	assert.False(t, session.HostAlive(dir))
 	assert.Zero(t, session.HostPid(dir))
 	assert.False(t, session.StopDetached(dir, time.Second))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "host.pid"), []byte("4242\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "host.pid"), "4242\n")
 	assert.Zero(t, session.HostPid(dir))
 	assert.False(t, session.HostAlive(dir))
 	assert.False(t, session.StopDetached(dir, time.Second))

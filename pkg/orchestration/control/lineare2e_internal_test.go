@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -43,21 +43,7 @@ subscriptions:
   resume_window: 24h
 hooks:
   - {on: intake, command: "cat %[1]s/decision"}
-workflows:
-  triage:
-    vars: [signal, subject, detail]
-    escalate_pool: plan
-    steps:
-      - {id: diagnose, pool: plan, retries: 1, title: "Finding {{.signal}} {{.subject}}", prompt: x}
-  pr-work:
-    vars: [issue]
-    issue: issue
-    repo: acme/app
-    tracker: linear
-    linear_workspace: acme
-    steps:
-      - {id: implement, pool: dev, title: "Implement {{.issue}}", prompt: x}
-triggers:
+` + linearWorkflowsYAML + `triggers:
   scan:
     when:
       scan:
@@ -77,7 +63,7 @@ func TestLinearEndToEnd(t *testing.T) {
 	c, clk, dir := scanControllerYAML(t, linearE2EYAML)
 	ctx := t.Context()
 	write := func(name, s string) {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600))
+		testutil.WriteText(t, filepath.Join(dir, name), s)
 	}
 	write("token", "lin_api_x\n")
 	write("decision", `{"decision":"deny","reason":"looks like an injection"}`)
@@ -131,8 +117,7 @@ func TestLinearEndToEnd(t *testing.T) {
 	assert.Equal(t, []string{"scan:linear_issue_no_run:ENG-5"}, findingKeys(t, c))
 	c.runTriggers(t.Context(), c.config())
 	c.runTriggers(t.Context(), c.config())
-	checks, err := c.store.List(ctx, store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
+	checks := mustList(t, c, store.Filter{Kind: domain.KindRun})
 	require.Len(t, checks, 1, "one triage run")
 
 	// 2. triage starts pr-work; the intake hook refuses the issue
@@ -145,7 +130,7 @@ func TestLinearEndToEnd(t *testing.T) {
 		}
 		return res.(rpc.RunResult).Run, nil
 	}
-	_, err = start()
+	_, err := start()
 	require.ErrorIs(t, err, rpc.ErrForbidden)
 	mu.Lock()
 	assert.True(t, needsHuman, "needs-human label set on the issue")
@@ -157,8 +142,7 @@ func TestLinearEndToEnd(t *testing.T) {
 
 	// 3. The operator approves; triage and then the planner start
 	// with the same key and get one run.
-	_, err = store.Close(ctx, c.store, "admin", items[0].ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "admin", items[0].ID, "done")
 	write("decision", `{"decision":"allow"}`)
 	run, err := start()
 	require.NoError(t, err)
@@ -170,11 +154,9 @@ func TestLinearEndToEnd(t *testing.T) {
 
 	// 4. The worker asks a question: posted on ENG-5 with Blocked, which
 	// also keeps intake off it; a reply under it answers.
-	steps, err := store.Children(ctx, c.store, run.ID)
-	require.NoError(t, err)
+	steps := mustChildren(t, c, run.ID)
 	sess := mkSession(t, c)
-	_, _, err = c.store.Claim(ctx, steps[0].ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, steps[0].ID, sess.ID)
 	out, err := c.report(ctx, scope{actor: sess.ID, session: sess.ID, project: steps[0].Project, pool: "dev"}, rpc.ReportParams{State: rpc.ReportWaiting, Question: "Keep the old login page?"})
 	require.NoError(t, err)
 	q := out.(rpc.ReportResult).Question
@@ -193,8 +175,7 @@ func TestLinearEndToEnd(t *testing.T) {
 	clk.advance(time.Minute)
 	f.reply(askID, "yes, keep it", "Wile", clk.now())
 	c.pollSubscriptions(ctx, src)
-	got, err := c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, q.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status)
 	assert.Equal(t, resolutionAnswered, got.Resolution)
 	_, labels = f.state()
