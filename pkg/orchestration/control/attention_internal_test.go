@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -20,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
 )
+
+var containsKey = attention.ContainsKey
 
 func attentionKinds(t *testing.T, c *Controller) []string {
 	t.Helper()
@@ -116,7 +119,7 @@ func TestAttentionSummaryFromChat(t *testing.T) {
 	c, _, _ := scanController(t)
 	ctx := t.Context()
 	q := mkTicket(t, c, store.NewTicket{Title: "which branch?", Body: "the body", Labels: []string{questionLabel}})
-	key := attentionKey("question", q.ID)
+	key := attention.Key("question", q.ID)
 	require.NoError(t, c.recordAttentionChat(ctx, q.ID, key))
 	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Title: "s", Fields: json.RawMessage(`{"agent":"fake","key":"` + key + `"}`)})
 
@@ -176,7 +179,7 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	require.NoError(t, err)
 	q := *out.(rpc.ReportResult).Question
 
-	key := attentionKey(rpc.AttentionQuestion, q.ID)
+	key := attention.Key(rpc.AttentionQuestion, q.ID)
 	chat := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "plan", Fields: json.RawMessage(`{"agent":"fake","key":"` + key + `"}`)})
 	csc := scope{actor: chat.ID, session: chat.ID, project: "js", pool: "plan"}
 	_, err = c.answerQuestion(ctx, csc, rpc.AnswerParams{ID: q.ID, Text: "use main"})

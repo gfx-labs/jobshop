@@ -1,0 +1,156 @@
+package attention
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
+)
+
+// TargetLabel replaces ProposedLabel when a planner proposal is approved.
+const TargetLabel = "target"
+
+// Proposal is a decision ticket's proposal issue: a GitHub issue, or a
+// Linear issue key (meta.linear.issue, JOB-17), which wins when set.
+type Proposal struct {
+	Repo   string
+	Issue  int
+	Linear string
+}
+
+func (r Proposal) String() string {
+	if r.Linear != "" {
+		return r.Linear
+	}
+	return fmt.Sprintf("%s#%d", r.Repo, r.Issue)
+}
+
+func proposalOf(t domain.Ticket, issueNumber func(any) int) (Proposal, bool) {
+	var m struct {
+		GitHub struct {
+			Repo  string `json:"repo"`
+			Issue any    `json:"issue"`
+		} `json:"github"`
+		Linear struct {
+			Issue string `json:"issue"`
+		} `json:"linear"`
+	}
+	if len(t.Meta) == 0 || json.Unmarshal(t.Meta, &m) != nil {
+		return Proposal{}, false
+	}
+	if m.Linear.Issue != "" {
+		return Proposal{Linear: m.Linear.Issue}, true
+	}
+	n := issueNumber(m.GitHub.Issue)
+	return Proposal{Repo: m.GitHub.Repo, Issue: n}, m.GitHub.Repo != "" && n > 0
+}
+
+// Decision describes the issue and ticket changes for a planner proposal.
+// The controller supplies the provider's issue number parser and performs the writes.
+type Decision struct {
+	Ref                      Proposal
+	HasIssue                 bool
+	Resolution, IssueComment string
+	ticket, comment, note    string
+	issueNumber              func(any) int
+}
+
+// PlanDecision validates the action before any issue or ticket is changed.
+func PlanDecision(t domain.Ticket, p rpc.DecisionResolveParams, who string, issueNumber func(any) int) (Decision, error) {
+	if !slices.Contains(t.Labels, ProposedLabel) {
+		return Decision{}, fmt.Errorf("%w: %s is not a decision (no %s label)", domain.ErrInvalid, t.ID, ProposedLabel)
+	}
+	if t.Status == domain.StatusClosed {
+		return Decision{}, fmt.Errorf("%w: %s is already closed (%s)", domain.ErrClosed, t.ID, t.Resolution)
+	}
+	ref, ok := proposalOf(t, issueNumber)
+	if !ok && p.Action != rpc.DecisionDismiss {
+		return Decision{}, fmt.Errorf("%w: %s has no meta.github repo and issue or meta.linear issue", domain.ErrInvalid, t.ID)
+	}
+	d := Decision{Ref: ref, HasIssue: ok, ticket: t.ID, issueNumber: issueNumber}
+	if note := strings.TrimSpace(p.Note); note != "" {
+		d.note = "\n\n" + note
+	}
+	switch p.Action {
+	case rpc.DecisionApprove:
+		d.Resolution = "approved"
+		d.IssueComment = fmt.Sprintf("Approved as target by %s.", who) + d.note
+		d.comment = fmt.Sprintf("Approved: %s relabeled %s -> %s.", ref, ProposedLabel, TargetLabel)
+	case rpc.DecisionReject:
+		d.Resolution = "rejected"
+		d.IssueComment = fmt.Sprintf("Rejected by %s.", who) + d.note
+		d.comment = fmt.Sprintf("Rejected: %s closed as not planned.", ref)
+	case rpc.DecisionDismiss:
+		d.Resolution = "dismissed"
+		d.comment = "Dismissed: not now. The proposal issue is left as is."
+	default:
+		return Decision{}, fmt.Errorf("%w: action must be approve, reject or dismiss", domain.ErrInvalid)
+	}
+	return d, nil
+}
+
+// TicketComment is rendered after the provider write, using the current intake state.
+func (d Decision) TicketComment(intakeState func(string) string) string {
+	comment := d.comment
+	if d.Resolution == "approved" && d.Ref.Linear != "" {
+		comment += " Open sub-issues moved to " + intakeState(d.Ref.Linear) + "."
+	}
+	return comment + d.note
+}
+
+// Waiting reports whether this open ticket should resume when the decision closes.
+func (d Decision) Waiting(t domain.Ticket, now time.Time) bool {
+	if !d.HasIssue || t.ID == d.ticket || !t.DeferUntil.After(now) || (t.Kind != domain.KindTask && t.Kind != domain.KindStep) {
+		return false
+	}
+	ref := d.Ref
+	if r, ok := proposalOf(t, d.issueNumber); ok && strings.EqualFold(r.Repo, ref.Repo) && r.Issue == ref.Issue && strings.EqualFold(r.Linear, ref.Linear) {
+		return true
+	}
+	text := t.Title + "\n" + t.Body
+	if ref.Linear != "" {
+		return ContainsKey(text, ref.Linear)
+	}
+	return strings.Contains(strings.ToLower(text), strings.ToLower(ref.String())) || ContainsKey(text, fmt.Sprintf("#%d", ref.Issue))
+}
+
+// ContainsKey matches a short issue reference ending at the last digit: #1 or JOB-1, not #12 or JOB-12.
+func ContainsKey(text, key string) bool {
+	if key == "" {
+		return false
+	}
+	lt, lk := strings.ToLower(text), strings.ToLower(key)
+	for i := 0; ; {
+		j := strings.Index(lt[i:], lk)
+		if j < 0 {
+			return false
+		}
+		end := i + j + len(lk)
+		if end == len(lt) || lt[end] < '0' || lt[end] > '9' {
+			return true
+		}
+		i = end
+	}
+}
+
+// LinearIntakeState is the first of linear_intake_states for the key's
+// team, read from the linear_issue_no_run scan signal; Todo without one.
+func LinearIntakeState(cfg *config.Config, team string) string {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Triggers)) {
+		for _, sig := range cfg.Triggers[name].When.Scan {
+			if sig.Signal != config.SignalLinearIssueNoRun || !strings.EqualFold(sig.Team, team) {
+				continue
+			}
+			if s := config.SplitList(sig.States); len(s) > 0 {
+				return s[0]
+			}
+		}
+	}
+	return "Todo"
+}

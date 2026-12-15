@@ -32,8 +32,6 @@ import (
 
 const deskMetaPack = domain.MetaDesk
 
-func attentionKey(kind, id string) string { return attention.Key(kind, id) }
-
 // attentionChat is attention.chat: the item's chat, started when it has
 // none. A pre-started chat is attached to and nothing is sent.
 func (c *Controller) attentionChat(ctx context.Context, sc scope, p rpc.AttentionChatParams) (any, error) {
@@ -59,50 +57,11 @@ func (c *Controller) attentionChat(ctx context.Context, sc scope, p rpc.Attentio
 // chat the controller starts on its own: it is suspended when idle and
 // closed when the item leaves attention.
 func (c *Controller) ensureAttentionChat(ctx context.Context, cfg *config.Config, it rpc.AttentionItem, why string, prestart bool) (rpc.AttentionChatResult, error) {
-	res := rpc.AttentionChatResult{Kind: it.Kind, ID: it.ID, Key: attentionKey(it.Kind, it.ID), Pool: cfg.AttentionChatPool()}
-	var t domain.Ticket
-	isTicket := slices.Contains(attention.TicketKinds, it.Kind)
-	if isTicket {
-		var err error
-		if t, err = c.store.Get(ctx, it.ID); err != nil {
-			return res, err
-		}
-		// The escalation chat answers for the ticket (#379).
-		if e, ok := escalationMeta(t); ok && it.Kind != rpc.AttentionQuestion {
-			res.Key, res.Session, res.Pool = e.Key, e.Session, e.Pool
-			if e.Session == "" {
-				return res, fmt.Errorf("%w: escalation chat for %s is still starting", domain.ErrConflict, t.ID)
-			}
-			return res, nil
-		}
-		if k := metaString(t.Meta, deskMetaPack, attention.MetaChat); k != "" {
-			res.Key = k
-		}
+	route, err := conversation.RouteAttention(ctx, c.store, cfg.AttentionChatPool(), it, prestart)
+	if err != nil || !route.Start {
+		return route.Chat, err
 	}
-	if res.Pool == "" {
-		return res, fmt.Errorf("%w: no chat pool for attention chats (attention.prestart_pool, or an operator chat pool)", domain.ErrInvalid)
-	}
-	sess, ok, err := c.openKeyed(ctx, res.Key)
-	if err != nil {
-		return res, err
-	}
-	if ok {
-		res.Session, res.Pool = sess.ID, sess.Pool
-		return res, nil
-	}
-	if prestart {
-		// Explicitly archived chats stay closed until the operator discusses the item again.
-		closed, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusClosed, Key: res.Key, Order: store.OrderNewest, Limit: 1})
-		if err != nil {
-			return res, err
-		}
-		if len(closed) > 0 {
-			f, _ := domain.DecodeFields[domain.SessionFields](closed[0])
-			if f.Archived != nil {
-				return res, nil
-			}
-		}
-	}
+	res, t := route.Chat, route.Ticket
 	sc := scope{admin: true, actor: "controller"}
 	sess, started, err := c.keyedSession(ctx, cfg, sc, res.Pool, res.Key)
 	if err != nil {
@@ -126,7 +85,7 @@ func (c *Controller) ensureAttentionChat(ctx context.Context, cfg *config.Config
 	if err := c.sendMessage(ctx, sess, "", c.attentionPrompt(ctx, it, why, t)); err != nil {
 		return res, err
 	}
-	if isTicket {
+	if t.ID != "" {
 		if err := c.recordAttentionChat(ctx, t.ID, res.Key); err != nil {
 			c.log.WarnContext(ctx, "record attention chat", "ticket", t.ID, "err", err)
 		}
