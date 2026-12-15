@@ -7,9 +7,8 @@ import (
 )
 
 // WatchPaths are what a config watcher follows: the config file and its
-// includes as files, and every resolved pack dir (extends included)
-// recursively. Recorded by the loader, so a pack added to the config is
-// watched after the reload that loads it.
+// includes, CUE inputs and text assets. Recorded by the loader, so a pack
+// added to the config is watched after the reload that loads it.
 type WatchPaths struct {
 	Files []string
 	Dirs  []string
@@ -21,12 +20,6 @@ type WatchPaths struct {
 func (w *WatchPaths) AddFile(p string) {
 	if p = filepath.Clean(p); !slices.Contains(w.Files, p) {
 		w.Files = append(w.Files, p)
-	}
-}
-
-func (w *WatchPaths) addDir(p string) {
-	if p = filepath.Clean(p); !slices.Contains(w.Dirs, p) {
-		w.Dirs = append(w.Dirs, p)
 	}
 }
 
