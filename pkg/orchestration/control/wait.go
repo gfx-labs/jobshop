@@ -47,10 +47,6 @@ func (c *Controller) waiting(ctx context.Context, project string) ([]domain.Tick
 	return c.runService().Waiting(ctx, project)
 }
 
-func (c *Controller) applyWait(ctx context.Context, t domain.Ticket, w *domain.Wait, d workflow.Decision) error {
-	return c.liveRuns().ApplyWait(ctx, t, w, d)
-}
-
 func (c *Controller) waitHost(src workflow.Source, ths threads.Source) workflow.WaitHost {
 	return c.liveRuns().WaitHost(src, liveLinearWait{c}, threads.Replies{E: c.threadEngine(), Src: ths})
 }
