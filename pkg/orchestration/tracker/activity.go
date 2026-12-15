@@ -26,7 +26,6 @@ func (h activityHost) Ingest(ctx context.Context) { h.s.d.Ingest(ctx) }
 // Admitted checks newly admitted merges for reverts. It runs before the
 // cache is saved, as before the extraction.
 func (h activityHost) Admitted(ctx context.Context, items []rpc.ActivityItem) {
-	h.s.BrowseChanged(items)
 	if rs, ok := h.s.ActivitySource().(github.PullSource); ok {
 		h.s.checkReverts(ctx, rs, items)
 	}
@@ -36,15 +35,11 @@ func (h activityHost) Changed(now time.Time) {
 	h.s.d.Changed(now)
 }
 
-// Activity and browse share team selection, but only activity may fall
-// back to the host's GitHub login.
-type trackerClients struct{ engineHost }
+type activityClients struct{ engineHost }
 
-func (h trackerClients) Linear(team string) (*linear.Client, error) {
-	return h.s.LinearForTeam(h.Config(), team)
+func (a activityClients) Linear(team string) (*linear.Client, error) {
+	return a.s.LinearForTeam(a.Config(), team)
 }
-
-type activityClients struct{ trackerClients }
 
 func (a activityClients) GitHub(repo string) *github.Client {
 	return a.s.GitHubOrHost(a.Config(), "", repo)
@@ -60,8 +55,7 @@ func (s *Service) ActivitySource() activity.Source {
 	if src := s.d.ActivitySource(); src != nil {
 		return src
 	}
-	clients := activityClients{trackerClients{engineHost{s}}}
-	return &activity.Live{C: clients}
+	return &activity.Live{C: activityClients{engineHost{s}}}
 }
 
 // Build links at read time so ticket and workflow edits are visible immediately.

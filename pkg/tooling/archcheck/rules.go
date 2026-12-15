@@ -64,12 +64,12 @@ func rules() []Rule {
 		},
 		{
 			Name:  "orchestration-engines-no-session-or-sandbox-runtime",
-			Why:   "The controller starts and supervises sessions. The engines beside it (workflow, ingest, triggers, linearsvc, threads, activity, browse, scaleplan, slotprovider) take typed inputs and return decisions or call a provider, so none may link the session host mechanics or the process sandbox, directly or through what it imports. (The ACP SDK stays out of this rule: rpc carries it for several of them until JOB-174 splits the wire types.) stepexec and hooks run commands and have their own rule.",
+			Why:   "The controller starts and supervises sessions. The engines beside it (workflow, ingest, triggers, linearsvc, threads, activity, scaleplan, slotprovider) take typed inputs and return decisions or call a provider, so none may link the session host mechanics or the process sandbox, directly or through what it imports. (The ACP SDK stays out of this rule: rpc carries it for several of them until JOB-174 splits the wire types.) stepexec and hooks run commands and have their own rule.",
 			Scope: Closure,
 			From: []string{
 				"./pkg/orchestration/workflow", "./pkg/orchestration/ingest", "./pkg/orchestration/ingest/queue",
 				"./pkg/orchestration/triggers", "./pkg/orchestration/linearsvc", "./pkg/orchestration/threads",
-				"./pkg/orchestration/activity", "./pkg/orchestration/browse", "./pkg/orchestration/scaleplan",
+				"./pkg/orchestration/activity", "./pkg/orchestration/scaleplan",
 				"./pkg/orchestration/slotprovider", "./pkg/orchestration/ticketview", "./pkg/orchestration/status",
 				"./pkg/orchestration/prcheck", "./pkg/orchestration/tickprobe", "./pkg/orchestration/offpass",
 			},

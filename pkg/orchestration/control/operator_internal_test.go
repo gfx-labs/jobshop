@@ -41,7 +41,7 @@ func TestOperatorGrant(t *testing.T) {
       type: "chat"
       agent: "a"
       dir: "/tmp"
-      admin: ["config-reload", "config-show", "session-list", "pool-list", "trigger-list", "attention", "browse"]
+      admin: ["config-reload", "config-show", "session-list", "pool-list", "trigger-list", "attention"]
     }
   }
 }
@@ -66,7 +66,6 @@ pack: %s
 		"pool-list":    func(ctx context.Context, sc scope) (any, error) { return c.poolList(ctx, sc, rpc.PoolListParams{}) },
 		"trigger-list": func(ctx context.Context, sc scope) (any, error) { return c.triggerList(ctx, sc, struct{}{}) },
 		"attention":    func(ctx context.Context, sc scope) (any, error) { return c.attention(ctx, sc, struct{}{}) },
-		"browse-scope": func(ctx context.Context, sc scope) (any, error) { return c.browseScope(ctx, sc, struct{}{}) },
 	}
 	opSc := scope{actor: "js-op", session: "js-op", project: "js", pool: "operator"}
 	devSc := scope{actor: "js-dev", session: "js-dev", project: "js", pool: "acphost-dev"}
@@ -76,15 +75,8 @@ pack: %s
 		_, err = f(ctx, devSc)
 		require.ErrorIs(t, err, rpc.ErrForbidden, "dev cannot call %s", name)
 	}
-	// Ungranted browse RPCs are rejected before touching providers.
-	_, err := c.browseList(ctx, devSc, rpc.BrowseListParams{Provider: rpc.BrowseGitHub, Scope: "gfx-labs/acphost"})
-	require.ErrorIs(t, err, rpc.ErrForbidden)
-	_, err = c.browseShow(ctx, devSc, rpc.BrowseShowParams{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/acphost#1"})
-	require.ErrorIs(t, err, rpc.ErrForbidden)
-	_, err = c.browseCatalog(ctx, devSc, rpc.BrowseCatalogParams{Team: "JOB"})
-	require.ErrorIs(t, err, rpc.ErrForbidden)
 	// Runs need no grant: any session reads them.
-	_, err = c.runList(ctx, opSc, rpc.RunListParams{})
+	_, err := c.runList(ctx, opSc, rpc.RunListParams{})
 	require.NoError(t, err)
 
 	res, err := c.configShow(ctx, opSc, struct{}{})

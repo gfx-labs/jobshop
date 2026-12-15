@@ -1397,7 +1397,7 @@ const PoolChat = "chat"
 // granted with Pool.Admin. Ticket mutation and session lifecycle methods
 // that act on other work (reopen, session new/send/reap, shutdown) are not
 // grantable.
-var PoolAdminMethods = []string{"config-reload", "config-show", "session-list", "session-restart", "drain", "trigger-list", "pool-list", "pool-unquarantine", "pool-scale", "session-cordon", "session-config", "session-rename", "session-close", "report-incidents", "attention", "attention-answer", "desk-command", "activity", "browse", "handoff", "ticket-release", "ticket-undefer", "decision-resolve", "question-answer", "session-journal", "journal-search", "memory-write"}
+var PoolAdminMethods = []string{"config-reload", "config-show", "session-list", "session-restart", "drain", "trigger-list", "pool-list", "pool-unquarantine", "pool-scale", "session-cordon", "session-config", "session-rename", "session-close", "report-incidents", "attention", "attention-answer", "desk-command", "activity", "handoff", "ticket-release", "ticket-undefer", "decision-resolve", "question-answer", "session-journal", "journal-search", "memory-write"}
 
 // Allows reports whether the pool's sessions may call admin method m.
 func (p Pool) Allows(m string) bool { return slices.Contains(p.Admin, m) }

@@ -8,42 +8,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// grantBrowse lets a pool's sessions read through browse.*. Desk and the
-// admin socket do not need it.
-const grantBrowse = "browse"
-
-func (c *Controller) browseScope(_ context.Context, sc scope, _ struct{}) (any, error) {
-	if err := c.requireGrant(sc, grantBrowse, "browse scope"); err != nil {
-		return nil, err
-	}
-	return c.browseService().Scope(), nil
-}
-
-func (c *Controller) browseList(ctx context.Context, sc scope, p rpc.BrowseListParams) (any, error) {
-	if err := c.requireGrant(sc, grantBrowse, "browse list"); err != nil {
-		return nil, err
-	}
-	res, err := c.browseService().List(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	return res, nil
-}
-
-func (c *Controller) browseShow(ctx context.Context, sc scope, p rpc.BrowseShowParams) (any, error) {
-	if err := c.requireGrant(sc, grantBrowse, "browse show"); err != nil {
-		return nil, err
-	}
-	return c.tracker().BrowseShow(ctx, p)
-}
-
-func (c *Controller) browseCatalog(ctx context.Context, sc scope, p rpc.BrowseCatalogParams) (any, error) {
-	if err := c.requireGrant(sc, grantBrowse, "browse catalog"); err != nil {
-		return nil, err
-	}
-	return c.browseService().Catalog(ctx, p)
-}
-
 func (c *Controller) activityList(ctx context.Context, sc scope, p rpc.ActivityListParams) (any, error) {
 	if err := c.requireGrant(sc, "activity", "activity list"); err != nil {
 		return nil, err
