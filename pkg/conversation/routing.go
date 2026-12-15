@@ -2,10 +2,12 @@ package conversation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -109,4 +111,56 @@ func RouteAttention(ctx context.Context, s ChatSource, pool string, it rpc.Atten
 	}
 	r.Start = true
 	return r, nil
+}
+
+// Message drafts a session inbox ticket. The first line is its title and
+// context is separate from the operator-visible text.
+func Message(sess domain.Ticket, id, text string, f domain.MessageFields) (store.NewTicket, error) {
+	f.To, f.Context = sess.ID, strings.TrimSpace(f.Context)
+	fields, err := json.Marshal(f)
+	if err != nil {
+		return store.NewTicket{}, err
+	}
+	title, body, _ := strings.Cut(text, "\n")
+	return store.NewTicket{
+		ID: id, Project: sess.Project, Kind: domain.KindMessage, Title: title, Body: body, Fields: fields,
+	}, nil
+}
+
+// RouteKeyed finds the existing session across pools. Only a chat pool
+// can start a new session for a missing key.
+func RouteKeyed(ctx context.Context, s ChatSource, cfg *config.Config, pool, key string) (session domain.Ticket, start bool, err error) {
+	if t, ok, err := OpenKeyed(ctx, s, key); err != nil || ok {
+		if ok && t.Pool != pool {
+			return t, false, fmt.Errorf("%w: key %q belongs to session %s in pool %q", domain.ErrConflict, key, t.ID, t.Pool)
+		}
+		return t, false, err
+	}
+	p, ok := cfg.Pools[pool]
+	if !ok {
+		return domain.Ticket{}, false, fmt.Errorf("%w: unknown pool %q", domain.ErrInvalid, pool)
+	}
+	if !p.Chat() {
+		return domain.Ticket{}, false, fmt.Errorf("%w: pool %s is not a chat pool; send to a session id", domain.ErrInvalid, pool)
+	}
+	return domain.Ticket{}, true, nil
+}
+
+// Prestartable reports whether the item gets a pre-started chat. Escalation tickets
+// get the escalation chat from the escalation sweep instead.
+func Prestartable(ctx context.Context, s ChatSource, it rpc.AttentionItem, hasEscalation func(domain.Ticket) bool) bool {
+	if !slices.Contains(attention.TicketKinds, it.Kind) {
+		return true
+	}
+	t, err := s.Get(ctx, it.ID)
+	if err != nil {
+		return false
+	}
+	if it.Kind == rpc.AttentionQuestion {
+		return true
+	}
+	if _, ok := EscalationOf(t); ok {
+		return false
+	}
+	return !Hold(t) || !hasEscalation(t)
 }

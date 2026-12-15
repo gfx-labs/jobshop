@@ -2,10 +2,8 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
@@ -86,15 +84,11 @@ func (c *Controller) sendMessage(ctx context.Context, sess domain.Ticket, text, 
 }
 
 func (c *Controller) queueMessage(ctx context.Context, sess domain.Ticket, id, text string, f domain.MessageFields) (domain.Ticket, error) {
-	f.To, f.Context = sess.ID, strings.TrimSpace(f.Context)
-	fields, err := json.Marshal(f)
+	draft, err := conversation.Message(sess, id, text, f)
 	if err != nil {
 		return domain.Ticket{}, err
 	}
-	title, body, _ := strings.Cut(text, "\n")
-	m, err := store.Create(ctx, c.store, f.From, store.NewTicket{
-		ID: id, Project: sess.Project, Kind: domain.KindMessage, Title: title, Body: body, Fields: fields,
-	})
+	m, err := store.Create(ctx, c.store, f.From, draft)
 	if err == nil {
 		c.wakeRunner(sess.ID)
 	}
@@ -118,19 +112,10 @@ func (c *Controller) openSessionTicket(ctx context.Context, id string) (domain.T
 // keyedSession finds the open session for key in pool, or starts one when
 // pool is a chat pool. Ticket pools get sessions from the supervisor only.
 func (c *Controller) keyedSession(ctx context.Context, cfg *config.Config, sc scope, pool, key string) (domain.Ticket, bool, error) {
-	if t, ok, err := conversation.OpenKeyed(ctx, c.store, key); err != nil || ok {
-		if ok && t.Pool != pool {
-			return t, false, fmt.Errorf("%w: key %q belongs to session %s in pool %q", domain.ErrConflict, key, t.ID, t.Pool)
-		}
-		return t, false, err
+	if sess, start, err := conversation.RouteKeyed(ctx, c.store, cfg, pool, key); err != nil || !start {
+		return sess, false, err
 	}
-	p, ok := cfg.Pools[pool]
-	if !ok {
-		return domain.Ticket{}, false, fmt.Errorf("%w: unknown pool %q", domain.ErrInvalid, pool)
-	}
-	if !p.Chat() {
-		return domain.Ticket{}, false, fmt.Errorf("%w: pool %s is not a chat pool; send to a session id", domain.ErrInvalid, pool)
-	}
+	p := cfg.Pools[pool]
 	if err := c.humanSlot(ctx, cfg, pool); err != nil {
 		return domain.Ticket{}, false, err
 	}

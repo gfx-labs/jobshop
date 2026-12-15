@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -183,6 +182,10 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 	}
 	limit := cfg.Attention.PrestartLimit()
 	p := cfg.Pools[pool]
+	hasEscalation := func(t domain.Ticket) bool {
+		_, _, _, ok := c.escalationChat(ctx, cfg, t)
+		return ok
+	}
 	for _, it := range items {
 		if prestarted >= limit {
 			return
@@ -194,7 +197,7 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 				return
 			}
 		}
-		if !c.prestartable(ctx, cfg, it) {
+		if !conversation.Prestartable(ctx, c.store, it, hasEscalation) {
 			continue
 		}
 		res, err := c.ensureAttentionChat(ctx, cfg, it, "", true)
@@ -206,30 +209,6 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 			prestarted++
 		}
 	}
-}
-
-// prestartable: the item gets a pre-started chat. Escalation tickets
-// get the escalation chat from sweepEscalationChats instead.
-func (c *Controller) prestartable(ctx context.Context, cfg *config.Config, it rpc.AttentionItem) bool {
-	if !slices.Contains(attention.TicketKinds, it.Kind) {
-		return true
-	}
-	t, err := c.store.Get(ctx, it.ID)
-	if err != nil {
-		return false
-	}
-	if it.Kind == rpc.AttentionQuestion {
-		return true
-	}
-	if _, ok := escalationMeta(t); ok {
-		return false
-	}
-	if holdTicket(t) {
-		if _, _, _, ok := c.escalationChat(ctx, cfg, t); ok {
-			return false
-		}
-	}
-	return true
 }
 
 // closeAttentionChat ends the chat of an item that left attention.
