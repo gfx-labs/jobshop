@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -93,6 +95,45 @@ func PlanDecision(t domain.Ticket, p rpc.DecisionResolveParams, who string, issu
 		return Decision{}, fmt.Errorf("%w: action must be approve, reject or dismiss", domain.ErrInvalid)
 	}
 	return d, nil
+}
+
+// IssueChange is a GitHub request in a proposal decision. Only removing
+// a label that is already absent can succeed on a not-found response.
+type IssueChange struct {
+	Method, Path string
+	Body         any
+	AllowMissing bool
+}
+
+// GitHubChanges plans the ordered writes. A dismissal and a Linear
+// proposal never change a GitHub issue.
+func (d Decision) GitHubChanges() []IssueChange {
+	if !d.HasIssue || d.Ref.Linear != "" {
+		return nil
+	}
+	base := fmt.Sprintf("/repos/%s/issues/%d", d.Ref.Repo, d.Ref.Issue)
+	comment := IssueChange{Method: http.MethodPost, Path: base + "/comments", Body: struct {
+		Body string `json:"body"`
+	}{d.IssueComment}}
+	switch d.Resolution {
+	case "approved":
+		labels := struct {
+			Labels []string `json:"labels"`
+		}{[]string{TargetLabel}}
+		return []IssueChange{
+			{Method: http.MethodPost, Path: base + "/labels", Body: labels},
+			{Method: http.MethodDelete, Path: base + "/labels/" + url.PathEscape(ProposedLabel), AllowMissing: true},
+			comment,
+		}
+	case "rejected":
+		closeIssue := struct {
+			State  string `json:"state"`
+			Reason string `json:"state_reason"`
+		}{"closed", "not_planned"}
+		return []IssueChange{comment, {Method: http.MethodPatch, Path: base, Body: closeIssue}}
+	default:
+		return nil
+	}
 }
 
 // TicketComment is rendered after the provider write, using the current intake state.
