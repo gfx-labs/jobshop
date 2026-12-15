@@ -14,3 +14,11 @@ Recovery sweeps revisit incomplete work.
 | Launch preparation and worktrees | `execution/session` |
 | Run callback scheduling | `hooks` |
 | Slow tick evidence | `tickprobe` |
+
+## Runtime state
+
+`scaleplan` owns drains, quarantine and scaling history. `sessionrun` tracks
+orphan scans and pruning. `workflow` serializes wait passes and coalesces
+wakes. `configwatch` serializes reloads and tracks watcher health.
+`housekeeping` schedules maintenance. Control applies the resulting writes
+and initializes each service independently in `control/services.go`.
