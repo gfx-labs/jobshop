@@ -1,1 +1,0 @@
-Keeps this directory embeddable before the UI is built (go:embed all:dist).

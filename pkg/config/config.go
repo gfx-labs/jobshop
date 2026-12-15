@@ -517,7 +517,7 @@ type DeskRPC struct {
 
 func (d Desk) validate() error {
 	if len(d.Plugins) > 0 {
-		return errors.New("desk.plugins is no longer supported: remove it and use the controller API with packages/jobshop-client for custom frontends")
+		return errors.New("desk.plugins is no longer supported: remove it and use the controller API with the jobshop-ui-p9 client for custom frontends")
 	}
 	for _, g := range slices.Concat(d.RPC.Allow, d.RPC.Deny) {
 		if _, err := path.Match(g, ""); err != nil {

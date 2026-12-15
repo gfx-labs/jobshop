@@ -3,6 +3,10 @@
 
   # Same channel gasserver runs; ships buildGo127Module (Go 1.27.3).
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.p9 = {
+    url = "github:gfx-labs/jobshop-ui-p9";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
   inputs.go2nix = {
     url = "github:numtide/go2nix";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -19,6 +23,7 @@
       nixpkgs,
       go2nix,
       home-manager,
+      p9,
     }:
     let
       systems = [
@@ -34,9 +39,8 @@
           system = pkgs.stdenv.hostPlatform.system;
         in
         rec {
-          desk-ui = pkgs.callPackage ./nix/desk-ui.nix { };
+          desk-ui = p9.packages.${system}.default;
           jobshop = pkgs.callPackage ./nix/package.nix {
-            deskUi = desk-ui;
             rev = self.shortRev or self.dirtyShortRev or "unknown";
             goEnv = go2nix.lib.mkGoEnv {
               go = pkgs.go_1_27;
@@ -67,7 +71,6 @@
             pkgs.go_1_27
             pkgs.gopls
             pkgs.sqlite
-            pkgs.nodejs_22
           ];
         };
       });

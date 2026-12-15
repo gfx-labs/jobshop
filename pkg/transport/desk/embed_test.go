@@ -49,7 +49,7 @@ func TestEmbedsAPIEmpty(t *testing.T) {
 
 func TestEmbedsCSP(t *testing.T) {
 	// No embeds: the policy and page are exactly what they were.
-	none := New(Config{}, &fakeCtl{results: map[string]any{rpc.MethodConfigShow: showWith(nil)}}, nil).Handler()
+	none := withUI(t, New(Config{}, &fakeCtl{results: map[string]any{rpc.MethodConfigShow: showWith(nil)}}, nil)).Handler()
 	w := indexReq(none)
 	assert.Equal(t, baseCSP, w.Header().Get("Content-Security-Policy"))
 	assert.NotContains(t, w.Body.String(), embedOriginsMeta)
@@ -59,7 +59,7 @@ func TestEmbedsCSP(t *testing.T) {
 		map[string]any{"id": "b", "label": "B", "url": "https://a.example/y"},
 		map[string]any{"id": "c", "label": "C", "url": "http://127.0.0.1:3000/"},
 	)
-	h := New(Config{}, ctl, nil).Handler()
+	h := withUI(t, New(Config{}, ctl, nil)).Handler()
 	w = indexReq(h)
 	csp := w.Header().Get("Content-Security-Policy")
 	assert.Equal(t, baseCSP+"; frame-src https://a.example http://127.0.0.1:3000", csp, "distinct origins, config order")
@@ -75,7 +75,7 @@ func TestEmbedsCSP(t *testing.T) {
 
 func TestEmbedsCSPConfigUnavailable(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{rpc.MethodConfigShow: assert.AnError}}
-	w := indexReq(New(Config{}, ctl, nil).Handler())
+	w := indexReq(withUI(t, New(Config{}, ctl, nil)).Handler())
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, baseCSP, w.Header().Get("Content-Security-Policy"), "no frame-src without a readable config")
 }
