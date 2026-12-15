@@ -8,4 +8,4 @@ import _ "embed"
 var Head string
 
 // DTSPath is the generated RPC declarations relative to the repo root.
-const DTSPath = "packages/jobshop-client/rpc.d.ts"
+const DTSPath = "pkg/transport/rpc/rpcschema/rpc.d.ts"

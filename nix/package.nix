@@ -2,8 +2,6 @@
   lib,
   goEnv,
   buildGo127Module,
-  runCommand,
-  deskUi,
   rev ? "unknown",
 }:
 
@@ -21,7 +19,7 @@ let
       ../go.mod
       ../go.sum
       ../cmd
-      (lib.fileset.difference ../pkg (lib.fileset.maybeMissing ../pkg/transport/desk/dist))
+      ../pkg
     ];
   };
   args = {
@@ -57,13 +55,6 @@ if builtins ? resolveGoPackages then
     // {
       # Module hashes come from go.sum (no lockfile).
       subPackages = [ "./cmd/jobshop" ];
-      # Declare generated embeds without building the frontend during evaluation.
-      packageOverrides."github.com/gfx-labs/jobshop/pkg/transport/desk".srcOverlay =
-        runCommand "jobshop-desk-source" { }
-          ''
-            mkdir -p "$out"
-            cp -r ${deskUi} "$out/dist"
-          '';
       # modernc.org/sqlite is pure Go.
       CGO_ENABLED = "0";
     }
@@ -73,9 +64,6 @@ else
     args
     // {
       subPackages = [ "cmd/jobshop" ];
-      postPatch = ''
-        cp -r ${deskUi}/. pkg/transport/desk/dist/
-      '';
       # Fallback builder only. Update with: nix build .#jobshop 2>&1 | grep got:
       # (without the plugin loaded).
       vendorHash = "sha256-TsSMnBWgeWdDqrLb0rEJ3n2XswYf4woX4EiAuuMSzco=";

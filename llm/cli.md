@@ -661,6 +661,8 @@ Flags:
                                    ($JOBSHOP_LOG_FORMAT).
       --session=STRING             Named chat session to target. Defaults to the
                                    calling agent's session.
+      --ui-dir=STRING              Trusted Desk static build directory. Omit for
+                                   API only.
       --listen="127.0.0.1:7480"    Address to serve on. Non-loopback needs
                                    --allow-remote.
       --host=HOST,...              Extra Host header values to accept (e.g.

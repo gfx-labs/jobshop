@@ -43,13 +43,11 @@ flowchart TD
 | Chat escalation, attention and questions | [conversation](../pkg/conversation) |
 | Learnings and memory edits | [knowledge](../pkg/knowledge) |
 | GitHub, Linear and credentials | [integrations](../pkg/integrations) |
-| Desk frontend | [ui](../ui) and [Desk design](desk-design.md) |
+| Desk frontend | [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) and [Desk design](desk-design.md) |
 
 ## Build and inspect
 
-Follow [Develop](../README.md#develop) to build the embedded Desk assets
-before compiling Go. Dependency versions live in [go.mod](../go.mod) and
-[ui/package.json](../ui/package.json).
+Follow [Develop](../README.md#develop) to build Go. Desk serves separately built assets with `--ui-dir`. See [go.mod](../go.mod) for dependencies.
 
 Print package ownership and check import boundaries from the repo root:
 

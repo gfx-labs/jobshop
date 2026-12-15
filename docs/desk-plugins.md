@@ -7,8 +7,8 @@ not browser extensions.
 
 ## JavaScript client
 
-The framework-neutral [client](../packages/jobshop-client/index.js) and its
-[types](../packages/jobshop-client/index.d.ts) live in this repository.
+The framework-neutral [client](https://github.com/gfx-labs/jobshop-ui-p9/blob/master/packages/jobshop-client/index.js) and its
+[types](https://github.com/gfx-labs/jobshop-ui-p9/blob/master/packages/jobshop-client/index.d.ts) live in jobshop-ui-p9.
 The package is private while the API settles. No npm publication is required.
 
 ```js
@@ -27,6 +27,8 @@ Generated RPC parameter and result types come from `rpc.Specs`:
 
 ```sh
 go run ./pkg/transport/rpc/rpcschema/cmd/deskgen
+cp pkg/transport/rpc/rpcschema/rpc.d.ts ../jobshop-ui-p9/packages/jobshop-client/
+cd ../jobshop-ui-p9
 node --test packages/jobshop-client/index.test.js
 ```
 

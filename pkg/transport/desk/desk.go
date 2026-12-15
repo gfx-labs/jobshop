@@ -1,12 +1,11 @@
 // Package desk serves Jobshop Desk: a read-only dashboard over the admin
 // API (#202). It is an admin-socket client like the gateway; it never
-// opens the database. The UI is built into dist/ and embedded.
+// opens the database. The UI is an optional directory of static files.
 package desk
 
 import (
 	"bytes"
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,21 +30,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// dist holds the built UI. Only dist/.keep is tracked, so the package
-// builds and its tests run before the UI is built.
-//
-//go:embed all:dist
-var dist embed.FS
-
-// unbuilt is the page served when the binary was built without the UI.
-const unbuilt = "<!doctype html>\n<html>\n  <head>\n    <title>jobshop desk</title>\n  </head>\n  <body>\n    <p>Desk UI is not built. Run <code>npm --prefix ui ci &amp;&amp; npm --prefix ui run build</code>, then rebuild jobshop.</p>\n  </body>\n</html>\n"
-
-// Built reports whether the binary embeds the built UI.
-func Built() bool {
-	_, err := fs.Stat(dist, "dist/index.html")
-	return err == nil
-}
 
 // Controller is the part of the admin API Desk reads.
 type Controller interface {
@@ -116,7 +100,7 @@ type Server struct {
 	ctl Controller
 	log *slog.Logger
 	ui  fs.FS
-	// index is dist/index.html; serveIndex adds the <base> tag.
+	// index is the external index.html; serveIndex adds the <base> tag.
 	index []byte
 	// attn is <root>/desk/attention.json (#535).
 	attn attentionFile
@@ -134,19 +118,11 @@ func New(cfg Config, ctl Controller, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	ui, err := fs.Sub(dist, "dist")
-	if err != nil {
-		panic(err)
-	}
-	index, err := fs.ReadFile(ui, "index.html")
-	if err != nil {
-		index = []byte(unbuilt)
-	}
 	// The CLI rejects an invalid base; here it falls back to the root.
 	if cfg.BasePath = CleanBasePath(cfg.BasePath); cfg.BasePath == "" {
 		cfg.BasePath = "/"
 	}
-	s := &Server{cfg: cfg, ctl: ctl, log: log, ui: ui, index: index}
+	s := &Server{cfg: cfg, ctl: ctl, log: log}
 	if cfg.Root != "" {
 		s.attn.path = filepath.Join(cfg.Root, "desk", "attention.json")
 	}
@@ -398,7 +374,20 @@ func (s *Server) hostAllowed(hostport string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// MountUI loads a trusted static build before Handler is called.
+func (s *Server) MountUI(ui fs.FS) error {
+	index, err := fs.ReadFile(ui, "index.html")
+	if err != nil {
+		return err
+	}
+	s.ui, s.index = ui, index
+	return nil
+}
+
 func (s *Server) static() http.Handler {
+	if s.ui == nil {
+		return http.NotFoundHandler()
+	}
 	files := http.FileServerFS(s.ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Views live in the query string, so every unknown path is the app.

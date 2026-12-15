@@ -19,7 +19,7 @@ func TestDTSCurrent(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", rpcschema.DTSPath))
 	require.NoError(t, err)
 	assert.Equal(t, rpcschema.TypeScript(rpcschema.Head), string(b),
-		"packages/jobshop-client/rpc.d.ts is stale: go run ./pkg/transport/rpc/rpcschema/cmd/deskgen")
+		"pkg/transport/rpc/rpcschema/rpc.d.ts is stale: go run ./pkg/transport/rpc/rpcschema/cmd/deskgen")
 }
 
 func TestSchemaTicketCreate(t *testing.T) {

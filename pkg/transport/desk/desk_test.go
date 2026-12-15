@@ -11,9 +11,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -266,22 +266,23 @@ func TestLoopback(t *testing.T) {
 	assert.False(t, Loopback("100.64.0.1:7480"))
 }
 
-// needUI skips a test that reads the built UI when the bundle is not
-// embedded. With JOBSHOP_REQUIRE_DESK_UI set (CI) a missing bundle fails.
-func needUI(t *testing.T) {
+func withUI(t *testing.T, s *Server) *Server {
 	t.Helper()
-	if Built() {
-		return
-	}
-	if os.Getenv("JOBSHOP_REQUIRE_DESK_UI") != "" {
-		t.Fatal("Desk UI is not built: run npm --prefix ui run build")
-	}
-	t.Skip("Desk UI is not built (npm --prefix ui run build)")
+	require.NoError(t, s.MountUI(fstest.MapFS{
+		"index.html":     {Data: []byte(`<html><head><link rel="icon" href="icon.svg" type="image/svg+xml" /></head><body><div id="app"></div></body></html>`)},
+		"assets/main.js": {Data: []byte(strings.Repeat("// test script\n", 500))},
+	}))
+	return s
+}
+
+func TestAPIOnly(t *testing.T) {
+	h := New(Config{}, &fakeCtl{results: map[string]any{}}, nil).Handler()
+	assert.Equal(t, http.StatusNotFound, get(t, h, "/", nil).Code)
+	assert.Equal(t, http.StatusOK, get(t, h, "/api/attention", nil).Code)
 }
 
 func TestStatic(t *testing.T) {
-	needUI(t)
-	h := New(Config{}, &fakeCtl{}, nil).Handler()
+	h := withUI(t, New(Config{}, &fakeCtl{}, nil)).Handler()
 	for _, p := range []string{"/", "/?view=work", "/no/such/path"} {
 		w := get(t, h, p, nil)
 		assert.Equal(t, http.StatusOK, w.Code, p)
@@ -383,20 +384,10 @@ func TestEscalations(t *testing.T) {
 	assert.Equal(t, "[]\n", get(t, h, "/api/escalations", nil).Body.String())
 }
 
-// assetPath is an asset file of the embedded build.
-func assetPath(t *testing.T) string {
-	t.Helper()
-	ents, err := dist.ReadDir("dist/assets")
-	require.NoError(t, err)
-	require.NotEmpty(t, ents)
-	return "assets/" + ents[0].Name()
-}
-
 func TestBasePath(t *testing.T) {
-	needUI(t)
 	ctl := &fakeCtl{results: map[string]any{}}
-	h := New(Config{BasePath: "/desk/"}, ctl, nil).Handler()
-	asset := assetPath(t)
+	h := withUI(t, New(Config{BasePath: "/desk/"}, ctl, nil)).Handler()
+	asset := "assets/main.js"
 	// Prefix kept by the proxy, and prefix stripped by it.
 	for name, prefix := range map[string]string{"kept": "/desk/", "stripped": "/"} {
 		t.Run(name, func(t *testing.T) {
@@ -434,14 +425,14 @@ func TestForwardedPrefix(t *testing.T) {
 		h.ServeHTTP(w, req)
 		return w.Body.String()
 	}
-	h := New(Config{TrustedProxies: proxies}, &fakeCtl{}, nil).Handler()
+	h := withUI(t, New(Config{TrustedProxies: proxies}, &fakeCtl{}, nil)).Handler()
 	assert.Contains(t, page(h, "192.0.2.1:1234", "/ops/desk"), `<base href="/ops/desk/">`)
 	assert.Contains(t, page(h, "[::1]:1234", "/x/"), `<base href="/x/">`)
 	assert.Contains(t, page(h, "198.51.100.1:1234", "/ops/"), `<base href="/">`, "untrusted peer")
 	assert.Contains(t, page(h, "192.0.2.1:1234", "//evil.example/"), `<base href="/">`, "invalid prefix")
 	assert.Contains(t, page(h, "192.0.2.1:1234", ""), `<base href="/">`)
 	// The flag wins.
-	h = New(Config{BasePath: "desk", TrustedProxies: proxies}, &fakeCtl{}, nil).Handler()
+	h = withUI(t, New(Config{BasePath: "desk", TrustedProxies: proxies}, &fakeCtl{}, nil)).Handler()
 	assert.Contains(t, page(h, "192.0.2.1:1234", "/ops/"), `<base href="/desk/">`)
 	_, err = ParseTrustedProxies([]string{"nope"})
 	assert.Error(t, err)
@@ -458,13 +449,12 @@ func TestCleanBasePath(t *testing.T) {
 
 // --favicon replaces the built-in icon link and is served at /favicon.
 func TestFavicon(t *testing.T) {
-	needUI(t)
 	ctl := &fakeCtl{results: map[string]any{}}
-	w := get(t, New(Config{}, ctl, nil).Handler(), "/", nil)
+	w := get(t, withUI(t, New(Config{}, ctl, nil)).Handler(), "/", nil)
 	assert.Contains(t, w.Body.String(), `href="icon.svg"`)
 
 	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>`)
-	h := New(Config{Favicon: svg}, ctl, nil).Handler()
+	h := withUI(t, New(Config{Favicon: svg}, ctl, nil)).Handler()
 	w = get(t, h, "/", nil)
 	assert.Contains(t, w.Body.String(), `<link rel="icon" href="favicon" type="image/svg+xml" />`)
 	assert.NotContains(t, w.Body.String(), `href="icon.svg"`)
@@ -477,8 +467,7 @@ func TestFavicon(t *testing.T) {
 // TestStaticCompression: assets are gzipped for a client that accepts it
 // and sent as is otherwise; streams and the API are never compressed (#1088).
 func TestStaticCompression(t *testing.T) {
-	needUI(t)
-	s := New(Config{}, &fakeCtl{events: []rpc.Event{{Kind: rpc.EventKindReady}}}, nil)
+	s := withUI(t, New(Config{}, &fakeCtl{events: []rpc.Event{{Kind: rpc.EventKindReady}}}, nil))
 	h := s.Handler()
 	entries, err := fs.ReadDir(s.ui, "assets")
 	require.NoError(t, err)

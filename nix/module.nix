@@ -1186,6 +1186,11 @@ in
     # (#516) and trustedProxies for a reverse proxy in front.
     desk = {
       enable = lib.mkEnableOption "jobshop-desk.service running `jobshop desk`";
+      uiPackage = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.desk-ui;
+        description = "Static UI package for Desk. Set to null for API only.";
+      };
       listen = lib.mkOption {
         type = lib.types.str;
         default = "127.0.0.1:7480";
@@ -1556,6 +1561,10 @@ in
               ++ lib.optionals (cfg.desk.favicon != null) [
                 "--favicon"
                 "${cfg.desk.favicon}"
+              ]
+              ++ lib.optionals (cfg.desk.uiPackage != null) [
+                "--ui-dir"
+                "${cfg.desk.uiPackage}"
               ]
               ++ cfg.desk.extraArgs
             );
