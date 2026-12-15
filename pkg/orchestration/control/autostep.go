@@ -48,7 +48,7 @@ func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
 		return
 	}
 	for _, t := range held {
-		c.resumeAutoStep(ctx, cfg, t)
+		c.startAutoStep(ctx, cfg, t, true)
 	}
 	if c.draining() {
 		return
@@ -67,28 +67,6 @@ func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
 	}
 }
 
-// resumeAutoStep handles a step the controller holds with no attempt in
-// this process: on_restart retry runs it again under the same claim, so
-// the attempt key is unchanged; fail releases it as a failed attempt.
-func (c *Controller) resumeAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket) {
-	c.autoMu.Lock()
-	running := c.auto.running[t.ID]
-	c.autoMu.Unlock()
-	if running {
-		return
-	}
-	s, _, ok := c.autoStepConfig(cfg, t)
-	if ok && s.OnRestart == config.OnRestartFail {
-		cl := store.Claim{TicketID: t.ID, Holder: autoHolder, Fence: t.Fence}
-		if t2, err := c.store.Release(ctx, "", cl.TicketID, &cl, store.Outcome{Reason: "controller restarted during the attempt (on_restart: fail)"}); err == nil {
-			c.log.WarnContext(ctx, "step attempt lost on restart", "ticket", t.ID, "step", s.ID)
-			c.stepEvent(ctx, cfg, t2)
-		}
-		return
-	}
-	c.startAutoStep(ctx, cfg, t, true)
-}
-
 // autoStepConfig finds the step's config: in its fields for a script or
 // callback command step, else through its run's workflow.
 func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config.Step, domain.StepFields, bool) {
@@ -102,19 +80,11 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 	if s, ok := stepexec.CommandConfig(sf); ok {
 		return s, sf, true
 	}
-	run, err := c.store.Get(c.ctx, sf.Run)
+	_, rf, err := c.loadRun(c.ctx, sf.Run)
 	if err != nil {
 		return config.Step{}, sf, false
 	}
-	rf, err := domain.DecodeFields[domain.RunFields](run)
-	if err != nil {
-		return config.Step{}, sf, false
-	}
-	w, ok := cfg.Workflows[rf.Workflow]
-	if !ok {
-		return config.Step{}, sf, false
-	}
-	for _, s := range w.Steps {
+	for _, s := range cfg.Workflows[rf.Workflow].Steps {
 		if s.ID == sf.Step && s.Type == sf.Type {
 			return s, sf, true
 		}
@@ -124,11 +94,28 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 
 // startAutoStep claims t (unless held already) and runs one attempt.
 func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket, held bool) {
+	if held {
+		c.autoMu.Lock()
+		running := c.auto.running[t.ID]
+		c.autoMu.Unlock()
+		if running {
+			return
+		}
+	}
 	s, sf, ok := c.autoStepConfig(cfg, t)
 	if !ok {
 		return
 	}
-	key := sf.Run + "/" + s.ID
+	// A retry after restart keeps its claim and attempt key. A lost
+	// attempt with on_restart: fail is released before applying limits.
+	cl := store.Claim{TicketID: t.ID, Holder: autoHolder, Fence: t.Fence}
+	if held && s.OnRestart == config.OnRestartFail {
+		if t2, err := c.store.Release(ctx, "", t.ID, &cl, store.Outcome{Reason: "controller restarted during the attempt (on_restart: fail)"}); err == nil {
+			c.log.WarnContext(ctx, "step attempt lost on restart", "ticket", t.ID, "step", s.ID)
+			c.stepEvent(ctx, cfg, t2)
+		}
+		return
+	}
 	c.autoMu.Lock()
 	if c.auto.running == nil {
 		c.auto = autoSteps{running: map[string]bool{}, per: map[string]int{}}
@@ -151,21 +138,17 @@ func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t do
 	// The lease covers the attempt plus a margin; the controller renews
 	// nothing, so an attempt that outlives it is a lost attempt.
 	lease := s.TimeoutDur() + time.Minute
-	cl := store.Claim{TicketID: t.ID, Holder: autoHolder, Fence: t.Fence}
+	var err error
 	if held {
-		var err error
-		if cl, err = c.store.Heartbeat(ctx, cl, lease); err != nil {
-			done()
-			return
-		}
+		cl, err = c.store.Heartbeat(ctx, cl, lease)
 	} else {
-		var err error
-		if t, cl, err = c.store.Claim(ctx, t.ID, autoHolder, lease); err != nil {
-			done()
-			return
-		}
+		t, cl, err = c.store.Claim(ctx, t.ID, autoHolder, lease)
 	}
-	attemptKey := fmt.Sprintf("%s/%d", key, cl.Fence)
+	if err != nil {
+		done()
+		return
+	}
+	attemptKey := fmt.Sprintf("%s/%s/%d", sf.Run, s.ID, cl.Fence)
 	c.wg.Go(func() {
 		defer done()
 		// The attempt keeps the config of the pass that started it.

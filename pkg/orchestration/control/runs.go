@@ -107,13 +107,8 @@ func (c *Controller) linearSkipLabels(key string) []string {
 // startRun is run start for the RPC and for run: triggers. extra is added
 // to the run ticket's meta (the trigger link); steps do not get it.
 func (c *Controller) startRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams, extra map[string]any) (any, error) {
-	plan, err := c.planRun(ctx, cfg, sc, p)
+	start, err := c.prepareRun(ctx, cfg, sc, p)
 	if err != nil {
-		return nil, err
-	}
-	// The title read is off the tick in a pass and before runMu: a title is
-	// cosmetic, so a start that finds the key's open run reads nothing.
-	if p.Title, err = c.planTitle(ctx, cfg, plan.w, plan.vars, p); err != nil {
 		return nil, err
 	}
 	// Serialize starts so two starts with one key cannot both miss.
@@ -133,17 +128,32 @@ func (c *Controller) startRun(ctx context.Context, cfg *config.Config, sc scope,
 			return nil, err
 		}
 	}
-	g, err := c.buildRun(cfg, plan, p, extra, "")
+	g, err := c.buildRun(cfg, start.plan, start.params, extra, "")
 	if err != nil {
 		return nil, err
 	}
-	out, err := c.store.Apply(ctx, sc.actor, store.Graph{Tickets: g.Tickets, Edges: g.Edges})
+	out, err := c.store.Apply(ctx, sc.actor, g)
 	if err != nil {
 		return nil, err
 	}
 	c.log.InfoContext(ctx, "run started", "run", out[0].ID, "workflow", p.Workflow, "key", p.Key, "steps", len(out)-1)
 	c.kickHooks()
 	return rpc.RunResult{Run: out[0], Steps: out[1:]}, nil
+}
+
+type preparedRun struct {
+	params rpc.RunStartParams
+	plan   runPlan
+}
+
+// Intake and title reads must finish before the caller takes runMu.
+func (c *Controller) prepareRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams) (preparedRun, error) {
+	plan, err := c.planRun(ctx, cfg, sc, p)
+	if err != nil {
+		return preparedRun{}, err
+	}
+	p.Title, err = c.planTitle(ctx, cfg, plan.w, plan.vars, p)
+	return preparedRun{params: p, plan: plan}, err
 }
 
 // runPlan is a validated run start: workflow, project, filled vars and meta.
@@ -165,12 +175,8 @@ func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, 
 		return runPlan{}, fmt.Errorf("%w: unknown workflow %q", domain.ErrInvalid, p.Workflow)
 	}
 	vars := map[string]any{}
-	for k, v := range w.PackVars {
-		vars[k] = v
-	}
-	for k, v := range p.Inputs {
-		vars[k] = v
-	}
+	maps.Copy(vars, w.PackVars)
+	maps.Copy(vars, p.Inputs)
 	for k, v := range p.Vars {
 		if !slices.Contains(w.Vars, k) {
 			return runPlan{}, fmt.Errorf("%w: workflow %s has no var %q (vars: %v)", domain.ErrInvalid, p.Workflow, k, w.Vars)
@@ -304,24 +310,14 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 			title += " " + p.Key
 		}
 	}
-	runMetaJSON := meta
-	if extra != nil {
-		m := map[string]any{}
-		if meta != nil {
-			if err := json.Unmarshal(meta, &m); err != nil {
-				return g, err
-			}
-		}
-		maps.Copy(m, extra)
-		if runMetaJSON, err = json.Marshal(m); err != nil {
-			return g, err
-		}
+	runMetaJSON, err := mergeRunMeta(meta, extra)
+	if err != nil {
+		return g, err
 	}
-	nts := []store.NewTicket{{ID: runID, Project: proj, Kind: domain.KindRun, Title: title, ParentID: parent, Fields: rf, Meta: runMetaJSON}}
-	var edges []domain.Edge
+	g.Tickets = []store.NewTicket{{ID: runID, Project: proj, Kind: domain.KindRun, Title: title, ParentID: parent, Fields: rf, Meta: runMetaJSON}}
 	if w.OnStart != "" {
 		for _, after := range p.After {
-			edges = append(edges, domain.Edge{From: runID, To: after, Kind: domain.EdgeBlocks})
+			g.Edges = append(g.Edges, domain.Edge{From: runID, To: after, Kind: domain.EdgeBlocks})
 		}
 	}
 	stepIDs := map[string]string{} // workflow step id -> ticket id
@@ -334,13 +330,13 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 		if err != nil {
 			return g, fmt.Errorf("%w: step %s prompt: %w", domain.ErrInvalid, s.ID, err)
 		}
-		id, err := c.store.NewID(stepProject(cfg, s))
+		project := stepProject(cfg, s)
+		id, err := c.store.NewID(project)
 		if err != nil {
 			return g, err
 		}
-		needs := w.StepNeeds(i)
 		stepF := domain.StepFields{
-			Run: runID, Step: s.ID, Index: i, Retries: s.RetryLimit(), Resources: s.NeedsResources, Needs: needs, Placement: plan.placements[i], RetryPool: s.RetryPool,
+			Run: runID, Step: s.ID, Index: i, Retries: s.RetryLimit(), Resources: s.NeedsResources, Needs: w.StepNeeds(i), Placement: plan.placements[i], RetryPool: s.RetryPool,
 			OnRequestChanges: w.RequestChangesTarget(i), MaxReviewRounds: s.MaxReviewRounds,
 		}
 		pool := s.Pool
@@ -350,31 +346,57 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 			stepF.Type, pool = s.Type, ""
 		}
 		nt := store.NewTicket{
-			ID: id, Project: stepProject(cfg, s), Kind: domain.KindStep, Title: title, Body: body,
-			Pool: pool, ParentID: runID, Meta: meta,
+			ID: id, Project: project, Title: title, Body: body, Pool: pool, Meta: meta,
 		}
 		if s.When != nil {
 			// Held until checkRun decides: open it, or close it skipped.
 			stepF.When = &domain.StepWhen{Step: s.When.Step, Outcome: s.When.Outcome}
 			nt.DeferUntil = gateHold
 		}
-		if nt.Fields, err = json.Marshal(stepF); err != nil {
-			return g, err
+		if err := appendStep(&g, nt, stepF, stepIDs, p.After); err != nil {
+			return store.Graph{}, err
 		}
-		nts = append(nts, nt)
-		for _, n := range needs {
-			edges = append(edges, domain.Edge{From: id, To: stepIDs[n], Kind: domain.EdgeBlocks})
-		}
-		if len(needs) == 0 {
-			// Same graph apply as the step: no window where it is
-			// claimable without its outside blockers (#149).
-			for _, a := range p.After {
-				edges = append(edges, domain.Edge{From: id, To: a, Kind: domain.EdgeBlocks})
-			}
-		}
-		stepIDs[s.ID] = id
 	}
-	return store.Graph{Tickets: nts, Edges: edges}, nil
+	return g, nil
+}
+
+func mergeRunMeta(meta json.RawMessage, extra map[string]any) (json.RawMessage, error) {
+	if extra == nil {
+		return meta, nil
+	}
+	m := map[string]any{}
+	if len(meta) > 0 {
+		if err := json.Unmarshal(meta, &m); err != nil {
+			return nil, err
+		}
+	}
+	maps.Copy(m, extra)
+	return json.Marshal(m)
+}
+
+// Static and callback steps enter the graph with all blockers. Only root
+// steps inherit the run's outside dependencies (#149).
+func appendStep(g *store.Graph, nt store.NewTicket, f domain.StepFields, ids map[string]string, after []string) error {
+	data, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	nt.Kind, nt.ParentID, nt.Fields = domain.KindStep, f.Run, data
+	g.Tickets = append(g.Tickets, nt)
+	for _, need := range f.Needs {
+		target := ids[need]
+		if target == "" {
+			return fmt.Errorf("step %s needs unknown or later step %s", f.Step, need)
+		}
+		g.Edges = append(g.Edges, domain.Edge{From: nt.ID, To: target, Kind: domain.EdgeBlocks})
+	}
+	if len(f.Needs) == 0 {
+		for _, id := range after {
+			g.Edges = append(g.Edges, domain.Edge{From: nt.ID, To: id, Kind: domain.EdgeBlocks})
+		}
+	}
+	ids[f.Step] = nt.ID
+	return nil
 }
 
 // stepProject is the step's pool's project, or the default project for
@@ -502,6 +524,16 @@ func (c *Controller) runResult(ctx context.Context, run domain.Ticket) (rpc.RunR
 	return rpc.RunResult{Run: run, Steps: steps, Waits: waits}, nil
 }
 
+// loadRun reads an internal run reference. RPCs use getRun to check scope first.
+func (c *Controller) loadRun(ctx context.Context, id string) (domain.Ticket, domain.RunFields, error) {
+	t, err := c.store.Get(ctx, id)
+	if err != nil {
+		return t, domain.RunFields{}, err
+	}
+	f, err := domain.DecodeFields[domain.RunFields](t)
+	return t, f, err
+}
+
 // getRun loads a run the caller may see.
 func (c *Controller) getRun(ctx context.Context, sc scope, id string) (domain.Ticket, domain.RunFields, error) {
 	t, err := c.store.Get(ctx, id)
@@ -548,6 +580,15 @@ func (c *Controller) runList(ctx context.Context, sc scope, p rpc.RunListParams)
 // cancelled (#1353).
 const runListOpen = "open"
 
+// writeRunFields commits a decision about one snapshot, never a newer run.
+func (c *Controller) writeRunFields(ctx context.Context, actor string, t domain.Ticket, f domain.RunFields, comment string) (domain.Ticket, error) {
+	b, err := json.Marshal(f)
+	if err != nil {
+		return t, err
+	}
+	return c.store.Update(ctx, actor, t.ID, store.Update{Fields: b, Comment: comment, IfRevision: t.Revision})
+}
+
 // setRunState writes fields.state, closing the run with resolution when
 // it is not empty.
 func (c *Controller) setRunState(ctx context.Context, actor string, t domain.Ticket, f domain.RunFields, state, resolution string) (domain.Ticket, error) {
@@ -555,18 +596,11 @@ func (c *Controller) setRunState(ctx context.Context, actor string, t domain.Tic
 	if state != domain.RunNeedsHuman {
 		f.HookError = "" // the hook failure no longer holds the run
 	}
-	b, err := json.Marshal(f)
+	t, err := c.writeRunFields(ctx, actor, t, f, "")
 	if err != nil {
 		return t, err
 	}
-	t, err = c.store.Update(ctx, actor, t.ID, store.Update{Fields: b, IfRevision: t.Revision})
-	if err == nil {
-		// A run wait reads the state: wake the waits on this run (#679).
-		c.wakeWaitsSubjects(workflow.RunSubject(t.ID))
-	}
-	if err != nil {
-		return t, err
-	}
+	c.wakeWaitsSubjects(workflow.RunSubject(t.ID))
 	if state == domain.RunNeedsHuman {
 		c.recordRunFinding(ctx, t, f)
 	}
@@ -628,7 +662,11 @@ func (c *Controller) cancelRun(ctx context.Context, sc scope, p rpc.RunCancelPar
 		return nil, err
 	}
 	c.log.InfoContext(ctx, "run cancelled", "run", t.ID, "by", sc.actor)
-	t, err = c.store.Get(ctx, t.ID)
+	return c.currentRunResult(ctx, t.ID)
+}
+
+func (c *Controller) currentRunResult(ctx context.Context, id string) (any, error) {
+	t, err := c.store.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -679,11 +717,7 @@ func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumePar
 			}
 		}
 		if resumed {
-			t, err = c.store.Get(ctx, t.ID)
-			if err != nil {
-				return nil, err
-			}
-			return c.runResult(ctx, t)
+			return c.currentRunResult(ctx, t.ID)
 		}
 	}
 	steps, err := store.Children(ctx, c.store, t.ID)
@@ -691,8 +725,9 @@ func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumePar
 		return nil, err
 	}
 	var step *domain.Ticket
+	var sf domain.StepFields
 	for i := range steps {
-		sf, err := domain.DecodeFields[domain.StepFields](steps[i])
+		sf, err = domain.DecodeFields[domain.StepFields](steps[i])
 		if err != nil {
 			return nil, err
 		}
@@ -707,10 +742,6 @@ func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumePar
 			return nil, fmt.Errorf("%w: run %s has no step %q", domain.ErrInvalid, t.ID, p.Step)
 		}
 		return nil, fmt.Errorf("%w: run %s has no unfinished step", domain.ErrInvalid, t.ID)
-	}
-	sf, err := domain.DecodeFields[domain.StepFields](*step)
-	if err != nil {
-		return nil, err
 	}
 	sf.Failures = 0
 	sf.StructuredOutput = nil
@@ -743,11 +774,7 @@ func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumePar
 	}
 	_, _ = store.AddComment(ctx, c.store, sc.actor, step.ID, fmt.Sprintf("Resumed by %s; failures and review rounds reset.", sc.actor))
 	c.log.InfoContext(ctx, "run resumed", "run", t.ID, "step", sf.Step, "by", sc.actor)
-	t, err = c.store.Get(ctx, t.ID)
-	if err != nil {
-		return nil, err
-	}
-	return c.runResult(ctx, t)
+	return c.currentRunResult(ctx, t.ID)
 }
 
 // recompleteRun resumes a needs_human callback run whose steps all
@@ -798,12 +825,8 @@ func (c *Controller) recompleteRun(ctx context.Context, actor string, t domain.T
 func (c *Controller) completeRun(ctx context.Context, runID string) {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	t, err := c.store.Get(ctx, runID)
-	if err != nil || t.Kind != domain.KindRun || t.Status == domain.StatusClosed {
-		return
-	}
-	f, err := domain.DecodeFields[domain.RunFields](t)
-	if err != nil || f.State != domain.RunRunning || f.Automation != nil {
+	t, f, err := c.loadRun(ctx, runID)
+	if err != nil || t.Kind != domain.KindRun || t.Status == domain.StatusClosed || f.State != domain.RunRunning || f.Automation != nil {
 		return
 	}
 	steps, err := store.Children(ctx, c.store, runID)

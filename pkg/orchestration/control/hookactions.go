@@ -18,9 +18,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-type hookRunPlan struct {
-	params rpc.RunStartParams
-	plan   runPlan
+type hookActionMeta struct {
+	Action     int    `json:"action"`
+	Invocation string `json:"invocation"`
+	Key        string `json:"key,omitempty"`
 }
 
 // hookReference resolves a callback's pool or workflow name in the live
@@ -146,15 +147,11 @@ func checkPlannedTargets(cfg *config.Config, in hooks.Invocation, a *domain.RunA
 	return nil
 }
 
-func (c *Controller) prepareHookRuns(ctx context.Context, lc *liveConfig, in hooks.Invocation) (map[int]hookRunPlan, error) {
-	plans := map[int]hookRunPlan{}
+func (c *Controller) prepareHookRuns(ctx context.Context, lc *liveConfig, in hooks.Invocation) (map[int]preparedRun, error) {
+	plans := map[int]preparedRun{}
 	var automation *domain.RunAutomation
 	if in.Trigger == "" {
-		run, err := c.store.Get(ctx, in.Run)
-		if err != nil {
-			return nil, err
-		}
-		fields, err := domain.DecodeFields[domain.RunFields](run)
+		_, fields, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +165,7 @@ func (c *Controller) prepareHookRuns(ctx context.Context, lc *liveConfig, in hoo
 		if err != nil {
 			return nil, err
 		}
-		p := rpc.RunStartParams{Workflow: workflow, Key: action.Key, Inputs: action.Inputs, Vars: map[string]string{}}
+		p := rpc.RunStartParams{Workflow: workflow, Key: action.Key, Title: action.Title, Inputs: action.Inputs, Vars: map[string]string{}}
 		for _, name := range lc.cfg.Workflows[workflow].Vars {
 			if value, ok := action.Inputs[name]; ok {
 				switch value := value.(type) {
@@ -185,22 +182,17 @@ func (c *Controller) prepareHookRuns(ctx context.Context, lc *liveConfig, in hoo
 		if in.RunInput != nil {
 			sc.project = in.RunInput.Project
 		}
-		plan, err := c.planRun(ctx, lc.cfg, sc, p)
+		plans[i], err = c.prepareRun(ctx, lc.cfg, sc, p)
 		if err != nil {
 			return nil, err
 		}
-		p.Title = action.Title
-		if p.Title, err = c.planTitle(ctx, lc.cfg, plan.w, plan.vars, p); err != nil {
-			return nil, err
-		}
-		plans[i] = hookRunPlan{params: p, plan: plan}
 	}
 	return plans, nil
 }
 
 // planHookActions validates the complete batch before the first graph write.
 // The caller holds runMu only for local reads and the graph commit.
-func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key string, in hooks.Invocation, program *hooks.Program, plans map[int]hookRunPlan) (store.Graph, error) {
+func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key string, in hooks.Invocation, program *hooks.Program, plans map[int]preparedRun) (store.Graph, error) {
 	g := store.Graph{Revisions: in.ReadSet, Children: map[string]int64{}, Fields: map[string]json.RawMessage{}, Close: map[string]string{}}
 	if c.live.Load() != lc {
 		return g, fmt.Errorf("%w: hook configuration changed", domain.ErrConflict)
@@ -212,11 +204,7 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 	previous, previousIndex := "", -1
 	if in.Run != "" {
 		var err error
-		run, err = c.store.Get(ctx, in.Run)
-		if err != nil {
-			return g, err
-		}
-		fields, err = domain.DecodeFields[domain.RunFields](run)
+		run, fields, err = c.loadRun(ctx, in.Run)
 		if err != nil {
 			return g, err
 		}
@@ -250,25 +238,25 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 	}
 	finished := false
 	newSteps := 0
-	started := map[string]string{}
+	started := map[string]bool{}
 	created := map[string]bool{}
 	for i, action := range in.Actions {
 		switch action.Kind {
 		case "start_run":
 			rp := plans[i]
 			dedup := rp.params.Workflow + "/" + rp.params.Key
-			if _, ok := started[dedup]; ok {
+			if started[dedup] {
 				continue
 			}
-			existing, err := store.OpenRun(ctx, c.store, rp.params.Workflow, rp.params.Key)
+			started[dedup] = true
+			_, err := store.OpenRun(ctx, c.store, rp.params.Workflow, rp.params.Key)
 			if err == nil {
-				started[dedup] = existing.ID
 				continue
 			}
 			if !errors.Is(err, domain.ErrNotFound) {
 				return g, err
 			}
-			extra := map[string]any{"automation": map[string]any{"invocation": key, "action": i}}
+			extra := map[string]any{"automation": hookActionMeta{Invocation: key, Action: i}}
 			if in.Trigger != "" {
 				// trigger/<run key>, as a static run: action keys dedup
 				// across invocations and finding history reads them.
@@ -286,7 +274,6 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 			if action.Title != "" {
 				graph.Tickets[0].Title = action.Title
 			}
-			started[dedup] = graph.Tickets[0].ID
 			g.Tickets = append(g.Tickets, graph.Tickets...)
 			g.Edges = append(g.Edges, graph.Edges...)
 		case "start_step":
@@ -348,10 +335,8 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 				// started before a pack added a var still renders a prompt
 				// that uses it (#1246). What the run accepted still wins.
 				workflow := lc.cfg.Workflows[fields.Workflow]
-				vars := maps.Clone(workflow.PackVars)
-				if vars == nil {
-					vars = map[string]any{}
-				}
+				vars := map[string]any{}
+				maps.Copy(vars, workflow.PackVars)
 				maps.Copy(vars, fields.Inputs)
 				maps.Copy(vars, action.Inputs)
 				prompt, err = workflow.Render(prompt, vars)
@@ -376,11 +361,11 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 			}
 			f := domain.StepFields{Run: run.ID, Step: action.ID, Index: len(steps) + newSteps, Retries: retries, RetryPool: retryPool, Needs: action.Needs, Inputs: action.Inputs, OutputSchema: action.OutputSchema}
 			f.Resources, f.Placement, f.RetryAfter, f.MaxReviewRounds = resources, placement, action.RetryAfter, action.MaxReviewRounds
+			if (action.Type == config.StepCommand || action.Script != "") && action.Worktree && lc.cfg.Pools[pool].Repo == "" {
+				return g, fmt.Errorf("step %s: worktree needs a pool with a repo, %s has none", action.ID, pool)
+			}
 			ticketPool := pool
 			if action.Type == config.StepCommand {
-				if action.Worktree && lc.cfg.Pools[pool].Repo == "" {
-					return g, fmt.Errorf("step %s: worktree needs a pool with a repo, %s has none", action.ID, pool)
-				}
 				argv, err := (config.Step{Run: action.Run}).Argv()
 				if err != nil {
 					return g, fmt.Errorf("step %s: %w", action.ID, err)
@@ -394,9 +379,6 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 				}
 			}
 			if action.Script != "" {
-				if action.Worktree && lc.cfg.Pools[pool].Repo == "" {
-					return g, fmt.Errorf("step %s: worktree needs a pool with a repo, %s has none", action.ID, pool)
-				}
 				// No ticket pool: the controller runs it, no session claims it.
 				f.Type, f.Script, f.ScriptHook, f.ScriptPool = domain.StepScript, action.Script, in.Entry, pool
 				f.Worktree, f.Timeout, ticketPool = action.Worktree, action.Timeout, ""
@@ -410,35 +392,14 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 			if err := f.Validate(); err != nil {
 				return g, fmt.Errorf("step %s: %w", action.ID, err)
 			}
-			data, err := json.Marshal(f)
+			meta, err := mergeRunMeta(run.Meta, map[string]any{"automation": hookActionMeta{Invocation: key, Action: i}})
 			if err != nil {
 				return g, err
 			}
-			meta := map[string]any{}
-			if len(run.Meta) > 0 {
-				if err := json.Unmarshal(run.Meta, &meta); err != nil {
-					return g, err
-				}
-			}
-			meta["automation"] = map[string]any{"invocation": key, "action": i}
-			provenance, err := json.Marshal(meta)
-			if err != nil {
+			nt := store.NewTicket{ID: id, Project: run.Project, Title: title, Body: prompt, Pool: ticketPool, Meta: meta}
+			if err := appendStep(&g, nt, f, ids, fields.Automation.After); err != nil {
 				return g, err
 			}
-			g.Tickets = append(g.Tickets, store.NewTicket{ID: id, Project: run.Project, Kind: domain.KindStep, Title: title, Body: prompt, Pool: ticketPool, ParentID: run.ID, Meta: provenance, Fields: data})
-			for _, need := range action.Needs {
-				target := ids[need]
-				if target == "" {
-					return g, fmt.Errorf("step %s needs unknown or later step %s", action.ID, need)
-				}
-				g.Edges = append(g.Edges, domain.Edge{From: id, To: target, Kind: domain.EdgeBlocks})
-			}
-			if len(action.Needs) == 0 {
-				for _, after := range fields.Automation.After {
-					g.Edges = append(g.Edges, domain.Edge{From: id, To: after, Kind: domain.EdgeBlocks})
-				}
-			}
-			ids[action.ID] = id
 			previous = action.ID
 			newSteps++
 		case "finish_run":
@@ -566,7 +527,7 @@ func (c *Controller) planHookTicket(ctx context.Context, cfg *config.Config, key
 	if nt.Project == "" {
 		return store.NewTicket{}, false, errors.New("create_ticket needs a pool or parent to pick its project")
 	}
-	m := map[string]any{"automation": map[string]any{"invocation": key, "action": i, "key": dedup}}
+	m := map[string]any{"automation": hookActionMeta{Invocation: key, Action: i, Key: dedup}}
 	if in.Trigger != "" {
 		m[triggerPack] = map[string]any{"name": in.Trigger, "key": in.Trigger + "/" + action.Key}
 	}

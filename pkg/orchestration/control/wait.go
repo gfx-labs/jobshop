@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,16 @@ func withWait(t domain.Ticket, w *domain.Wait) (json.RawMessage, error) {
 	return json.Marshal(m)
 }
 
+// Wait decisions only apply to the snapshot that was evaluated.
+func (c *Controller) writeWait(ctx context.Context, actor string, t domain.Ticket, w *domain.Wait, u store.Update) (domain.Ticket, error) {
+	fields, err := withWait(t, w)
+	if err != nil {
+		return t, err
+	}
+	u.Fields, u.IfRevision = fields, t.Revision
+	return c.store.Update(ctx, actor, t.ID, u)
+}
+
 // waitAdd parks a ticket. A held ticket is released as a deferral, not a
 // failed attempt; with resume the wait remembers the session.
 func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams) (any, error) {
@@ -135,10 +146,7 @@ func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams)
 		w.Timeout = p.Timeout.UTC()
 	}
 	if p.Resume {
-		w.Session = t.Holder
-		if w.Session == "" {
-			w.Session = sc.session
-		}
+		w.Session = cmp.Or(t.Holder, sc.session)
 	}
 	if err := w.Validate(); err != nil {
 		return nil, err
@@ -146,11 +154,7 @@ func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams)
 	if err := c.checkWaitConds(ctx, t, w); err != nil {
 		return nil, err
 	}
-	fields, err := withWait(t, w)
-	if err != nil {
-		return nil, err
-	}
-	if t, err = c.store.Update(ctx, sc.actor, id, store.Update{Fields: fields, IfRevision: t.Revision}); err != nil {
+	if t, err = c.writeWait(ctx, sc.actor, t, w, store.Update{}); err != nil {
 		return nil, err
 	}
 	if held != nil {
@@ -225,17 +229,8 @@ func (c *Controller) waiting(ctx context.Context, project string) ([]domain.Tick
 // pre-assigns it to the session that parked it while that is open and
 // idle. A busy one leaves the ticket in its pool (JOB-120).
 func (c *Controller) clearWait(ctx context.Context, t domain.Ticket, w *domain.Wait, why string) (domain.Ticket, error) {
-	fields, err := withWait(t, nil)
-	if err != nil {
-		return t, err
-	}
-	// One Update so no reader sees the wait cleared without its comment
-	// (JOB-39).
-	u := store.Update{
-		Fields:     fields,
-		IfRevision: t.Revision,
-		Comment:    fmt.Sprintf("Wait (%s) ended: %s", w.Reason, why),
-	}
+	// The cleared wait and its comment must be visible together (JOB-39).
+	u := store.Update{Comment: fmt.Sprintf("Wait (%s) ended: %s", w.Reason, why)}
 	if w.TimedOut && slices.Contains(t.Labels, needsHumanLabel) {
 		u.RemoveLabels = []string{needsHumanLabel}
 	}
@@ -247,7 +242,8 @@ func (c *Controller) clearWait(ctx context.Context, t domain.Ticket, w *domain.W
 			u.Comment += fmt.Sprintf("\n\nSession %s is busy on %s, so this goes back to pool %s for any idle session.", w.Session, busy, t.Pool)
 		}
 	}
-	if t, err = c.store.Update(ctx, "controller", t.ID, u); err != nil {
+	t, err := c.writeWait(ctx, "controller", t, nil, u)
+	if err != nil {
 		return t, err
 	}
 	c.log.InfoContext(ctx, "wait cleared", "ticket", t.ID, "why", why)
@@ -321,11 +317,8 @@ func (c *Controller) evalWait(ctx context.Context, pass *workflow.Pass, t domain
 		}
 	}
 	if d.Save {
-		fields, err := withWait(t, &d.Wait)
-		if err != nil {
-			return err
-		}
-		if t, err = c.store.Update(ctx, "controller", t.ID, store.Update{Fields: fields, IfRevision: t.Revision}); err != nil {
+		var err error
+		if t, err = c.writeWait(ctx, "controller", t, &d.Wait, store.Update{}); err != nil {
 			return err
 		}
 	}
@@ -334,10 +327,7 @@ func (c *Controller) evalWait(ctx context.Context, pass *workflow.Pass, t domain
 		if err := store.AddLabel(ctx, c.store, "controller", t.ID, needsHumanLabel); err != nil {
 			return err
 		}
-		owner := w.Owner
-		if owner == "" {
-			owner = "unset"
-		}
+		owner := cmp.Or(w.Owner, "unset")
 		_, _ = store.AddComment(ctx, c.store, "controller", t.ID, fmt.Sprintf("Wait (%s) passed its timeout %s; owner %s. Clear it with `jobshop wait clear %s`.", w.Reason, w.Timeout.Format(time.RFC3339), owner, t.ID))
 		c.log.WarnContext(ctx, "wait timed out", "ticket", t.ID, "reason", w.Reason, "owner", w.Owner)
 		c.holdChat(ctx, t.ID)
@@ -408,11 +398,7 @@ func (c *Controller) checkWaitConds(ctx context.Context, t domain.Ticket, w *dom
 type runWaitSource struct{ c *Controller }
 
 func (r runWaitSource) Run(ctx context.Context, id string) (workflow.RunState, error) {
-	t, err := r.c.store.Get(ctx, id)
-	if err != nil {
-		return workflow.RunState{}, err
-	}
-	f, err := domain.DecodeFields[domain.RunFields](t)
+	t, f, err := r.c.loadRun(ctx, id)
 	if err != nil {
 		return workflow.RunState{}, err
 	}

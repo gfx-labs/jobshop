@@ -210,14 +210,23 @@ func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, n
 		// do not collide in the meta filter.
 		m["key"] = name + "/" + key
 	}
+	out, _, _ := strings.Cut(key, "\n")
+	tv := map[string]any{config.CheckOutputVar: strings.TrimSpace(out), config.EventVar: ev.Vars()}
+	if r := tr.Run; r != nil {
+		vars, err := triggerRunVars(r, tv)
+		if err != nil {
+			return domain.Ticket{}, err
+		}
+		runKey, err := r.Fill(r.Key, tv)
+		if err != nil {
+			return domain.Ticket{}, fmt.Errorf("run key: %w", err)
+		}
+		run, _, err := c.startTriggerRun(ctx, cfg, rpc.RunStartParams{Workflow: r.Workflow, Vars: vars, Key: runKey}, m)
+		return run, err
+	}
 	meta, err := json.Marshal(map[string]map[string]string{triggerPack: m})
 	if err != nil {
 		return domain.Ticket{}, err
-	}
-	out, _, _ := strings.Cut(key, "\n")
-	tv := map[string]any{config.CheckOutputVar: strings.TrimSpace(out), config.EventVar: ev.Vars()}
-	if tr.Run != nil {
-		return c.fireRun(ctx, cfg, tr.Run, m, tv)
 	}
 	if tr.Command != nil {
 		return c.fireCommand(ctx, cfg, name, tr, meta, tv)
@@ -232,29 +241,26 @@ func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, n
 	})
 }
 
-// fireRun starts the trigger's workflow run. meta.trigger goes on the run
-// ticket, so the open run holds the trigger and its key dedups like a
-// ticket's. A run already open under the same run key is not an error;
-// the trigger stays held by that run only if it carries the trigger meta.
-func (c *Controller) fireRun(ctx context.Context, cfg *config.Config, r *config.TriggerRun, m map[string]string, tv map[string]any) (domain.Ticket, error) {
-	p := rpc.RunStartParams{Workflow: r.Workflow, Vars: map[string]string{}}
+func triggerRunVars(r *config.TriggerRun, tv map[string]any) (map[string]string, error) {
+	vars := make(map[string]string, len(r.Vars))
 	for k, v := range r.Vars {
 		s, err := r.Fill(v, tv)
 		if err != nil {
-			return domain.Ticket{}, fmt.Errorf("run var %s: %w", k, err)
+			return nil, fmt.Errorf("run var %s: %w", k, err)
 		}
-		p.Vars[k] = s
+		vars[k] = s
 	}
-	k, err := r.Fill(r.Key, tv)
-	if err != nil {
-		return domain.Ticket{}, fmt.Errorf("run key: %w", err)
-	}
-	p.Key = k
+	return vars, nil
+}
+
+// A pre-existing run only holds this trigger if it already carries its meta.
+func (c *Controller) startTriggerRun(ctx context.Context, cfg *config.Config, p rpc.RunStartParams, m map[string]string) (domain.Ticket, bool, error) {
 	res, err := c.startRun(ctx, cfg, scope{admin: true, actor: "controller"}, p, map[string]any{triggerPack: m})
 	if err != nil {
-		return domain.Ticket{}, err
+		return domain.Ticket{}, false, err
 	}
-	return res.(rpc.RunResult).Run, nil
+	rr := res.(rpc.RunResult)
+	return rr.Run, rr.Existing, nil
 }
 
 // fireFinding starts the trigger's workflow for one finding with key
@@ -262,12 +268,22 @@ func (c *Controller) fireRun(ctx context.Context, cfg *config.Config, r *config.
 // the scan vars. existing is true when an open run already had that key
 // (one started by hand or by another run, JOB-33).
 func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (run domain.Ticket, existing bool, err error) {
-	if wf := tr.ScanStart(s.Signal); wf != "" {
-		return c.startFinding(ctx, cfg, name, tr, s, wf)
+	key := s.KeyWith(tr.ScanKeyPrefix())
+	m := map[string]string{"name": name, "key": name + "/" + key}
+	if workflow := tr.ScanStart(s.Signal); workflow != "" {
+		// The scan checked eligibility. startRun still runs intake hooks.
+		// Dedup by the planner's key, but track cooldown by finding (JOB-211).
+		w, ok := cfg.Workflows[workflow]
+		if !ok {
+			return domain.Ticket{}, false, fmt.Errorf("start: unknown workflow %q", workflow)
+		}
+		issue := strings.ToUpper(s.Subject)
+		p := rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{w.Issue: issue}, Key: "linear-" + issue}
+		m[findingMetaKey] = s.ID()
+		return c.startTriggerRun(ctx, cfg, p, m)
 	}
 	tv := map[string]any{config.ScanSignalVar: s.Signal, config.ScanSubjectVar: s.Subject, config.ScanDetailVar: s.Detail}
-	key := s.KeyWith(tr.ScanKeyPrefix())
-	p := rpc.RunStartParams{Workflow: tr.Run.Workflow, Vars: map[string]string{}, Key: key}
+	p := rpc.RunStartParams{Workflow: tr.Run.Workflow, Key: key}
 	if tr.Run.Key != "" {
 		if p.Key, err = tr.Run.Fill(tr.Run.Key, tv); err != nil {
 			return domain.Ticket{}, false, fmt.Errorf("run key: %w", err)
@@ -277,51 +293,18 @@ func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name s
 	if p.Title, err = c.findingTitle(ctx, cfg, tr, s, p.Workflow, p.Key); err != nil {
 		return domain.Ticket{}, false, err
 	}
-	for k, v := range tr.Run.Vars {
-		out, err := tr.Run.Fill(v, tv)
-		if err != nil {
-			return domain.Ticket{}, false, fmt.Errorf("run var %s: %w", k, err)
-		}
-		p.Vars[k] = out
+	if p.Vars, err = triggerRunVars(tr.Run, tv); err != nil {
+		return domain.Ticket{}, false, err
 	}
 	// The finding rides on the run so the learning can be written when
 	// the run ends badly (JOB-224); a run that finishes done teaches nothing.
-	m := map[string]string{"name": name, "key": name + "/" + key, learnSignalKey: s.Signal, learnSubjectKey: s.Subject, learnDetailKey: clip(s.Detail, 200)}
+	m[learnSignalKey], m[learnSubjectKey], m[learnDetailKey] = s.Signal, s.Subject, clip(s.Detail, 200)
 	if tr.Run.Key == "" {
 		// The #704 hold covers runs keyed on the finding. A run with its
 		// own key (pr-<n>, JOB-33) never took part: leave it out.
 		m[findingMetaKey] = s.ID()
 	}
-	res, err := c.startRun(ctx, cfg, scope{admin: true, actor: "controller"}, p, map[string]any{triggerPack: m})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	rr := res.(rpc.RunResult)
-	return rr.Run, rr.Existing, nil
-}
-
-// startFinding is fireFinding for a linear_issue_no_run signal with start
-// (JOB-211): the controller starts the issue's own workflow with key
-// linear-<KEY>, the key the planner and a triage use, so any of them
-// returns the open run of the others. The finding's meta.trigger still
-// goes on the run, so max_runs, the cooldown and the #704 hold see it.
-// Intake hooks run in startRun as for any Linear run. The signal read
-// already applied the intake gate (states, labels, skip labels, open
-// blockers and dependencies).
-func (c *Controller) startFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding, workflow string) (domain.Ticket, bool, error) {
-	w, ok := cfg.Workflows[workflow]
-	if !ok {
-		return domain.Ticket{}, false, fmt.Errorf("start: unknown workflow %q", workflow)
-	}
-	key := strings.ToUpper(s.Subject)
-	p := rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{w.Issue: key}, Key: "linear-" + key}
-	m := map[string]string{"name": name, "key": name + "/" + s.KeyWith(tr.ScanKeyPrefix()), findingMetaKey: s.ID()}
-	res, err := c.startRun(ctx, cfg, scope{admin: true, actor: "controller"}, p, map[string]any{triggerPack: m})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	rr := res.(rpc.RunResult)
-	return rr.Run, rr.Existing, nil
+	return c.startTriggerRun(ctx, cfg, p, m)
 }
 
 // commandLabel marks the record of a trigger command run.

@@ -40,11 +40,7 @@ func (h hookHost) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hook
 		return "superseded", nil
 	}
 	if in.Trigger == "" {
-		run, err := c.store.Get(ctx, in.Run)
-		if err != nil {
-			return "", err
-		}
-		fields, err := domain.DecodeFields[domain.RunFields](run)
+		run, fields, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return "", err
 		}
@@ -144,22 +140,14 @@ func (h hookHost) HookFailed(ctx context.Context, key string, in hooks.Invocatio
 // files a fresh escalation (#1246). The caller holds runMu. It reports
 // whether the comment was written.
 func (c *Controller) stopFailedRun(ctx context.Context, id, hookErr, comment string) bool {
-	t, err := c.store.Get(ctx, id)
-	if err != nil || t.Status == domain.StatusClosed {
-		return false
-	}
-	f, err := domain.DecodeFields[domain.RunFields](t)
-	if err != nil || f.State != domain.RunRunning {
+	t, f, err := c.loadRun(ctx, id)
+	if err != nil || t.Status == domain.StatusClosed || f.State != domain.RunRunning {
 		return false
 	}
 	f.State = domain.RunNeedsHuman
 	f.Escalations++
 	f.HookError = cmp.Or(hookErr, "unknown error")
-	b, err := json.Marshal(f)
-	if err != nil {
-		return false
-	}
-	nt, err := c.store.Update(ctx, "controller", t.ID, store.Update{Fields: b, Comment: comment, IfRevision: t.Revision})
+	nt, err := c.writeRunFields(ctx, "controller", t, f, comment)
 	if err != nil {
 		return false
 	}
@@ -243,11 +231,7 @@ func (c *Controller) applyPlannedHook(ctx context.Context, key string, in hooks.
 	var automation *domain.RunAutomation
 	switch {
 	case in.Run != "":
-		run, err := c.store.Get(ctx, in.Run)
-		if err != nil {
-			return err
-		}
-		f, err := domain.DecodeFields[domain.RunFields](run)
+		run, f, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return err
 		}
@@ -255,12 +239,8 @@ func (c *Controller) applyPlannedHook(ctx context.Context, key string, in hooks.
 		if err := runScopeRecorded(f.Automation); err != nil {
 			return err
 		}
-		if f.Automation != nil {
-			for _, applied := range f.Automation.Applied {
-				if applied == key {
-					return nil
-				}
-			}
+		if slices.Contains(automation.Applied, key) {
+			return nil
 		}
 		// A reload since the plan was journaled: a run that follows the
 		// live callbacks moves to them first. The move changes the run, so
