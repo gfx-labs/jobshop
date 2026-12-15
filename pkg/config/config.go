@@ -17,10 +17,10 @@ import (
 
 	"github.com/goccy/go-yaml"
 
-	"github.com/gfx-labs/jobshop/pkg/config/cron"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/robfig/cron/v3"
 )
 
 // Config is the resolved service and work configuration.
@@ -2042,8 +2042,8 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		}
 	}
 	if w.Cron != "" {
-		if _, err := cron.Parse(w.Cron); err != nil {
-			return fmt.Errorf("when: %w", err)
+		if _, err := cron.ParseStandard(w.Cron); err != nil {
+			return fmt.Errorf("when: cron: %w", err)
 		}
 	}
 	if w.Timezone != "" {

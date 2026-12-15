@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 
+	"golang.org/x/sync/errgroup"
+
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/acphost/pkg/sandbox"
 	"github.com/gfx-labs/acphost/pkg/userns"
@@ -114,12 +116,10 @@ func (c *Controller) preflightFailures(ctx context.Context, cfg *config.Config) 
 	}
 	results := make(map[string]preflightResult, len(jobs))
 	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, preflightParallel)
+	var group errgroup.Group
+	group.SetLimit(preflightParallel)
 	for key, j := range jobs {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
+		group.Go(func() error {
 			// One span per distinct check, naming the pools that share it.
 			_, span := telemetry.StartSpan(ctx, "preflight", attribute.StringSlice("jobshop.pools", j.pools),
 				attribute.Bool("jobshop.preflight.dns", j.dns != ""))
@@ -143,9 +143,10 @@ func (c *Controller) preflightFailures(ctx context.Context, cfg *config.Config) 
 			mu.Lock()
 			results[key] = preflightResult{rep: rep, err: err}
 			mu.Unlock()
+			return nil // Collect every pool failure, not just the first.
 		})
 	}
-	wg.Wait()
+	_ = group.Wait()
 	failed := map[string]string{}
 	for _, pool := range slices.Sorted(maps.Keys(keyOf)) {
 		res := results[keyOf[pool]]
