@@ -132,6 +132,7 @@ func owners() []Owner {
 
 		// conversation
 		{Pkg: "./pkg/conversation", Target: "stay (managed chat rules, escalation chat policy, message envelope, attachments)", Family: "conversation", Child: "JOB-171"},
+		{Pkg: "./pkg/conversation/stream", Target: "conversation/stream", Family: "conversation", Child: "-"},
 		{Pkg: "./pkg/conversation/attention", Target: "stay (attention projection and item choices, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 		{Pkg: "./pkg/conversation/question", Target: "stay (question ticket content, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 
