@@ -109,45 +109,40 @@ try {
   // settings. The reload spec rewrites everything from `desk:` on, so keep
   // `desk:` last.
   writeFileSync(
-    join(root, 'pack.yaml'),
-    `default_project: js
-projects:
-  js: {}
-agents:
-  fake:
-    command: ${JSON.stringify(agent)}
-    args: [fake-agent]
-pools:
-  operator:
-    project: js
-    agent: fake
-    type: chat
-    attach: rw
+    join(root, 'pack.cue'),
+    `package desk
+
+default_project: "js"
+projects: js: {}
+agents: fake: {command: ${JSON.stringify(agent)}, args: ["fake-agent"]}
+pools: operator: {
+    project: "js"
+    agent: "fake"
+    type: "chat"
+    attach: "rw"
     max_sessions: 200
     prompt: "Operator pool instructions"
     dir: ${JSON.stringify(work)}
-  # A warm ticket pool for the pool controls spec (JOB-178).
-  worker:
-    project: js
-    agent: fake
+}
+// A warm ticket pool for the pool controls spec (JOB-178).
+pools: worker: {
+    project: "js"
+    agent: "fake"
     min_sessions: 1
     max_sessions: 3
-    idle_timeout: 1h
+    idle_timeout: "1h"
     dir: ${JSON.stringify(work)}
-workflows:
-  # Stays open for a day: a row for the menu spec, with no outside effect.
-  link-acceptance:
-    vars: [repo, pr, issue]
-    steps:
-      - id: hold
-        type: command
-        run: 'exit 75'
-        retry_after: 24h
+}
+// Stays open for a day for the menu spec.
+workflows: "link-acceptance": {
+    vars: ["repo", "pr", "issue"]
+    steps: [{id: "hold", type: "command", run: "exit 75", retry_after: "24h"}]
+}
 `,
   );
   writeFileSync(
     join(root, 'jobshop.yaml'),
-    `pack: pack.yaml
+    `pack: pack.cue
 desk:
   embeds:
     - {id: cross, label: Cross app, url: "http://localhost:7497/app"}

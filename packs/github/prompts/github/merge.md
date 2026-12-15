@@ -21,11 +21,9 @@ git merge --no-edit origin/master` (a conflict is case 2) and run
 case 4: put the exact output in your findings. You do not fix code
 yourself.
 
-A PR that removes or renames a pack var (a var reference a pack.yaml or its
-prompts stop reading, or a `defaults:` key dropped) breaks every host
-config that still sets it (#261). It must either keep the old name with
-`renamed_vars: {old: new}` in pack.yaml, or list in the PR body the hosts
-that set the var and the config change each needs. Doing neither is case 4.
+A PR that removes or renames a pack variable must either preserve the old
+input in CUE or list the affected hosts and required config changes in
+the PR body (#261). Doing neither is case 4.
 
 Before any merge, check that nothing on this issue waits on a human:
 `jobshop ticket list --label needs-human --status open --kind message | jq '[.[] | select(.meta.github.issue == {{.issue}})] | length'`

@@ -131,24 +131,29 @@ identities:
 hooks:
   - on: intake                       # checks Linear issue text (#288)
     command: jev decide
-packs:
-  - path: /src/jobshop/packs/github
-    prefix: eng-
-    vars:
-      repo: acme/app
-      checkout: /src/app
-      agent: claude
-      human: wile                    # GitHub user
-      check_cmd: make test
-      tracker: linear
-      linear_workspace: acme
-      linear_team: ENG
-      linear_target: ENG-1           # planner goal issue
-      linear_human: Wile             # Linear user mentioned on questions
-      linear_intake_states: Todo
-      linear_intake_labels: agent    # empty: any label
-      linear_skip_labels: Blocked,target,proposed,tracking
-      linear_done_state: Done
+```
+
+In the root CUE package, import `githubpack "github.com/gfx-labs/jobshop/packs/github"` and add:
+
+```cue
+packs: eng: githubpack.#Pack & {
+  vars: {
+    repo: "acme/app"
+    checkout: "/src/app"
+    agent: "claude"
+    human: "wile"
+    check_cmd: "make test"
+    tracker: "linear"
+    linear_workspace: "acme"
+    linear_team: "ENG"
+    linear_target: "ENG-1"
+    linear_human: "Wile"
+    linear_intake_states: "Todo"
+    linear_intake_labels: "agent"
+    linear_skip_labels: "Blocked,target,proposed,tracking"
+    linear_done_state: "Done"
+  }
+}
 ```
 
 How one issue flows:
@@ -249,18 +254,16 @@ gh api --paginate repos/<repo>/pulls/<n>/reviews --jq \
   '[.[] | select(.user.login == "<required_approver>" and .state == "APPROVED" and .commit_id == "<headRefOid>")] | length'
 ```
 
-```yaml
-packs:
-  - path: /var/lib/jobshop/src/jobshop/packs/github
-    vars:
-      repo: acme/widget
-      checkout: /var/lib/jobshop/workspaces/widget
-      agent: jcode
-      human: wile
-      check_cmd: make test
-agents:
-  # jcode's own memory is off: learnings come from jobshop (#320).
-  jcode: {command: jcode, args: [acp], env: {JCODE_MEMORY_ENABLED: "0"}}
+```cue
+package city
+
+import githubpack "github.com/gfx-labs/jobshop/packs/github"
+
+agents: jcode: {command: "jcode", args: ["acp"], env: JCODE_MEMORY_ENABLED: "0"}
+packs: widget: githubpack.#Pack & {
+    prefix: ""
+    vars: {repo: "acme/widget", checkout: "/var/lib/jobshop/workspaces/widget", agent: "jcode", human: "wile", check_cmd: "make test"}
+}
 ```
 
 Pools use the host's `default_project`. Prompts are read when the

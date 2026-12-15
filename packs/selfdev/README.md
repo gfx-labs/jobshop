@@ -27,18 +27,6 @@ Jobshop's values, through `pack.cue`:
 | `curate_every` | Start a pass after this long when at least one learning is open. Default 24h |
 | `curate_scope` | Learning scope globs the curate trigger counts (#524). Default this repo and its pools, so other instances' learnings do not start it |
 
-```yaml
-packs:
-  - path: /var/lib/jobshop/src/jobshop/packs/selfdev
-    vars: {repo: /var/lib/jobshop/src/jobshop, agent: jcode, dev_sessions: 2}
-  # The operator chat pool is host-level, included once (#248).
-  - path: /var/lib/jobshop/src/jobshop/packs/operator
-    vars: {jobshop_repo: gfx-labs/jobshop, checkout: /var/lib/jobshop/src/jobshop, agent: jcode}
-agents:
-  # jcode's own memory is off: learnings come from jobshop (#320).
-  jcode: {command: jcode, args: [acp], env: {JCODE_MEMORY_ENABLED: "0"}}
-```
-
 selfdev no longer brings the `operator` pool; see
 `packs/operator/README.md`.
 
