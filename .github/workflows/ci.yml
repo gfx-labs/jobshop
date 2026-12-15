@@ -149,9 +149,6 @@ jobs:
     runs-on: talos-metal-gfx-public
     permissions:
       contents: read
-      # Do not grant actions: read on self-hosted runners backed by arc-cache-server:
-      # hestia's upfront eviction check queries GitHub's REST API, which does not see
-      # local arc-cache-server entries and marks 100% of cached packs as evicted.
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
@@ -161,8 +158,13 @@ jobs:
       # Binary cache in the Actions cache: uploads each path this job builds
       # and substitutes them next run. Paths cache.nixos.org already serves
       # are not stored. PRs only read it, like the Go cache.
+      # Omit github-token so hestia skips its GitHub.com REST eviction check:
+      # self-hosted runners store packs in local arc-cache-server, which the
+      # GitHub REST API does not see, causing 100% false-eviction cache misses.
       - uses: Mic92/hestia@v3
         with:
+          version: v3.1.0
+          github-token: ""
           upstream-cache-filter: true
           read-only: ${{ github.event_name == 'pull_request' }}
       # Nix files stay formatted with the flake's formatter (#583).
