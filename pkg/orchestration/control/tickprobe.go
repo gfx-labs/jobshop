@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"fmt"
-	"maps"
 	"strings"
 	"time"
 
@@ -27,10 +26,7 @@ func (c *Controller) endTick(ctx context.Context, span trace.Span, a tickprobe.S
 	if c.probe == nil || took < c.probe.Threshold {
 		return
 	}
-	c.statusMu.Lock()
-	steps := maps.Clone(c.tickSteps)
-	trig := c.tickTrigger
-	c.statusMu.Unlock()
+	steps, trig := c.ticks.current()
 	r := c.probe.Report(a, c.probe.Snap(), steps)
 	if r.SlowestStep == "run_triggers" && trig.Name != "" {
 		r.SlowestTrigger, r.TriggerSeconds = trig.Name, trig.Took.Seconds()

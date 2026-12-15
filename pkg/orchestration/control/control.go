@@ -224,20 +224,12 @@ type Controller struct {
 	scanHook func(substep string)
 	// gitMu serializes git commands on pool repos: concurrent fetches in
 	// one repo fail on the remote-ref lock.
-	gitMu    sync.Mutex
-	chatMu   sync.Mutex
-	statusMu sync.Mutex
+	gitMu  sync.Mutex
+	chatMu sync.Mutex
+	ticks  tickHistory
 	// probe gathers the evidence for a slow tick (JOB-212); nil in tests
 	// that build a Controller by hand.
-	probe     *tickprobe.Probe
-	status    rpc.SystemStatus
-	tickSteps map[string]float64
-	// tickTrigger is the slowest trigger of this tick's run_triggers step
-	// (#1288), under statusMu.
-	tickTrigger triggers.Slowest
-	tickSamples []float64
-	// ticksDone counts finished ticks since the start, under statusMu.
-	ticksDone int
+	probe *tickprobe.Probe
 	// localMemory serializes local memory writes and restores (#592), so
 	// a write's before text is the file it replaced.
 	localMemory knowledge.LocalMemory
@@ -575,10 +567,7 @@ func (c *Controller) tick() {
 	defer c.lockTick(ctx, "tick")()
 	start := time.Now()
 	before := c.beginTick()
-	c.statusMu.Lock()
-	c.tickSteps = map[string]float64{}
-	c.tickTrigger = triggers.Slowest{}
-	c.statusMu.Unlock()
+	c.ticks.begin()
 	defer c.finishTick(start)
 	// Deferred after finishTick so it runs first, with the step times.
 	defer func() { c.endTick(ctx, span, before, time.Since(start)) }()
