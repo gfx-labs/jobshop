@@ -523,29 +523,10 @@ func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumePar
 	if err != nil {
 		return nil, err
 	}
-	var step *domain.Ticket
-	var sf domain.StepFields
-	for i := range steps {
-		sf, err = domain.DecodeFields[domain.StepFields](steps[i])
-		if err != nil {
-			return nil, err
-		}
-		done := domain.StepFinished(steps[i])
-		if (p.Step != "" && sf.Step == p.Step) || (p.Step == "" && !done) {
-			step = &steps[i]
-			break
-		}
+	step, sf, err := workflow.ResumeStep(t.ID, p.Step, steps)
+	if err != nil {
+		return nil, err
 	}
-	if step == nil {
-		if p.Step != "" {
-			return nil, fmt.Errorf("%w: run %s has no step %q", domain.ErrInvalid, t.ID, p.Step)
-		}
-		return nil, fmt.Errorf("%w: run %s has no unfinished step", domain.ErrInvalid, t.ID)
-	}
-	sf.Failures = 0
-	sf.StructuredOutput = nil
-	// A human resume grants a capped reviewer a fresh set of rounds.
-	sf.ReviewRounds = 0
 	b, err := json.Marshal(sf)
 	if err != nil {
 		return nil, err
@@ -587,29 +568,10 @@ func (c *Controller) recompleteRun(ctx context.Context, actor string, t domain.T
 	if err != nil {
 		return false, err
 	}
-	last, lastIndex := "", -1
-	for _, s := range steps {
-		if s.Kind != domain.KindStep {
-			continue
-		}
-		if !domain.StepFinished(s) {
-			return false, nil
-		}
-		sf, err := domain.DecodeFields[domain.StepFields](s)
-		if err != nil {
-			return false, err
-		}
-		if sf.Index > lastIndex {
-			last, lastIndex = s.ID, sf.Index
-		}
+	f, last, err := workflow.Recomplete(f, steps)
+	if err != nil || last == "" {
+		return false, err
 	}
-	if last == "" {
-		return false, nil
-	}
-	a := *f.Automation
-	a.Completed = maps.Clone(a.Completed)
-	delete(a.Completed, last)
-	f.Automation = &a
 	if _, err := c.setRunState(ctx, actor, t, f, domain.RunRunning, ""); err != nil {
 		return false, err
 	}
@@ -665,24 +627,10 @@ func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
 // its existing locks and revision checks. Step events also take that path;
 // a change after this snapshot is picked up by its event or the next sweep.
 func (c *Controller) checkRunBatch(ctx context.Context, cfg *config.Config, runs []domain.Ticket) {
-	ids := make([]string, 0, len(runs))
-	for _, r := range runs {
-		if f, err := domain.DecodeFields[domain.RunFields](r); err == nil && f.State == domain.RunRunning {
-			ids = append(ids, r.ID)
-		}
-	}
-	byRun := make(map[string][]domain.Ticket, len(ids))
-	var err error
-	if len(ids) > 0 {
-		var steps []domain.Ticket
-		steps, err = c.store.List(ctx, store.Filter{ParentIDs: ids, Order: store.OrderIndex, Limit: store.NoLimit})
-		for _, s := range steps {
-			byRun[s.ParentID] = append(byRun[s.ParentID], s)
-		}
-	}
-	for _, r := range runs {
-		if err != nil || workflow.RunNeedsCheck(r, byRun[r.ID]) {
-			c.reconcileRun(ctx, cfg, r.ID)
-		}
+	checks := workflow.RunsToCheck(runs, func(ids []string) ([]domain.Ticket, error) {
+		return c.store.List(ctx, store.Filter{ParentIDs: ids, Order: store.OrderIndex, Limit: store.NoLimit})
+	})
+	for _, id := range checks {
+		c.reconcileRun(ctx, cfg, id)
 	}
 }
