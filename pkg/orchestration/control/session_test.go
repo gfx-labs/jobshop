@@ -760,7 +760,7 @@ func TestSessionNewRepo(t *testing.T) {
 			require.NoError(t, err, string(out))
 		}
 	}
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent, %q]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 2\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n    repos:\n      acme/b: {checkout: %q}\n  plain:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n", os.Args[0], cwds, repoA, repoB, repoA)
+	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent, %q]\npools:\n  dev:\n    project: js\n    agent: fake\n    min_sessions: 2\n    max_sessions: 2\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n    repos:\n      acme/b: {checkout: %q}\n  plain:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n", os.Args[0], cwds, repoA, repoB, repoA)
 	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
@@ -779,6 +779,12 @@ func TestSessionNewRepo(t *testing.T) {
 	f, err := domain.DecodeFields[domain.SessionFields](sess.Ticket)
 	require.NoError(t, err)
 	assert.Equal(t, "acme/b", f.Repo, "the pool's spelling of the key")
+	// min_sessions (one default session, one acme/b) keeps the idle --repo
+	// session from being scaled down before the ticket exists. A tick already running when it was created
+	// lists sessions without it, so if the ticket then appears that tick
+	// starts a second acme/b session, which can take the ticket (#1457).
+	// A pass runs after any such tick, so the next ones see the session.
+	pass(t, root.Dir, 1)
 
 	tb := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev", Meta: json.RawMessage(`{"github":{"repo":"acme/b","issue":2}}`)})
 	var got rpc.ShowResult
