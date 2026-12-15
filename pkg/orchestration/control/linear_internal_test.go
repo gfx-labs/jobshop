@@ -207,6 +207,7 @@ func (l *revokingLinear) valid(auth string) bool {
 func (l *revokingLinear) serve(t *testing.T) (oauthURL, gqlURL string) {
 	t.Helper()
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"access_token":"` + l.mint() + `","expires_in":2592000}`))
 	}))
 	t.Cleanup(oauth.Close)

@@ -198,6 +198,7 @@ func TestLinearAppCheck(t *testing.T) {
 		return p
 	}
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		_ = r.ParseForm()
 		if r.PostForm.Get("client_secret") != "good" {
 			w.WriteHeader(http.StatusUnauthorized)

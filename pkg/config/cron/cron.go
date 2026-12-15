@@ -8,145 +8,101 @@ package cron
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
-// Schedule is a parsed expression.
-type Schedule struct {
-	minute, hour, dom, month, dow uint64 // bit i set: value i matches
-	domStar, dowStar              bool
-}
+// Schedule is a parsed five-field expression.
+type Schedule struct{ spec cron.Schedule }
 
-type field struct {
-	name     string
-	min, max int
-}
+// Keep the numeric grammar. robfig also accepts names, descriptors and ?.
+var numeric = regexp.MustCompile(`^(\*|[+]?[0-9]+(-[+]?[0-9]+)?)(/[+]?[0-9]+)?$`)
 
-var fields = []field{
-	{"minute", 0, 59},
-	{"hour", 0, 23},
-	{"day of month", 1, 31},
-	{"month", 1, 12},
-	{"day of week", 0, 7},
-}
-
-// Parse parses a 5-field expression.
+// Parse validates Jobshop syntax before handing the schedule to robfig.
 func Parse(expr string) (*Schedule, error) {
-	parts := strings.Fields(expr)
-	if len(parts) != 5 {
-		return nil, fmt.Errorf("cron %q: want 5 fields, got %d", expr, len(parts))
+	fields := strings.Fields(expr)
+	if len(fields) != 5 {
+		return nil, fmt.Errorf("cron %q: want 5 fields, got %d", expr, len(fields))
 	}
-	var bits [5]uint64
-	for i, p := range parts {
-		b, err := parseField(p, fields[i])
+	for i, field := range fields {
+		for item := range strings.SplitSeq(field, ",") {
+			if !numeric.MatchString(item) {
+				return nil, fmt.Errorf("cron %q: invalid field %q", expr, field)
+			}
+		}
+		// Only a bare * is unrestricted in Jobshop's day-of-month/day-of-week OR rule.
+		if i == 2 && field != "*" {
+			fields[i] = strings.ReplaceAll(field, "*", "1-31")
+		}
+	}
+	if fields[4] != "*" {
+		days, err := weekdays(fields[4])
 		if err != nil {
 			return nil, fmt.Errorf("cron %q: %w", expr, err)
 		}
-		bits[i] = b
+		fields[4] = days
 	}
-	if bits[4]&(1<<7) != 0 { // 7 is Sunday too
-		bits[4] |= 1
-	}
-	return &Schedule{
-		minute: bits[0], hour: bits[1], dom: bits[2], month: bits[3], dow: bits[4],
-		domStar: parts[2] == "*", dowStar: parts[4] == "*",
-	}, nil
-}
-
-func parseField(s string, f field) (uint64, error) {
-	var bits uint64
-	for _, item := range strings.Split(s, ",") {
-		rng, stepStr, hasStep := strings.Cut(item, "/")
-		lo, hi := f.min, f.max
-		switch {
-		case rng == "*":
-		case strings.Contains(rng, "-"):
-			a, b, _ := strings.Cut(rng, "-")
-			var err error
-			if lo, err = num(a, f); err != nil {
-				return 0, err
-			}
-			if hi, err = num(b, f); err != nil {
-				return 0, err
-			}
-			if lo > hi {
-				return 0, fmt.Errorf("%s: range %q is backwards", f.name, rng)
-			}
-		default:
-			n, err := num(rng, f)
-			if err != nil {
-				return 0, err
-			}
-			lo, hi = n, n
-			if hasStep { // n/step means n through max
-				hi = f.max
+	spec, err := cron.ParseStandard(strings.Join(fields, " "))
+	if err != nil {
+		// robfig omits the field name. Identify it only on the error path.
+		for i, name := range []string{"minute", "hour", "day of month", "month", "day of week"} {
+			probe := []string{"*", "*", "*", "*", "*"}
+			probe[i] = fields[i]
+			if _, fieldErr := cron.ParseStandard(strings.Join(probe, " ")); fieldErr != nil {
+				return nil, fmt.Errorf("cron %q: %s: %w", expr, name, fieldErr)
 			}
 		}
+		return nil, fmt.Errorf("cron %q: %w", expr, err)
+	}
+	return &Schedule{spec: spec}, nil
+}
+
+// Expand ranges before folding Sunday 7 to 0 so 1-7/2 includes Sunday.
+func weekdays(field string) (string, error) {
+	var days []string
+	for item := range strings.SplitSeq(field, ",") {
+		span, stride, stepped := strings.Cut(item, "/")
 		step := 1
-		if hasStep {
-			n, err := strconv.Atoi(stepStr)
+		if stepped {
+			n, err := strconv.Atoi(stride)
 			if err != nil || n <= 0 {
-				return 0, fmt.Errorf("%s: bad step %q", f.name, stepStr)
+				return "", fmt.Errorf("invalid weekday step %q", stride)
 			}
-			step = n
+			step = min(n, 8)
 		}
-		for v := lo; v <= hi; v += step {
-			bits |= 1 << v
+		lo, hi := 0, 7
+		if span != "*" {
+			a, b, ranged := strings.Cut(span, "-")
+			var err error
+			lo, err = strconv.Atoi(a)
+			if err != nil || lo > 7 {
+				return "", fmt.Errorf("invalid weekday %q", a)
+			}
+			if ranged {
+				hi, err = strconv.Atoi(b)
+				if err != nil || hi > 7 || lo > hi {
+					return "", fmt.Errorf("invalid weekday range %q", span)
+				}
+			} else if !stepped {
+				hi = lo
+			}
+		}
+		for day := lo; day <= hi; day += step {
+			days = append(days, strconv.Itoa(day%7))
 		}
 	}
-	return bits, nil
+	return strings.Join(days, ","), nil
 }
 
-func num(s string, f field) (int, error) {
-	n, err := strconv.Atoi(s)
-	if err != nil || n < f.min || n > f.max {
-		return 0, fmt.Errorf("%s: %q is not in %d-%d", f.name, s, f.min, f.max)
-	}
-	return n, nil
-}
-
-// Next returns the first matching minute strictly after t, in t's location.
-// It returns the zero time if nothing matches within five years (e.g.
-// "0 0 30 2 *").
+// Next returns the first matching minute after t, or zero after five years.
 func (s *Schedule) Next(t time.Time) time.Time {
-	loc := t.Location()
-	t = t.Truncate(time.Minute).Add(time.Minute)
-	end := t.AddDate(5, 0, 0)
-	for t.Before(end) {
-		if !has(s.month, int(t.Month())) {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
-			continue
-		}
-		if !s.dayMatches(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
-			continue
-		}
-		if !has(s.hour, t.Hour()) {
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
-			continue
-		}
-		if !has(s.minute, t.Minute()) {
-			t = t.Add(time.Minute)
-			continue
-		}
-		return t
+	next := s.spec.Next(t)
+	if !next.Before(t.Truncate(time.Minute).Add(time.Minute).AddDate(5, 0, 0)) {
+		return time.Time{}
 	}
-	return time.Time{}
+	return next
 }
-
-func (s *Schedule) dayMatches(t time.Time) bool {
-	dom, dow := has(s.dom, t.Day()), has(s.dow, int(t.Weekday()))
-	switch {
-	case s.domStar && s.dowStar:
-		return true
-	case s.domStar:
-		return dow
-	case s.dowStar:
-		return dom
-	}
-	return dom || dow
-}
-
-func has(bits uint64, v int) bool { return bits&(1<<v) != 0 }

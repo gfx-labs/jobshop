@@ -535,6 +535,7 @@ func (f *webhookLinear) serve(t *testing.T) *httptest.Server {
 	inner := f.ask.handler(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"access_token":"oauth-tok","expires_in":3600}`)
 			return
 		}
