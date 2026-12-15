@@ -6,11 +6,66 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/conversation/question"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
+
+// NewOperator reports whether a human sender should replace the recorded
+// answerer on this chat. Controller prompts never change attribution.
+func NewOperator(sess domain.Ticket, actor string) bool {
+	f, err := domain.DecodeFields[domain.SessionFields](sess)
+	return err == nil && strings.HasPrefix(f.Key, AttentionPrefix) && f.Operator != actor && actor != "" && actor != "admin" && actor != "controller"
+}
+
+// FollowUp is a chat waiting for a worker's reaction to an answer.
+type FollowUp struct {
+	Chat   domain.Ticket
+	Follow domain.QuestionFollow
+}
+
+// ReadyFollows selects chats that followed the delivered message. A sweep
+// passes nil to find reactions whose delivery turn will never finish.
+func ReadyFollows(ctx context.Context, s ChatSource, delivered *domain.Ticket) ([]FollowUp, error) {
+	if delivered != nil && !strings.HasPrefix(delivered.Title, question.AnswerTitlePrefix) {
+		return nil, nil
+	}
+	open, err := s.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
+	if err != nil {
+		return nil, err
+	}
+	var ready []FollowUp
+	for _, chat := range open {
+		f, err := domain.DecodeFields[domain.SessionFields](chat)
+		if err != nil || f.Follow == nil {
+			continue
+		}
+		fl := *f.Follow
+		if delivered != nil {
+			if fl.Message != delivered.ID {
+				continue
+			}
+		} else if fl.Message != "" && fl.Asker != "" {
+			if asker, err := s.Get(ctx, fl.Asker); err == nil && asker.Status != domain.StatusClosed {
+				continue
+			}
+		}
+		ready = append(ready, FollowUp{Chat: chat, Follow: fl})
+	}
+	return ready, nil
+}
+
+// QuestionChatOpen keeps a chat while a follow-up or threaded question is
+// unsettled, or a Desk client watches it.
+func QuestionChatOpen(ctx context.Context, s ChatSource, f domain.SessionFields, watched bool) bool {
+	if f.Follow != nil || watched {
+		return true
+	}
+	qs, err := s.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, MetaPack: domain.MetaDesk, MetaKey: attention.MetaChat, MetaValue: f.Key, Limit: 1})
+	return err == nil && len(qs) > 0
+}
 
 func answerHere(id string) string {
 	return "\nShow it to the operator and answer it here with `jobshop answer " + id + " \"<text>\"` when they reply."

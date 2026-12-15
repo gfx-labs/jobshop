@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,27 +27,6 @@ const learnExpireEvery = time.Hour
 // learnRefPages bounds the open issues and PRs read per repo (100 a page).
 const learnRefPages = 10
 
-// learnCite finds "learning 12", "learnings #12, #14 and 15", "learning ids
-// 12 13". Group 1 is the list of numbers.
-var learnCite = regexp.MustCompile(`(?i)\blearnings?(?:\s+ids?)?\s*[:#]?\s*#?(\d+(?:(?:\s*(?:,|&|\band\b)\s*|\s+)#?\d+)*)`)
-
-var digits = regexp.MustCompile(`\d+`)
-
-// citedLearnings returns the learning ids that texts name.
-func citedLearnings(texts []string) map[int64]bool {
-	out := map[int64]bool{}
-	for _, text := range texts {
-		for _, m := range learnCite.FindAllStringSubmatch(text, -1) {
-			for _, d := range digits.FindAllString(m[1], -1) {
-				if id, err := strconv.ParseInt(d, 10, 64); err == nil {
-					out[id] = true
-				}
-			}
-		}
-	}
-	return out
-}
-
 // expireLearnings is the housekeeping step. A failed lookup of open issues
 // and PRs expires nothing: a learning must not expire because GitHub was
 // unreachable. Each run logs the count it expired.
@@ -68,7 +45,7 @@ func (c *Controller) expireLearnings(ctx context.Context, cfg *config.Config) {
 		if err != nil {
 			return nil, err
 		}
-		return citedLearnings(texts), nil
+		return knowledge.CitedLearnings(texts), nil
 	})
 	if err != nil {
 		if ctx.Err() == nil {

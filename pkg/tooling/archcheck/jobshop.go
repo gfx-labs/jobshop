@@ -132,6 +132,7 @@ func owners() []Owner {
 
 		// conversation
 		{Pkg: "./pkg/conversation", Target: "stay (managed chat rules, escalation chat policy, message envelope, attachments)", Family: "conversation", Child: "JOB-171"},
+		{Pkg: "./pkg/conversation/stream", Target: "conversation/stream", Family: "conversation", Child: "-"},
 		{Pkg: "./pkg/conversation/attention", Target: "stay (attention projection and item choices, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 		{Pkg: "./pkg/conversation/question", Target: "stay (question ticket content, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 
@@ -151,6 +152,9 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/triggers", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/prcheck", Target: "orchestration/prcheck", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/sessionrun", Target: "orchestration/sessionrun", Family: "orchestration", Child: "#1454"},
+		{Pkg: "./pkg/orchestration/artifacts", Target: "orchestration/artifacts", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/bootstrap", Target: "orchestration/bootstrap", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/eventstream", Target: "orchestration/eventstream", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ticketview", Target: "orchestration/ticketview", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/tickprobe", Target: "orchestration/tickprobe", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/workflow", Target: "stay", Family: "orchestration", Child: "-"},

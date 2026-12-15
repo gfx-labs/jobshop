@@ -16,6 +16,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -87,9 +88,7 @@ type poolScaleView struct {
 func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map[string]bool) {
 	now := c.now()
 	backingOff := c.backingOffPools()
-	var reqs []scaleplan.CapRequest
-	startKeys := map[string][]string{} // pool keyed by repo: the key of each start
-	open := 0
+	var starts scaleplan.Starts
 	for _, name := range slices.Sorted(maps.Keys(cfg.Pools)) {
 		p := cfg.Pools[name]
 		if p.Chat() {
@@ -113,32 +112,22 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 				}
 			}
 		}
-		open += len(sessions)
+		starts.Open += len(sessions)
 		if p.MaxSessions == 0 {
 			continue // manual sessions only
 		}
-		ready, keyReady, err := c.scaleDemand(ctx, name, p, parked)
+		ready, keyReady, err := sessionrun.ScaleDemand(ctx, c.store.List, name, p, parked)
 		if err != nil {
 			continue
 		}
 		desired := c.desired(name, p, ready+working, len(sessions), now)
 		c.metrics.PoolDesired.Record(ctx, int64(desired), metric.WithAttributes(telemetry.AttrPool.String(name)))
-		cordoned := 0
-		for _, s := range sessions {
-			if s.Cordon != "" {
-				cordoned++
-			}
-		}
+		cordoned, _ := scaleplan.Rotation(sessions)
 		c.metrics.PoolCordoned.Record(ctx, int64(cordoned), metric.WithAttributes(telemetry.AttrPool.String(name)))
 		if c.poolDrained(name) {
 			continue // the drain path ends its sessions as drained
 		}
-		var plan scaleplan.Plan
-		if keyReady != nil {
-			plan, startKeys[name] = scaleplan.ForKeys(desired, keyReady, sessionsByRepo(sessions))
-		} else {
-			plan = scaleplan.ForPool(desired, sessions)
-		}
+		plan, keys := scaleplan.Reconcile(desired, keyReady, sessions)
 		apply := func(op string, ids []string, cd *domain.Cordon) {
 			for _, id := range ids {
 				if err := c.setCordon(ctx, "controller", id, cd); err != nil {
@@ -153,25 +142,14 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		// Backoff (rate limit), a crash-loop pause, a host outage and spawn
 		// quarantine block scale up only: they never cordon.
 		if plan.Start > 0 && !backingOff[name] && !c.poolPaused(name) && !c.poolOutaged(name) {
-			start := plan.Start
-			if free := c.slotCapacity(ctx, cfg, name); free >= 0 {
-				// A full per-session id range is a capacity limit (#540).
-				start = min(start, free)
-			}
-			if start > 0 {
-				reqs = append(reqs, scaleplan.CapRequest{Pool: name, Priority: p.Priority, Start: start})
-			}
+			starts.Request(name, p.Priority, plan.Start, c.slotCapacity(ctx, cfg, name), keys)
 		}
 	}
-	grants := scaleplan.CapStarts(reqs, open, cfg.Limits.MaxSessions)
-	for _, name := range slices.Sorted(maps.Keys(grants)) {
+	for _, grant := range starts.Grants(cfg.Limits.MaxSessions) {
+		name := grant.Pool
 		p := cfg.Pools[name]
-		for i := range grants[name] {
-			repo := ""
-			if keys := startKeys[name]; i < len(keys) {
-				repo = keys[i]
-			}
-			if _, err := c.newSession(ctx, cfg, "controller", p.Project, name, p.Agent, "", "", "", repo); err != nil {
+		for i := range grant.Count {
+			if _, err := c.newSession(ctx, cfg, "controller", p.Project, name, p.Agent, "", "", "", grant.Repo(i)); err != nil {
 				c.log.ErrorContext(ctx, "start session", "pool", name, "err", err)
 				break
 			}
@@ -203,69 +181,20 @@ func (c *Controller) scaleSessions(ctx context.Context, pool string, held map[st
 	return sessions, working, parked, nil
 }
 
-// scaleDemand counts ready work for the pool and, if keyed, for each
-// repo. Work reserved for a parked session cannot go to a new one.
-func (c *Controller) scaleDemand(ctx context.Context, name string, p config.Pool, parked []parkedSession) (int, map[string]int, error) {
-	reserved := make(map[string]bool, len(parked))
-	for _, ps := range parked {
-		reserved[ps.ID] = true
-	}
-	count := func(f store.Filter) (int, error) {
-		f.Project, f.Pool, f.Ready, f.Limit = p.Project, name, true, p.MaxSessions+len(parked)
-		ts, err := c.store.List(ctx, f)
-		return len(slices.DeleteFunc(ts, func(t domain.Ticket) bool { return reserved[t.Holder] })), err
-	}
-	ready, err := count(store.Filter{})
-	if err != nil || len(p.Repos) == 0 {
-		return ready, nil, err
-	}
-	keys := p.RepoKeys()
-	byRepo := map[string]int{}
-	for _, key := range keys {
-		if byRepo[key], err = count(store.Filter{Repo: key}); err != nil {
-			return 0, nil, err
-		}
-	}
-	byRepo[""], err = count(store.Filter{RepoNotIn: keys})
-	return ready, byRepo, err
-}
-
-// sessionsByRepo groups sessions by their repo key.
-func sessionsByRepo(sessions []scaleplan.Session) map[string][]scaleplan.Session {
-	out := map[string][]scaleplan.Session{}
-	for _, s := range sessions {
-		out[s.Repo] = append(out[s.Repo], s)
-	}
-	return out
-}
-
-// desired is the pool's target this tick: 0 when drained, the manual
-// target (capped by max_sessions) when set, else autoDesired.
-//
-// The first tick for a pool (a controller start or a new pool) seeds the
-// window with the open count, so adopted sessions get the same
-// scale_down_after grace as after a burst.
+// desired updates the recommendation and history under the same lock.
 func (c *Controller) desired(name string, p config.Pool, demand, open int, now time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, seen := c.scaleHist[name]; !seen {
-		c.scaleHist[name] = []scaleplan.Sample{{At: now, N: min(open, p.MaxSessions)}}
-	}
-	d, fixed := c.scaleOverrideLocked(name, p)
-	if !fixed {
-		d, c.scaleHist[name] = scaleplan.Desired(p, demand, now, c.scaleHist[name])
-	}
+	d, hist := c.scaleOverrideLocked(name, p).Recommend(p, demand, open, now, c.scaleHist[name])
+	c.scaleHist[name] = hist
 	c.scaleViews[name] = poolScaleView{desired: d}
 	return d
 }
 
 // A drain or manual target overrides both automatic scaling and the idle floor.
-func (c *Controller) scaleOverrideLocked(pool string, p config.Pool) (int, bool) {
-	if c.drained[drainAll] || c.drained[pool] {
-		return 0, true
-	}
+func (c *Controller) scaleOverrideLocked(pool string, p config.Pool) scaleplan.Target {
 	t, ok := c.scaleTargets[pool]
-	return min(max(t, 0), p.MaxSessions), ok
+	return scaleplan.Override(p, c.drained[drainAll] || c.drained[pool], t, ok)
 }
 
 func (c *Controller) poolScale(name string) poolScaleView {
@@ -283,10 +212,7 @@ func (c *Controller) warmFloor(pool string) int {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if target, fixed := c.scaleOverrideLocked(pool, p); fixed {
-		return target
-	}
-	return p.MinSessions
+	return c.scaleOverrideLocked(pool, p).WarmFloor(p)
 }
 
 // keepWarm reports whether an idle session of pool should outlive its
@@ -300,13 +226,8 @@ func (c *Controller) keepWarm(ctx context.Context, pool string) bool {
 	if err != nil {
 		return false
 	}
-	active := 0
-	for _, s := range sessions {
-		if s.Cordon == "" {
-			active++
-		}
-	}
-	return active <= floor
+	cordoned, _ := scaleplan.Rotation(sessions)
+	return len(sessions)-cordoned <= floor
 }
 
 // setCordon writes a session's cordon (nil lifts it) with a revision check,
@@ -344,7 +265,7 @@ func (c *Controller) sessionCordon(ctx context.Context, id string) *domain.Cordo
 func (c *Controller) scaleEvent(ctx context.Context, pool, op, session string, desired int) {
 	c.metrics.ScaleEvents.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(pool), telemetry.AttrReason.String(op)))
 	c.log.InfoContext(ctx, "pool scale", "pool", pool, "op", op, "session", session, "desired", desired)
-	c.events.publish([]rpc.Event{{Kind: rpc.EventKindPool, Op: op, Pool: pool, ID: session, Desired: desired, Time: c.now()}})
+	c.events.Publish([]rpc.Event{{Kind: rpc.EventKindPool, Op: op, Pool: pool, ID: session, Desired: desired, Time: c.now()}})
 }
 
 // poolScaleRPC sets or clears a pool's manual target (pool scale).
@@ -429,13 +350,7 @@ func (c *Controller) poolStatusCtx(ctx context.Context) rpc.PoolStatusResult {
 		c.mu.Unlock()
 		if sessions, working, parked, err := c.scaleSessions(ctx, name, nil); err == nil {
 			row.Open, row.Working, row.Parked = len(sessions), working, len(parked)
-			for _, s := range sessions {
-				if s.Cordon != "" {
-					row.Cordoned++
-				} else if s.Idle {
-					row.Idle++
-				}
-			}
+			row.Cordoned, row.Idle = scaleplan.Rotation(sessions)
 		}
 		res.Pools = append(res.Pools, row)
 	}

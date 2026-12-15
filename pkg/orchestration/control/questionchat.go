@@ -2,12 +2,9 @@ package control
 
 import (
 	"context"
-	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/conversation"
-	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // Question chats (JOB-52) work like escalation chats: the operator talks
@@ -22,8 +19,7 @@ const grantQuestionAnswer = "question-answer"
 // noteOperator keeps the human who wrote to an attention chat, so the
 // answer the chat relays records them as from.
 func (c *Controller) noteOperator(ctx context.Context, sess domain.Ticket, actor string) {
-	f, err := domain.DecodeFields[domain.SessionFields](sess)
-	if err != nil || !strings.HasPrefix(f.Key, conversation.AttentionPrefix) || f.Operator == actor || actor == "" || actor == "admin" || actor == "controller" {
+	if !conversation.NewOperator(sess, actor) {
 		return
 	}
 	if err := c.updateSessionFields(ctx, sess.ID, func(f *domain.SessionFields) { f.Operator = actor }); err != nil {
@@ -58,27 +54,21 @@ func (c *Controller) followAnswer(ctx context.Context, chat string, qt domain.Ti
 // answerDelivered is called after the turn that delivered msgs ended: a
 // chat following one of them reports the reaction now.
 func (c *Controller) answerDelivered(ctx context.Context, msgs []domain.Ticket) {
-	for _, m := range msgs {
-		if !strings.HasPrefix(m.Title, answerTitlePrefix) {
-			continue
-		}
-		if err := c.reportReactions(ctx, func(fl domain.QuestionFollow) bool { return fl.Message == m.ID }); err != nil {
+	for i := range msgs {
+		if err := c.reportReactions(ctx, &msgs[i]); err != nil {
 			return
 		}
 	}
 }
 
 // reportReactions ends the matching follow-ups on open chats.
-func (c *Controller) reportReactions(ctx context.Context, ready func(domain.QuestionFollow) bool) error {
-	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
+func (c *Controller) reportReactions(ctx context.Context, delivered *domain.Ticket) error {
+	ready, err := conversation.ReadyFollows(ctx, c.store, delivered)
 	if err != nil {
 		return err
 	}
-	for _, s := range open {
-		f, err := domain.DecodeFields[domain.SessionFields](s)
-		if err == nil && f.Follow != nil && ready(*f.Follow) {
-			c.reportReaction(ctx, s, *f.Follow)
-		}
+	for _, r := range ready {
+		c.reportReaction(ctx, r.Chat, r.Follow)
 	}
 	return nil
 }
@@ -86,13 +76,7 @@ func (c *Controller) reportReactions(ctx context.Context, ready func(domain.Ques
 // sweepQuestionFollows reports reactions whose delivery turn will never
 // end here: the asker ended, or the answer had no session to go to.
 func (c *Controller) sweepQuestionFollows(ctx context.Context) {
-	_ = c.reportReactions(ctx, func(fl domain.QuestionFollow) bool {
-		if fl.Message == "" || fl.Asker == "" {
-			return true
-		}
-		a, err := c.store.Get(ctx, fl.Asker)
-		return err != nil || a.Status == domain.StatusClosed
-	})
+	_ = c.reportReactions(ctx, nil)
 }
 
 // reportReaction tells the chat what the asker did after the answer and
@@ -135,11 +119,7 @@ func (c *Controller) threadQuestion(ctx context.Context, q domain.Ticket, qm que
 // questionChatOpen: a question chat stays open while its follow-up or a
 // threaded question is unsettled, or while a Desk client watches it.
 func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f domain.SessionFields) bool {
-	if f.Follow != nil || c.watched(s.ID) {
-		return true
-	}
-	qs, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, MetaPack: deskMetaPack, MetaKey: attention.MetaChat, MetaValue: f.Key, Limit: 1})
-	return err == nil && len(qs) > 0
+	return conversation.QuestionChatOpen(ctx, c.store, f, c.watched(s.ID))
 }
 
 // watch counts a Desk client streaming session id; the returned func

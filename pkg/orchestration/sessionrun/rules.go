@@ -1,5 +1,5 @@
-// Package sessionrun builds agent prompts and runs ACP turns without owning
-// controller locks, scheduling or ticket writes.
+// Package sessionrun drives ACP conversations and turns without owning
+// controller locks or ticket writes.
 package sessionrun
 
 import (

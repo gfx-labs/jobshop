@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/artifacts"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -115,7 +117,7 @@ func TestArtifactDeliverAck(t *testing.T) {
 	c.pruneArtifacts(t.Context(), c.config())
 	assert.NoDirExists(t, c.artifactDir(b.Ticket.ID))
 	pt := mustGet(t, c, b.Ticket.ID)
-	am, ok := artifactOf(pt)
+	am, ok := artifacts.Meta(pt)
 	require.True(t, ok)
 	for _, f := range am.Files {
 		assert.True(t, f.Pruned, f.Name)

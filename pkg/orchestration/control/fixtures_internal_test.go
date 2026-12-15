@@ -9,12 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
+
+	"github.com/stretchr/testify/require"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
-	"github.com/stretchr/testify/require"
 )
 
 func loadConfig(t *testing.T, root config.Root) *config.Config {
@@ -32,7 +35,7 @@ func installConfig(t *testing.T, c *Controller, cfg *config.Config) {
 }
 
 // fixtureController opens the real store without starting the supervisor.
-func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *scanClock, events *hub) *Controller {
+func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *scanClock, events *eventstream.Hub) *Controller {
 	t.Helper()
 	opt := sqlite.Options{Prefix: func(p string) string { return p }}
 	c := &Controller{
@@ -53,7 +56,7 @@ func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *
 		c.opt.Clock = clk
 	}
 	if events != nil {
-		opt.OnCommit = events.kick
+		opt.OnCommit = events.Kick
 	}
 	st, err := sqlite.Open(t.Context(), filepath.Join(root.Dir, "db"), opt)
 	require.NoError(t, err)

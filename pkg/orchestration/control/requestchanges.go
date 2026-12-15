@@ -9,7 +9,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 // Request changes (JOB-98). A reviewing step closes request_changes with
@@ -21,23 +20,6 @@ import (
 // maxFindings bounds the findings kept in fields.changes; the full text is
 // also a comment on the reviewer's ticket.
 const maxFindings = 16000
-
-// closeOutcome maps `close --outcome request_changes` to the resolution,
-// so either spelling works. Any other resolution with that outcome is a
-// contradiction.
-func closeOutcome(p *rpc.CloseParams) error {
-	if p.Outcome != domain.ResolutionRequestChanges {
-		return nil
-	}
-	switch p.Resolution {
-	case "", "done", domain.ResolutionRequestChanges:
-		// The resolution is the record; fields.outcome stays for when:
-		// gates, which never open on a request.
-		p.Resolution, p.Outcome = domain.ResolutionRequestChanges, ""
-		return nil
-	}
-	return fmt.Errorf("%w: --outcome request_changes closes with resolution request_changes, not %q", domain.ErrInvalid, p.Resolution)
-}
 
 // requestChangesTarget is the closed step of t's run that a
 // request_changes close of t reopens.
@@ -128,7 +110,7 @@ func (c *Controller) closeRequestChanges(ctx context.Context, cfg *config.Config
 	}
 	if target, err = c.store.Get(ctx, target.ID); err == nil {
 		c.escalatePool(ctx, cfg, &target, "changes requested by "+id)
-		c.record(ctx, domain.LearningCorrection, target, knowledge.ReviewFindingPrefix+c.stepName(ctx, target)+": "+findings, "")
+		c.record(ctx, domain.LearningCorrection, target, knowledge.ReviewFindingPrefix+knowledge.StepName(ctx, c.store, target)+": "+findings, "")
 	}
 	c.log.InfoContext(ctx, "changes requested", "step", id, "reopened", target.ID, "run", t.ParentID)
 	return t, nil

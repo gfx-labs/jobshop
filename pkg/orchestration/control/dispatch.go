@@ -2,10 +2,7 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -68,7 +65,7 @@ func (c *Controller) ingestPass(ctx context.Context) {
 func (c *Controller) dispatchNext(ctx context.Context, holder string) (int, error) {
 	c.dispatchMu.Lock()
 	defer c.dispatchMu.Unlock()
-	var comments, activity, other []domain.InboxItem
+	var batch queue.Batch
 	claimed := 0
 	for range dispatchBatch {
 		it, err := ingest.InboxClaim(ctx, c.store, []string{domain.InboxAdmitted}, holder, dispatchLease)
@@ -79,27 +76,20 @@ func (c *Controller) dispatchNext(ctx context.Context, holder string) (int, erro
 			return claimed, err
 		}
 		claimed++
-		switch {
-		case strings.HasPrefix(it.DeliveryID, activityPrefix):
-			activity = append(activity, it)
-		case strings.HasPrefix(it.DeliveryID, "poll:"):
-			comments = append(comments, it)
-		default:
-			other = append(other, it)
-		}
+		batch.Add(it)
 	}
 	if claimed == 0 {
 		return 0, nil
 	}
-	if err := c.enqueueHookEvents(ctx, other); err != nil {
+	if err := c.enqueueHookEvents(ctx, batch.Webhooks); err != nil {
 		return 0, err
 	}
-	c.done(ctx, holder, other)
+	c.done(ctx, holder, batch.Webhooks)
 	// Webhook rows may fire event triggers (JOB-62); in the background,
 	// under the tick lock.
-	c.triggerEngine().Events(other)
-	c.dispatchActivity(ctx, holder, activity)
-	c.dispatchComments(ctx, holder, comments)
+	c.triggerEngine().Events(batch.Webhooks)
+	c.dispatchActivity(ctx, holder, batch.Activity)
+	c.dispatchComments(ctx, holder, batch.Comments)
 	return claimed, nil
 }
 
@@ -132,61 +122,27 @@ func (c *Controller) dispatchComments(ctx context.Context, holder string, rows [
 		c.log.WarnContext(ctx, "dispatch: followers", "err", err)
 		return // leases expire; retried
 	}
-	type group struct {
-		th   threads.Thread
-		cs   []threads.Comment
-		keys []string
-		rows []domain.InboxItem
-	}
-	groups := map[string]*group{}
-	var order []string
-	var skip []domain.InboxItem
-	for _, it := range rows {
-		var p pollComment
-		if json.Unmarshal(it.Admitted, &p) != nil || (p.Thread.Linear == "" && p.Thread.Repo == "") {
-			skip = append(skip, it) // not a comment row (older format)
-			continue
-		}
-		cm := p.Comment.comment()
-		k := p.Thread.Key()
-		if engine.Ignored(cm) || len(byThread[k]) == 0 {
-			skip = append(skip, it)
-			continue
-		}
-		key := "dispatch/" + it.DeliveryID
+	groups, skip := queue.GroupComments(rows, byThread, engine.Ignored, func(key, delivery string) (bool, error) {
 		wk, err := writekey.Claim(ctx, c.store, key, dispatchKeyOp, holder)
 		if err != nil {
-			c.log.WarnContext(ctx, "dispatch: write key", "delivery", it.DeliveryID, "err", err)
-			continue
+			c.log.WarnContext(ctx, "dispatch: write key", "delivery", delivery, "err", err)
+			return false, err
 		}
-		if wk.Done {
-			skip = append(skip, it) // delivered before a lost lease
-			continue
-		}
-		g := groups[k]
-		if g == nil {
-			th, _ := threads.Of(byThread[k], k)
-			g = &group{th: th}
-			groups[k] = g
-			order = append(order, k)
-		}
-		g.cs = append(g.cs, cm)
-		g.keys = append(g.keys, key)
-		g.rows = append(g.rows, it)
-	}
+		return wk.Done, nil
+	})
 	c.done(ctx, holder, skip)
-	for _, k := range order {
-		g := groups[k]
-		if err := c.deliverThread(ctx, g.th, g.cs, byThread[k], now, window); err != nil {
+	for _, g := range groups {
+		k := g.ThreadKey
+		if err := c.deliverThread(ctx, g.Thread, g.Comments, byThread[k], now, window); err != nil {
 			c.log.WarnContext(ctx, "subscriptions: deliver", "thread", k, "err", err)
 			continue // leases expire; retried
 		}
-		for _, key := range g.keys {
+		for _, key := range g.Keys {
 			if _, err := writekey.Finish(ctx, c.store, key, "delivered"); err != nil {
 				c.log.WarnContext(ctx, "dispatch: finish write key", "key", key, "err", err)
 			}
 		}
-		c.done(ctx, holder, g.rows)
+		c.done(ctx, holder, g.Rows)
 	}
 }
 
@@ -197,14 +153,7 @@ func (c *Controller) dispatchActivity(ctx context.Context, holder string, rows [
 		return
 	}
 	if c.config().Activity != nil {
-		var items []rpc.ActivityItem
-		for _, it := range rows {
-			var a rpc.ActivityItem
-			if json.Unmarshal(it.Admitted, &a) == nil && a.ID != "" {
-				items = append(items, a)
-			}
-		}
-		c.activitySvc().Admit(ctx, items)
+		c.activitySvc().Admit(ctx, queue.AdmittedActivity(rows))
 	}
 	c.done(ctx, holder, rows)
 }
@@ -227,8 +176,8 @@ func (c *Controller) ingestDispatchMethod(ctx context.Context, sc scope, p rpc.I
 	if err := requireAdmin(sc, "ingest dispatch"); err != nil {
 		return nil, err
 	}
-	if p.Worker == "" {
-		return nil, fmt.Errorf("%w: worker is required", domain.ErrInvalid)
+	if err := rpc.ValidWorker(p.Worker); err != nil {
+		return nil, err
 	}
 	c.queue().Beat(p, false, false)
 	n, err := c.dispatchAll(ctx, queue.WorkerPrefix+p.Worker)

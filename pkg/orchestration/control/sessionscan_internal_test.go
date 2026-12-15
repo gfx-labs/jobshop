@@ -19,6 +19,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -540,12 +542,12 @@ func TestReadyParkedBatchesKeepFirstMatch(t *testing.T) {
 	mk("", 1, 0) // an unassigned ready ticket is not a resume candidate
 	s := &parkedReadCounter{Store: c.store}
 	c.store = s
-	want := []readyParked{{parked[0], top.UpdatedAt.UnixNano()}, {parked[32], last.UpdatedAt.UnixNano()}}
-	assert.Equal(t, want, c.readyParked(ctx, "js", parked))
+	want := []scaleplan.ReadyParked{{Parked: parked[0], Since: top.UpdatedAt.UnixNano()}, {Parked: parked[32], Since: last.UpdatedAt.UnixNano()}}
+	assert.Equal(t, want, sessionrun.ReadyParked(ctx, c.store.List, "js", parked))
 	assert.Equal(t, 1, s.batch)
 	assert.Equal(t, 1, s.point)
 	s.batchErr, s.batch, s.point = true, 0, 0
-	assert.Equal(t, want, c.readyParked(ctx, "js", parked))
+	assert.Equal(t, want, sessionrun.ReadyParked(ctx, c.store.List, "js", parked))
 	assert.Equal(t, 1, s.batch)
 	assert.Equal(t, 33, s.point)
 }

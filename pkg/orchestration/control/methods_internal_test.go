@@ -27,10 +27,10 @@ func TestRPCSpecsMatchHandlerParams(t *testing.T) {
 			continue
 		}
 		got := reflect.TypeOf(spec.Params)
-		if m.params.Kind() == reflect.Struct && m.params.NumField() == 0 {
+		if m.Params.Kind() == reflect.Struct && m.Params.NumField() == 0 {
 			assert.Equal(t, 0, got.NumField(), "%s: handler takes no params", name)
 			continue
 		}
-		assert.Equal(t, m.params, got, name)
+		assert.Equal(t, m.Params, got, name)
 	}
 }

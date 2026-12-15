@@ -1,18 +1,13 @@
 package control
 
 import (
-	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"net"
-	"slices"
-	"time"
-
-	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
@@ -35,33 +30,14 @@ const (
 // parkedSession is a suspended single-use session waiting for a ticket.
 type parkedSession = scaleplan.Parked
 
-// countedSessions is how many of open take a slot: a suspended session
-// takes none, whatever suspended it (JOB-189).
-func countedSessions(open []domain.Ticket) int {
-	n := 0
-	for _, t := range open {
-		if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil && f.Suspended {
-			continue
-		}
-		n++
-	}
-	return n
-}
+func countedSessions(open []domain.Ticket) int { return scaleplan.Counted(open) }
 
-// hostCounted is the sessions that count toward limits.max_sessions: open,
-// not suspended, in a configured ticket pool (the scaler's own count).
 func (c *Controller) hostCounted(ctx context.Context, cfg *config.Config) int {
 	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
 	if err != nil {
 		return 0
 	}
-	n := 0
-	for _, t := range open {
-		if p, ok := cfg.Pools[t.Pool]; ok && !p.Chat() {
-			n += countedSessions([]domain.Ticket{t})
-		}
-	}
-	return n
+	return scaleplan.HostCounted(cfg, open)
 }
 
 // ticketsWorked is how many tickets the session has closed.
@@ -109,34 +85,8 @@ func (r *runner) settleClaimed(ctx context.Context) (released bool) {
 	return !closed
 }
 
-// parkedTicket is the open ticket this session is waiting for: one that
-// waits with resume for it, or one it deferred to a future time. "" if none.
 func (r *runner) parkedTicket(ctx context.Context) string {
-	kinds := []domain.Kind{domain.KindTask, domain.KindStep}
-	// A wait with resume names the session in the ticket's fields.
-	ts, err := r.c.store.List(ctx, store.Filter{
-		Project: r.project(), Kinds: kinds, Status: domain.StatusOpen, Query: r.id, Limit: store.NoLimit,
-	})
-	if err != nil {
-		return ""
-	}
-	for _, t := range ts {
-		if w := waitOf(t); w != nil && w.Resume && w.Session == r.id {
-			return t.ID
-		}
-	}
-	// A timed defer the session made is assigned back to it.
-	ts, err = r.c.store.List(ctx, store.Filter{Project: r.project(), Kinds: kinds, Status: domain.StatusOpen, Holder: r.id})
-	if err != nil {
-		return ""
-	}
-	now := r.c.now()
-	for _, t := range ts {
-		if waitOf(t) == nil && t.DeferUntil.After(now) {
-			return t.ID
-		}
-	}
-	return ""
+	return sessionrun.ParkingTicket(ctx, r.c.store.List, r.project, r.id, r.c.now)
 }
 
 // park suspends the session on ticket: it stops the host and keeps the
@@ -155,45 +105,20 @@ func (r *runner) park(nc net.Conn, ticket string) error {
 	return errSuspended
 }
 
-// parkedGone says why a parked session has nothing to resume for; ""
-// while the ticket still waits or is the session's to claim.
-func (r *runner) parkedGone(ctx context.Context, ticket string) string {
-	t, err := r.c.store.Get(ctx, ticket)
-	switch {
-	case errors.Is(err, domain.ErrNotFound):
-		return fmt.Sprintf("parked ticket %s is gone", ticket)
-	case err != nil:
-		return ""
-	case t.Status == domain.StatusClosed:
-		return fmt.Sprintf("parked ticket %s was closed (%s)", ticket, t.Resolution)
-	}
-	if w := waitOf(t); w != nil {
-		if w.Resume && w.Session == r.id {
-			return ""
-		}
-		return fmt.Sprintf("parked ticket %s no longer waits to resume this session", ticket)
-	}
-	if t.Holder != r.id {
-		// The wait ended with the ticket back in the pool (or on another
-		// session): nothing is assigned to this one.
-		return fmt.Sprintf("parked ticket %s is no longer assigned to this session", ticket)
-	}
-	return ""
-}
-
 // parkEnd says whether a parked session should end instead of waiting or
 // resuming: its pool is drained, or the ticket it waits on is gone.
-func (r *runner) parkEnd(ctx context.Context, f domain.SessionFields) (errSessionEnd, bool) {
+func (r *runner) parkEnd(ctx context.Context, f domain.SessionFields) (sessionrun.End, bool) {
 	if !f.Suspended || f.Parked == "" {
-		return errSessionEnd{}, false
+		return sessionrun.End{}, false
 	}
 	if r.c.poolDrained(r.pool) {
-		return errSessionEnd{resolution: resolutionDrained}, true
+		return sessionrun.End{Resolution: resolutionDrained}, true
 	}
-	if why := r.parkedGone(ctx, f.Parked); why != "" {
-		return errSessionEnd{resolution: resolutionParkedGone, reason: why}, true
+	t, err := r.c.store.Get(ctx, f.Parked)
+	if why := scaleplan.ParkedGone(r.id, f.Parked, t, err); why != "" {
+		return sessionrun.End{Resolution: resolutionParkedGone, Reason: why}, true
 	}
-	return errSessionEnd{}, false
+	return sessionrun.End{}, false
 }
 
 // resumeParked takes a session out of suspension; its runner starts the
@@ -209,32 +134,18 @@ func (c *Controller) resumeParked(ctx context.Context, id string) error {
 	return err
 }
 
-// readyParked is a parked session whose ticket is ready to claim.
-type readyParked struct {
-	parkedSession
-	since int64 // when the ticket became ready, for oldest first
-}
-
 // resumeReady resumes the parked sessions of a pool whose ticket is ready,
 // oldest first. count is the pool's sessions that take a slot. A resume
 // may take the pool to max_sessions + 1, not past it, and hostFree is the
 // sessions the host limit still allows (-1 for no limit). It returns how
 // many it resumed.
 func (c *Controller) resumeReady(ctx context.Context, name string, p config.Pool, count, hostFree int, parked []parkedSession) int {
-	limit := len(parked)
-	if p.MaxSessions > 0 {
-		limit = min(limit, p.MaxSessions-count+1)
-	}
-	if hostFree >= 0 {
-		limit = min(limit, hostFree)
-	}
+	limit := scaleplan.ResumeLimit(p, count, hostFree, len(parked))
 	if limit <= 0 {
 		return 0
 	}
-	ready := c.readyParked(ctx, p.Project, parked)
-	slices.SortStableFunc(ready, func(a, b readyParked) int {
-		return cmp.Or(cmp.Compare(a.since, b.since), cmp.Compare(a.ID, b.ID))
-	})
+	ready := sessionrun.ReadyParked(ctx, c.store.List, p.Project, parked)
+	scaleplan.OldestFirst(ready)
 	n := 0
 	for _, rp := range ready {
 		if n == limit {
@@ -248,44 +159,6 @@ func (c *Controller) resumeReady(ctx context.Context, name string, p config.Pool
 		n++
 	}
 	return n
-}
-
-// readyParked finds each parked session's first ready ticket in the same
-// priority order as the ordinary single-holder query. The first match
-// per holder supplies the resumption timestamp, not the globally oldest
-// ticket. An unsuccessful batch falls back to the original point reads.
-func (c *Controller) readyParked(ctx context.Context, project string, parked []parkedSession) []readyParked {
-	var ready []readyParked
-	for batch := range slices.Chunk(parked, 32) {
-		if len(batch) > 1 {
-			holders := make([]string, 0, len(batch))
-			for _, ps := range batch {
-				holders = append(holders, ps.ID)
-			}
-			rows, err := c.store.List(ctx, store.Filter{Project: project, Holders: holders, Ready: true, Limit: store.NoLimit})
-			if err == nil {
-				first := make(map[string]time.Time, len(batch))
-				for _, t := range rows {
-					if _, ok := first[t.Holder]; !ok {
-						first[t.Holder] = t.UpdatedAt
-					}
-				}
-				for _, ps := range batch {
-					if at, ok := first[ps.ID]; ok {
-						ready = append(ready, readyParked{ps, at.UnixNano()})
-					}
-				}
-				continue
-			}
-		}
-		for _, ps := range batch {
-			rows, err := c.store.List(ctx, store.Filter{Project: project, Holder: ps.ID, Ready: true, Limit: 1})
-			if err == nil && len(rows) > 0 {
-				ready = append(ready, readyParked{ps, rows[0].UpdatedAt.UnixNano()})
-			}
-		}
-	}
-	return ready
 }
 
 // assignDeferred pre-assigns a ticket a single-use session deferred to a

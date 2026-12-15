@@ -4,7 +4,7 @@
 // ticket whose meta.question names the asked ticket and the asking
 // session, the asker's context and suggested options. This package builds
 // and reads that content. It does not touch the store: the controller
-// files, answers and closes questions (grants, stale-option checks and
+// files, answers and closes questions (grants and
 // every write stay there).
 package question
 
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -217,4 +218,26 @@ func ChatPrompt(id string, qm Meta) string {
 		s += "\n\nThe asker's context:\n\n" + qm.Context + "\n"
 	}
 	return s
+}
+
+// Answer resolves a suggested option against the open question being
+// answered. Free text is also valid when suggestions are present.
+func Answer(qt domain.Ticket, option int, text string) (Meta, string, error) {
+	qm, ok := Of(qt)
+	if !ok {
+		return Meta{}, "", fmt.Errorf("%w: %s is not a question", domain.ErrInvalid, qt.ID)
+	}
+	if qt.Status == domain.StatusClosed {
+		return Meta{}, "", fmt.Errorf("%w: question %s is already closed (%s)", domain.ErrInvalid, qt.ID, qt.Resolution)
+	}
+	// Options are suggestions (JOB-101): a pick sends the option with an
+	// optional note, free text is still an answer.
+	if option != 0 {
+		i := slices.IndexFunc(qm.Options, func(o domain.QuestionOption) bool { return o.ID == option })
+		if i < 0 {
+			return Meta{}, "", fmt.Errorf("%w: question %s has no option %d (it has %d)", domain.ErrInvalid, qt.ID, option, len(qm.Options))
+		}
+		text = ChosenText(qm.Options[i], text)
+	}
+	return qm, text, nil
 }

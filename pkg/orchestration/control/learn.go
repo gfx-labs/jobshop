@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -17,9 +16,6 @@ import (
 // (failed steps, review findings, escalations, answers, findings). They live
 // in their own store table, so no pool ever claims them; the curator reads
 // them with `jobshop learn list`.
-
-// learnSummaryMax bounds a controller-written summary.
-const learnSummaryMax = 500
 
 func (c *Controller) learnAdd(ctx context.Context, sc scope, p rpc.LearnParams) (any, error) {
 	if err := domain.CheckLearningKind(strings.TrimSpace(p.Kind), c.config().LearningKinds()); err != nil {
@@ -43,55 +39,19 @@ func (c *Controller) learnAdd(ctx context.Context, sc scope, p rpc.LearnParams) 
 		}
 		project = t.Project
 		if strings.TrimSpace(l.Scope) == "" {
-			l.Scope = c.learnScope(ctx, t)
+			l.Scope = knowledge.TicketScope(ctx, c.store, t)
 		}
 	}
 	c.redactWrite(sc, "learning for", l.Ticket, &l.Summary, &l.Fix)
 	return knowledge.AddLearning(ctx, c.store, l, project)
 }
 
-// An omitted scope matches every scope, not just global.
-func learningFilters(kind, scopeName string) (scopeFilter string, glob bool, err error) {
-	glob = strings.ContainsAny(kind, "*?[")
-	if glob {
-		if _, err := path.Match(kind, ""); err != nil {
-			return "", false, fmt.Errorf("%w: kind %q: %w", domain.ErrInvalid, kind, err)
-		}
-	}
-	if scopeName != "" {
-		scopeFilter, err = domain.ParseScope(scopeName)
-	}
-	return scopeFilter, glob, err
-}
-
 func (c *Controller) learnList(ctx context.Context, _ scope, p rpc.LearnListParams) (any, error) {
-	scopeName, glob, err := learningFilters(p.Kind, p.Scope)
-	if err != nil {
-		return nil, err
-	}
-	f := store.LearningFilter{Kind: p.Kind, Scope: scopeName, Status: p.Status, Ticket: p.Ticket, DuplicateOf: p.DuplicateOf, Limit: p.Limit}
-	// A glob kind (#524) is matched here: fetch without it, then filter.
-	if glob {
-		f.Kind, f.Limit = "", store.DefaultLimit
-	}
+	f := store.LearningFilter{Kind: p.Kind, Scope: p.Scope, Status: p.Status, Ticket: p.Ticket, DuplicateOf: p.DuplicateOf, Limit: p.Limit}
 	if p.Since > 0 {
 		f.Since = c.now().Add(-p.Since)
 	}
-	ls, err := knowledge.ListLearnings(ctx, c.store, f)
-	if err != nil || !glob {
-		return ls, err
-	}
-	limit := p.Limit
-	if limit <= 0 {
-		limit = store.DefaultLimit
-	}
-	out := []domain.Learning{}
-	for _, l := range ls {
-		if domain.Glob(p.Kind, l.Kind) && len(out) < limit {
-			out = append(out, l)
-		}
-	}
-	return out, nil
+	return knowledge.QueryLearnings(ctx, c.store, f)
 }
 
 // learnUpdate sets status and PR on learnings (#273), or marks them
@@ -102,64 +62,26 @@ func (c *Controller) learnList(ctx context.Context, _ scope, p rpc.LearnListPara
 // only be reopened, and applying or rejecting a group goes through the
 // learning kept.
 func (c *Controller) learnUpdate(ctx context.Context, _ scope, p rpc.LearnUpdateParams) (any, error) {
-	if len(p.IDs) == 0 {
-		return nil, fmt.Errorf("%w: learn update needs at least one id", domain.ErrInvalid)
+	update := knowledge.LearningUpdate{IDs: p.IDs, Status: p.Status, PR: p.PR, DuplicateOf: p.DuplicateOf}
+	out, err := update.Plan(ctx, c.store)
+	if err != nil {
+		return nil, err
 	}
-	hasPR := strings.TrimSpace(p.PR) != ""
 	if p.DuplicateOf != 0 {
-		if p.Status != "" || hasPR {
-			return nil, fmt.Errorf("%w: --duplicate-of cannot be combined with --status or --pr", domain.ErrInvalid)
-		}
 		return knowledge.MarkDuplicates(ctx, c.store, p.IDs, p.DuplicateOf)
 	}
-	if p.Status == domain.LearningDuplicate {
-		return nil, fmt.Errorf("%w: use --duplicate-of <id> to mark duplicates", domain.ErrInvalid)
-	}
-	if p.Status == "" && !hasPR {
-		return nil, fmt.Errorf("%w: learn update needs --status, --pr or --duplicate-of", domain.ErrInvalid)
-	}
-	// Validate the whole batch before writing any updates.
-	out := make([]domain.Learning, 0, len(p.IDs))
-	for _, id := range p.IDs {
-		l, err := knowledge.GetLearning(ctx, c.store, id)
-		if err != nil {
-			return nil, err
-		}
-		if l.Status == domain.LearningDuplicate && p.Status != domain.LearningOpen {
-			return nil, fmt.Errorf("%w: learning %d is a duplicate of %d: update %d instead, or reopen it with --status open", domain.ErrInvalid, id, l.DuplicateOf, l.DuplicateOf)
-		}
-		if p.Status != "" {
-			l.Status = p.Status
-		}
-		if hasPR {
-			l.PR = p.PR
-		}
-		if l.Status == domain.LearningRejected && strings.TrimSpace(l.PR) == "" {
-			return nil, fmt.Errorf("%w: learning %d: rejected needs --pr", domain.ErrInvalid, id)
-		}
-		out = append(out, l)
-	}
-	merged := map[string][]int64{}
-	var prs []string
 	for i, l := range out {
 		u, err := knowledge.UpdateLearning(ctx, c.store, l.ID, l.Status, l.PR)
 		if err != nil {
 			return nil, err
 		}
 		out[i] = u
-		// memory:<id> is a local write (#592), recorded by memory.write.
-		if p.Status == domain.LearningApplied && u.PR != "" && !knowledge.IsMemoryRef(u.PR) {
-			if _, ok := merged[u.PR]; !ok {
-				prs = append(prs, u.PR)
-			}
-			merged[u.PR] = append(merged[u.PR], p.IDs[i])
-		}
 	}
-	// An applied PR merged: record the memory edit and its baseline for
-	// the curator gate (#274).
-	for _, pr := range prs {
-		if _, err := c.recordEdit(ctx, pr, merged[pr], p.MergedAt); err != nil {
-			return nil, err
+	if p.Status == domain.LearningApplied {
+		for _, group := range knowledge.MergedPRs(out) {
+			if _, err := c.recordEdit(ctx, group.PR, group.IDs, p.MergedAt); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil
@@ -177,7 +99,7 @@ func (c *Controller) learnExpire(ctx context.Context, sc scope, p rpc.LearnExpir
 	if p.OlderThan <= 0 {
 		return nil, fmt.Errorf("%w: learn expire needs --older-than, a positive duration", domain.ErrInvalid)
 	}
-	scopeName, _, err := learningFilters(p.Kind, p.Scope)
+	scopeName, _, err := knowledge.LearningFilters(p.Kind, p.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -189,46 +111,10 @@ func (c *Controller) learnExpire(ctx context.Context, sc scope, p rpc.LearnExpir
 	return rpc.LearnExpireResult{Expired: len(ls)}, nil
 }
 
-// learnScope is the narrowest scope a ticket names: its repo (from its
-// meta or its run's), else its pool, else global.
-func (c *Controller) learnScope(ctx context.Context, t domain.Ticket) string {
-	repoScope := func(t domain.Ticket) string {
-		repo := metaString(t.Meta, "github", "repo")
-		if repo == "" {
-			return ""
-		}
-		s, _ := domain.ParseScope(domain.RepoScope(repo))
-		return s
-	}
-	if s := repoScope(t); s != "" {
-		return s
-	}
-	if t.ParentID != "" {
-		if p, err := c.store.Get(ctx, t.ParentID); err == nil {
-			if s := repoScope(p); s != "" {
-				return s
-			}
-		}
-	}
-	if t.Pool != "" {
-		if s, err := domain.ParseScope(domain.PoolScope(t.Pool)); err == nil {
-			return s
-		}
-	}
-	return domain.ScopeGlobal
-}
-
 // record stores a controller learning about t. A failure only logs: a
 // learning must never fail the action that caused it.
 func (c *Controller) record(ctx context.Context, kind string, t domain.Ticket, summary, fix string) {
-	summary = clip(summary, learnSummaryMax)
-	l := domain.Learning{
-		Kind: kind, Summary: summary, Fix: clip(fix, learnSummaryMax), Scope: c.learnScope(ctx, t),
-		Ticket: t.ID, Source: domain.LearningSourceController,
-	}
-	if t.Kind == domain.KindStep || t.Kind == domain.KindTask {
-		l.Session = t.Holder
-	}
+	l := knowledge.ControllerLearning(ctx, c.store, kind, t, summary, fix)
 	if _, err := knowledge.AddLearning(ctx, c.store, l, t.Project); err != nil {
 		c.log.ErrorContext(ctx, "record learning", "ticket", t.ID, "kind", kind, "err", err)
 	}
@@ -242,21 +128,6 @@ func clip(s string, n int) string {
 	return s
 }
 
-// stepName is "<step> of <workflow> run <id>" for a run's step, else the id.
-func (c *Controller) stepName(ctx context.Context, t domain.Ticket) string {
-	sf, err := domain.DecodeFields[domain.StepFields](t)
-	if err != nil || t.Kind != domain.KindStep || sf.Step == "" {
-		return t.ID
-	}
-	wf := ""
-	if r, err := c.store.Get(ctx, t.ParentID); err == nil {
-		if rf, err := domain.DecodeFields[domain.RunFields](r); err == nil {
-			wf = rf.Workflow + " "
-		}
-	}
-	return fmt.Sprintf("step %s (%s) of %srun %s", sf.Step, t.ID, wf, t.ParentID)
-}
-
 // recordStepFailure records a failed close or a release that counts as a
 // step failure. reason is the release reason or the worker's last failed
 // report note.
@@ -264,11 +135,7 @@ func (c *Controller) recordStepFailure(ctx context.Context, t domain.Ticket, how
 	if t.Kind != domain.KindStep {
 		return
 	}
-	sf, _ := domain.DecodeFields[domain.StepFields](t)
-	s := fmt.Sprintf("%s %s (failure %d/%d)", c.stepName(ctx, t), how, sf.Failures, sf.Retries)
-	if reason = strings.TrimSpace(reason); reason != "" {
-		s += ": " + reason
-	}
+	s := knowledge.StepFailure(ctx, c.store, t, how, reason)
 	c.record(ctx, domain.LearningFailure, t, s, "")
 }
 
@@ -284,14 +151,13 @@ func failedReason(t domain.Ticket) string {
 // the review found something the step should have done. The finding is
 // the reviewer's last comment on its own ticket, when it holds one.
 func (c *Controller) recordReviewFinding(ctx context.Context, sc scope, step domain.Ticket) {
-	s := "review resumed " + c.stepName(ctx, step)
+	var id string
 	if !sc.admin {
-		if id, err := c.current(ctx, sc, ""); err == nil && id != step.ID {
-			if cs, err := store.Comments(ctx, c.store, id); err == nil && len(cs) > 0 {
-				s += ": " + cs[len(cs)-1].Body
-			}
+		if current, err := c.current(ctx, sc, ""); err == nil {
+			id = current
 		}
 	}
+	s := knowledge.ReviewFinding(ctx, c.store, step, id)
 	c.record(ctx, domain.LearningCorrection, step, s, "")
 }
 
@@ -324,7 +190,7 @@ func (c *Controller) recordRunFinding(ctx context.Context, run domain.Ticket, f 
 	}
 	subject := metaString(run.Meta, triggerPack, learnSubjectKey)
 	s := fmt.Sprintf("finding %s on %s: %s (triage run %s needs a human", signal, subject, metaString(run.Meta, triggerPack, learnDetailKey), run.ID)
-	if cause := c.runCause(ctx, run.ID, f); cause != "" {
+	if cause := knowledge.RunCause(ctx, c.store, run.ID, f, failedReason); cause != "" {
 		s += ": " + cause
 	}
 	t := run
@@ -332,30 +198,4 @@ func (c *Controller) recordRunFinding(ctx context.Context, run domain.Ticket, f 
 		t = st
 	}
 	c.record(ctx, domain.LearningFailure, t, s+")", "")
-}
-
-// runCause says why a run needs a human: its hook error, else the failure
-// note or last comment of its exhausted step.
-func (c *Controller) runCause(ctx context.Context, run string, f domain.RunFields) string {
-	if f.HookError != "" {
-		return "hook error: " + f.HookError
-	}
-	steps, err := store.Children(ctx, c.store, run)
-	if err != nil {
-		return ""
-	}
-	for _, st := range steps {
-		if !domain.StepExhausted(st) {
-			continue
-		}
-		cause := failedReason(st)
-		if cause == "" {
-			if cs, err := store.Comments(ctx, c.store, st.ID); err == nil && len(cs) > 0 {
-				cause = cs[len(cs)-1].Body
-			}
-		}
-		sf, _ := domain.DecodeFields[domain.StepFields](st)
-		return "step " + sf.Step + " failed: " + cause
-	}
-	return ""
 }

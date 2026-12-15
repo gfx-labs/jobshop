@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -55,14 +53,21 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 	if err != nil {
 		return nil, err
 	}
-	switch p.Action {
-	case rpc.DecisionApprove:
-		err = c.approveIssue(ctx, plan.Ref, plan.IssueComment)
-	case rpc.DecisionReject:
-		err = c.rejectIssue(ctx, plan.Ref, plan.IssueComment)
+	if key := plan.Ref.Linear; key != "" {
+		switch p.Action {
+		case rpc.DecisionApprove:
+			err = c.approveLinear(ctx, key, plan.IssueComment)
+		case rpc.DecisionReject:
+			err = c.rejectLinear(ctx, key, plan.IssueComment)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
+	for _, change := range plan.GitHubChanges() {
+		if err := c.githubWrite(ctx, plan.Ref.Repo, change); err != nil && (!change.AllowMissing || !github.IsNotFound(err)) {
+			return nil, err
+		}
 	}
 	if _, err := store.AddComment(ctx, c.store, sc.actor, t.ID, plan.TicketComment(c.linearIntakeState)); err != nil {
 		return nil, err
@@ -138,35 +143,8 @@ func (c *Controller) ticketUndefer(ctx context.Context, sc scope, p rpc.IDParams
 	return c.clearDefer(ctx, t, sc.actor, "by "+sc.actor)
 }
 
-// approveIssue adds target, removes proposed and comments. On Linear it
-// also moves the open sub-issues to the intake state, since the planner
-// files them in Backlog (JOB-17).
-func (c *Controller) approveIssue(ctx context.Context, ref attention.Proposal, body string) error {
-	if ref.Linear != "" {
-		return c.approveLinear(ctx, ref.Linear, body)
-	}
-	base := fmt.Sprintf("/repos/%s/issues/%d", ref.Repo, ref.Issue)
-	if err := c.githubWrite(ctx, ref.Repo, http.MethodPost, base+"/labels", map[string]any{"labels": []string{targetLabel}}); err != nil {
-		return err
-	}
-	if err := c.githubWrite(ctx, ref.Repo, http.MethodDelete, base+"/labels/"+url.PathEscape(proposedLabel), nil); err != nil && !github.IsNotFound(err) {
-		return err
-	}
-	return c.githubWrite(ctx, ref.Repo, http.MethodPost, base+"/comments", map[string]any{"body": body})
-}
-
-// rejectIssue comments and closes the issue as not planned.
-func (c *Controller) rejectIssue(ctx context.Context, ref attention.Proposal, body string) error {
-	if ref.Linear != "" {
-		return c.rejectLinear(ctx, ref.Linear, body)
-	}
-	base := fmt.Sprintf("/repos/%s/issues/%d", ref.Repo, ref.Issue)
-	if err := c.githubWrite(ctx, ref.Repo, http.MethodPost, base+"/comments", map[string]any{"body": body}); err != nil {
-		return err
-	}
-	return c.githubWrite(ctx, ref.Repo, http.MethodPatch, base, map[string]any{"state": "closed", "state_reason": "not_planned"})
-}
-
+// The planner files Linear sub-issues in Backlog. Approval moves the
+// open ones to the intake state (JOB-17).
 func (c *Controller) approveLinear(ctx context.Context, key, body string) error {
 	cl, err := c.linearClient(key)
 	if err != nil {
@@ -221,9 +199,9 @@ func (c *Controller) linearIntakeState(key string) string {
 
 // githubWrite calls the GitHub REST API as the identity covering repo,
 // else the host's gh token.
-func (c *Controller) githubWrite(ctx context.Context, repo, method, path string, body any) error {
+func (c *Controller) githubWrite(ctx context.Context, repo string, change attention.IssueChange) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	_, err := c.githubOrHost(c.config(), "", repo).Do(ctx, github.Request{Method: method, Path: path, Body: body, Route: "/repos/{repo}"})
+	_, err := c.githubOrHost(c.config(), "", repo).Do(ctx, github.Request{Method: change.Method, Path: change.Path, Body: change.Body, Route: "/repos/{repo}"})
 	return err
 }

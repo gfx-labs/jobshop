@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 type watchResult struct {
@@ -195,8 +198,9 @@ func TestReloadPublishesStateForDesk(t *testing.T) {
 	c.metrics = testMetrics(t)
 	c.poolQuarantined = map[string]string{}
 	c.configSwapped = make(chan struct{}, 1)
-	c.events = newHub(8)
-	sub, _ := c.events.add()
+	c.events = eventstream.New(8)
+	changes, _, stop := c.events.Watch()
+	defer stop()
 
 	write := func(body string) {
 		testutil.WriteText(t, filepath.Join(dir, config.FileName), "projects:\n  js: {}\nagents:\n  a: {command: x}\n"+body)
@@ -204,7 +208,7 @@ func TestReloadPublishesStateForDesk(t *testing.T) {
 	write("desk:\n  embeds:\n    - {id: a, label: A, url: \"https://a.example/\"}\n")
 	require.NoError(t, c.reload())
 	select {
-	case ev := <-sub.ch:
+	case ev := <-changes:
 		assert.Equal(t, rpc.EventKindState, ev.Kind)
 	default:
 		t.Fatal("no state event after a reload")
@@ -214,7 +218,7 @@ func TestReloadPublishesStateForDesk(t *testing.T) {
 	write("desk:\n  embeds:\n    - {id: a, label: A, url: \"javascript:alert(1)\"}\n")
 	require.Error(t, c.reload())
 	select {
-	case ev := <-sub.ch:
+	case ev := <-changes:
 		t.Fatalf("event %q after a rejected reload", ev.Kind)
 	default:
 	}

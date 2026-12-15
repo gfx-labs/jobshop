@@ -36,7 +36,7 @@ func (h hookHost) CurrentHooks() *hooks.Runtime { return h.c.live.Load().runtime
 
 func (h hookHost) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hooks.Invocation) (string, error) {
 	c := h.c
-	if !c.hookReadSetCurrent(ctx, in.ReadSet) {
+	if !hooks.ReadSetCurrent(ctx, c.store, in.ReadSet) {
 		return "superseded", nil
 	}
 	if in.Trigger == "" {
@@ -55,7 +55,7 @@ func (h hookHost) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hook
 			return "superseded", nil
 		}
 		// Before evaluation, so a run2 run without its scope runs no code.
-		return "", runScopeRecorded(fields.Automation)
+		return "", hooks.CheckRunScope(fields.Automation)
 	}
 	tr, ok := runtime.Config.Triggers[in.Trigger]
 	if !ok {
@@ -81,7 +81,7 @@ func (h hookHost) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hook
 
 func (h hookHost) CommitHook(ctx context.Context, runtime *hooks.Runtime, key string, in hooks.Invocation, journal hooks.JournalPlan) (hooks.Invocation, error) {
 	c := h.c
-	if !c.hookReadSetCurrent(ctx, in.ReadSet) {
+	if !hooks.ReadSetCurrent(ctx, c.store, in.ReadSet) {
 		return in, domain.ErrConflict
 	}
 	lc := c.live.Load()
@@ -94,7 +94,7 @@ func (h hookHost) CommitHook(ctx context.Context, runtime *hooks.Runtime, key st
 	}
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	graph, err := c.planHookActions(ctx, lc, key, in, runtime.Programs[in.Entry], plans)
+	graph, err := c.planHookActions(ctx, lc, key, in, plans)
 	if err != nil {
 		return in, err
 	}
@@ -103,7 +103,7 @@ func (h hookHost) CommitHook(ctx context.Context, runtime *hooks.Runtime, key st
 		in.Targets = append(in.Targets, ticket.ID)
 	}
 	for _, plan := range plans {
-		if existing, err := store.OpenRun(ctx, c.store, plan.params.Workflow, plan.params.Key); err == nil && !slices.Contains(in.Targets, existing.ID) {
+		if existing, err := store.OpenRun(ctx, c.store, plan.Workflow, plan.Key); err == nil && !slices.Contains(in.Targets, existing.ID) {
 			in.Targets = append(in.Targets, existing.ID)
 		}
 	}
@@ -217,16 +217,6 @@ func (h hookHost) LinearClient(_ context.Context, team string) (*linear.Client, 
 	return h.c.linearFor(cfg, names[0]), nil
 }
 
-func (c *Controller) hookReadSetCurrent(ctx context.Context, readSet map[string]int64) bool {
-	for id, revision := range readSet {
-		t, err := c.store.Get(ctx, id)
-		if err != nil || t.Revision != revision {
-			return false
-		}
-	}
-	return true
-}
-
 func (c *Controller) applyPlannedHook(ctx context.Context, key string, in hooks.Invocation) error {
 	var automation *domain.RunAutomation
 	switch {
@@ -236,7 +226,7 @@ func (c *Controller) applyPlannedHook(ctx context.Context, key string, in hooks.
 			return err
 		}
 		automation = f.Automation
-		if err := runScopeRecorded(f.Automation); err != nil {
+		if err := hooks.CheckRunScope(f.Automation); err != nil {
 			return err
 		}
 		if slices.Contains(automation.Applied, key) {
@@ -271,71 +261,8 @@ func (c *Controller) applyPlannedHook(ctx context.Context, key string, in hooks.
 			}
 		}
 	}
-	lc := c.live.Load()
-	program := lc.hooks[in.Entry]
-	if program == nil {
-		return errors.New("planned hook removed from active configuration")
-	}
-	pinned := program.Digest() == in.Digest
-	if in.Run != "" {
-		if in.RunInput == nil {
-			return errors.New("planned workflow hook has no accepted run input")
-		}
-		pinned = hooks.RunAllowed(lc.hooks, lc.cfg, in.RunInput.Workflow, in.Digest)
-	}
-	if !pinned {
-		return errors.New("planned hook manifest changed: restore the accepted configuration before applying actions")
-	}
-	// A run pin survives unrelated reloads, so recheck every pool the plan
-	// can route a ticket to or run a step in: its pool, a step's retry,
-	// script and command pools, and placements.
-	for _, ticket := range in.Plan.Tickets {
-		pools := []string{ticket.Pool}
-		if ticket.Kind == domain.KindStep {
-			var f domain.StepFields
-			if err := hooks.DecodeJSON(ticket.Fields, &f); err != nil {
-				return err
-			}
-			pools = append(pools, f.RetryPool, f.ScriptPool)
-			if f.CommandSpec != nil {
-				pools = append(pools, f.CommandSpec.Pool)
-			}
-			if f.Placement != nil {
-				for _, option := range f.Placement.Options {
-					pools = append(pools, option.Pool)
-				}
-			}
-		}
-		for _, name := range pools {
-			if name == "" {
-				continue
-			}
-			if pool, ok := lc.cfg.Pools[name]; !ok || pool.Project != ticket.Project {
-				return fmt.Errorf("planned pool %s changed: restore it before applying actions", name)
-			}
-		}
-	}
-	if err := checkPlannedTargets(lc.cfg, in, automation); err != nil {
-		return fmt.Errorf("%w: restore the accepted configuration before applying actions", err)
-	}
-	for _, ticket := range in.Plan.Tickets {
-		if ticket.Kind != domain.KindRun {
-			continue
-		}
-		var fields domain.RunFields
-		if err := hooks.DecodeJSON(ticket.Fields, &fields); err != nil {
-			return err
-		}
-		if fields.Key == "" {
-			continue
-		}
-		existing, err := store.OpenRun(ctx, c.store, fields.Workflow, fields.Key)
-		if err == nil && existing.ID != ticket.ID {
-			return errors.New("a run with the planned workflow and key was created before this batch committed")
-		}
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return err
-		}
+	if err := c.live.Load().runtime.CheckPlan(ctx, c.store, in, automation); err != nil {
+		return err
 	}
 	_, err := c.store.Apply(ctx, "automation:"+key, *in.Plan)
 	if err != nil {

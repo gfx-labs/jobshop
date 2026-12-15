@@ -49,7 +49,7 @@ func (c *Controller) finishTick(start time.Time) {
 		c.log.Info("first ticks", first...)
 	}
 	if c.events != nil {
-		c.events.publish([]rpc.Event{{Kind: rpc.EventKindSystem, System: &status, Time: status.LastTick}})
+		c.events.Publish([]rpc.Event{{Kind: rpc.EventKindSystem, System: &status, Time: status.LastTick}})
 	}
 }
 

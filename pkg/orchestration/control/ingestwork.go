@@ -33,8 +33,8 @@ func (c *Controller) ingestClaim(ctx context.Context, sc scope, p rpc.IngestClai
 	if err := requireAdmin(sc, "ingest claim"); err != nil {
 		return nil, err
 	}
-	if p.Worker == "" {
-		return nil, fmt.Errorf("%w: worker is required", domain.ErrInvalid)
+	if err := rpc.ValidWorker(p.Worker); err != nil {
+		return nil, err
 	}
 	cfg := c.config()
 	if !cfg.Ingest.External() {
@@ -61,8 +61,8 @@ func (c *Controller) ingestAdmit(ctx context.Context, sc scope, p rpc.IngestAdmi
 	if err := requireAdmin(sc, "ingest admit"); err != nil {
 		return nil, err
 	}
-	if p.Worker == "" {
-		return nil, fmt.Errorf("%w: worker is required", domain.ErrInvalid)
+	if err := rpc.ValidWorker(p.Worker); err != nil {
+		return nil, err
 	}
 	var run queue.Run
 	if err := json.Unmarshal(p.Run, &run); err != nil {

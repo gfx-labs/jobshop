@@ -614,3 +614,33 @@ func (e *Engine) pollDue(name string, tr config.Trigger) bool {
 	e.polled[name] = now
 	return true
 }
+
+// List evaluates the configured triggers and returns their status in name order.
+func (e *Engine) List(ctx context.Context, cfg *config.Config) ([]rpc.TriggerInfo, error) {
+	// Triggers are evaluated in parallel: most of the time is check
+	// commands (often gh), and one after another they made the Desk
+	// pools view take ~5s (#522). Evaluation only reads, so order does
+	// not matter.
+	trs := cfg.Triggers
+	names := slices.Sorted(maps.Keys(trs))
+	out := make([]rpc.TriggerInfo, len(names))
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() { out[i], errs[i] = e.Info(ctx, cfg, name, trs[name]) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	labels := map[string][]string{}
+	for _, in := range cfg.Instances {
+		for _, name := range in.Triggers {
+			labels[name] = in.Labels()
+		}
+	}
+	for i := range out {
+		out[i].Labels = labels[out[i].Name]
+	}
+	return out, nil
+}
