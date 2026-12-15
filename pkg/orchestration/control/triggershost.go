@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
@@ -204,53 +203,27 @@ func metaString(raw json.RawMessage, pack, key string) string {
 // fireTriggerEvent fires tr; ev is the event that fired it, nil for a
 // poll. Its fields are the event template var (empty on a poll).
 func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, key string, ev triggers.Event) (domain.Ticket, error) {
-	m := map[string]string{"name": name}
-	if key != "" {
-		// Prefixed with the trigger name so keys of different triggers
-		// do not collide in the meta filter.
-		m["key"] = name + "/" + key
-	}
-	out, _, _ := strings.Cut(key, "\n")
-	tv := map[string]any{config.CheckOutputVar: strings.TrimSpace(out), config.EventVar: ev.Vars()}
-	if r := tr.Run; r != nil {
-		vars, err := triggerRunVars(r, tv)
-		if err != nil {
-			return domain.Ticket{}, err
-		}
-		runKey, err := r.Fill(r.Key, tv)
-		if err != nil {
-			return domain.Ticket{}, fmt.Errorf("run key: %w", err)
-		}
-		run, _, err := c.startTriggerRun(ctx, cfg, rpc.RunStartParams{Workflow: r.Workflow, Vars: vars, Key: runKey}, m)
-		return run, err
-	}
-	meta, err := json.Marshal(map[string]map[string]string{triggerPack: m})
+	a, err := triggers.PlanEvent(cfg, name, tr, key, ev)
 	if err != nil {
 		return domain.Ticket{}, err
 	}
-	if tr.Command != nil {
-		return c.fireCommand(ctx, cfg, name, tr, meta, tv)
+	if a.Run != nil {
+		run, _, err := c.startTriggerRun(ctx, cfg, *a.Run, a.Meta)
+		return run, err
 	}
-	tt := *tr.Ticket
-	if key != "" {
-		tt.Body = strings.TrimSpace(tt.Body + "\n\nCheck output: " + key)
+	t, err := store.Create(ctx, c.store, "controller", a.Ticket)
+	if err != nil || a.Command == nil {
+		return t, err
 	}
-	return store.Create(ctx, c.store, "controller", store.NewTicket{
-		Project: tt.Project, Kind: domain.KindTask, Title: tt.Title, Body: tt.Body,
-		Priority: tt.Priority, Pool: tt.Pool, Labels: tt.Labels, Meta: meta,
+	// The open record holds the trigger, so the command runs outside the
+	// tick (JOB-103) and closes or flags the record when it ends. Its
+	// timeout is the command's own, logged as a failure on the record.
+	timeout := a.Command.Timeout
+	c.offGo("command\x00"+t.ID, "trigger_command", timeout+time.Minute, false, func(ctx context.Context) any {
+		c.finishCommand(ctx, name, t, a.Command.Script, timeout)
+		return nil
 	})
-}
-
-func triggerRunVars(r *config.TriggerRun, tv map[string]any) (map[string]string, error) {
-	vars := make(map[string]string, len(r.Vars))
-	for k, v := range r.Vars {
-		s, err := r.Fill(v, tv)
-		if err != nil {
-			return nil, fmt.Errorf("run var %s: %w", k, err)
-		}
-		vars[k] = s
-	}
-	return vars, nil
+	return t, nil
 }
 
 // A pre-existing run only holds this trigger if it already carries its meta.
@@ -268,88 +241,18 @@ func (c *Controller) startTriggerRun(ctx context.Context, cfg *config.Config, p 
 // the scan vars. existing is true when an open run already had that key
 // (one started by hand or by another run, JOB-33).
 func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (run domain.Ticket, existing bool, err error) {
-	key := s.KeyWith(tr.ScanKeyPrefix())
-	m := map[string]string{"name": name, "key": name + "/" + key}
-	if workflow := tr.ScanStart(s.Signal); workflow != "" {
-		// The scan checked eligibility. startRun still runs intake hooks.
-		// Dedup by the planner's key, but track cooldown by finding (JOB-211).
-		w, ok := cfg.Workflows[workflow]
-		if !ok {
-			return domain.Ticket{}, false, fmt.Errorf("start: unknown workflow %q", workflow)
-		}
-		issue := strings.ToUpper(s.Subject)
-		p := rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{w.Issue: issue}, Key: "linear-" + issue}
-		m[findingMetaKey] = s.ID()
-		return c.startTriggerRun(ctx, cfg, p, m)
-	}
-	tv := map[string]any{config.ScanSignalVar: s.Signal, config.ScanSubjectVar: s.Subject, config.ScanDetailVar: s.Detail}
-	p := rpc.RunStartParams{Workflow: tr.Run.Workflow, Key: key}
-	if tr.Run.Key != "" {
-		if p.Key, err = tr.Run.Fill(tr.Run.Key, tv); err != nil {
-			return domain.Ticket{}, false, fmt.Errorf("run key: %w", err)
-		}
-	}
-	// A finding about an issue titles its run with the issue's (JOB-133).
-	if p.Title, err = c.findingTitle(ctx, cfg, tr, s, p.Workflow, p.Key); err != nil {
+	p, m, err := triggers.PlanFinding(cfg, name, tr, s, func(workflow, key string) (string, error) {
+		return c.findingTitle(ctx, cfg, tr, s, workflow, key)
+	})
+	if err != nil {
 		return domain.Ticket{}, false, err
 	}
-	if p.Vars, err = triggerRunVars(tr.Run, tv); err != nil {
-		return domain.Ticket{}, false, err
-	}
-	// The finding rides on the run so the learning can be written when
-	// the run ends badly (JOB-224); a run that finishes done teaches nothing.
-	m[learnSignalKey], m[learnSubjectKey], m[learnDetailKey] = s.Signal, s.Subject, clip(s.Detail, 200)
-	if tr.Run.Key == "" {
-		// The #704 hold covers runs keyed on the finding. A run with its
-		// own key (pr-<n>, JOB-33) never took part: leave it out.
-		m[findingMetaKey] = s.ID()
+	if tr.ScanStart(s.Signal) == "" {
+		// The finding rides on the run so the learning can be written when
+		// the run ends badly (JOB-224); a run that finishes done teaches nothing.
+		m[learnSignalKey], m[learnSubjectKey], m[learnDetailKey] = s.Signal, s.Subject, clip(s.Detail, 200)
 	}
 	return c.startTriggerRun(ctx, cfg, p, m)
-}
-
-// commandLabel marks the record of a trigger command run.
-const commandLabel = "trigger-command"
-
-// fireCommand runs tr.Command. The run is recorded as a message ticket
-// carrying the trigger meta, so it holds the trigger while the command
-// runs and dedups its key. Success closes it; failure keeps it open as
-// needs-human with the output, so a broken command is reported once
-// and the trigger waits for a human to close it.
-func (c *Controller) fireCommand(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, meta json.RawMessage, tv map[string]any) (domain.Ticket, error) {
-	cm := tr.Command
-	script, err := config.Fill(cm.Run, tv)
-	if err != nil {
-		return domain.Ticket{}, fmt.Errorf("command: %w", err)
-	}
-	fields, err := json.Marshal(domain.MessageFields{To: questionTo, From: "controller"})
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	// A root with several projects has no default; the record only needs
-	// one to live in.
-	project := cfg.DefaultProject
-	if projects := slices.Sorted(maps.Keys(cfg.Projects)); project == "" && len(projects) > 0 {
-		project = projects[0]
-	}
-	if project == "" {
-		return domain.Ticket{}, errors.New("command: no project to record the run in")
-	}
-	t, err := store.Create(ctx, c.store, "controller", store.NewTicket{
-		Project: project, Kind: domain.KindMessage, Title: "Trigger " + name + ": command",
-		Body: "```\n" + script + "\n```\n", Labels: []string{commandLabel}, Meta: meta, Fields: fields,
-	})
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	// The open record holds the trigger, so the command runs outside the
-	// tick (JOB-103) and closes or flags the record when it ends. Its
-	// timeout is the command's own, logged as a failure on the record.
-	timeout := config.Duration(cm.Timeout, time.Minute)
-	c.offGo("command\x00"+t.ID, "trigger_command", timeout+time.Minute, false, func(ctx context.Context) any {
-		c.finishCommand(ctx, name, t, script, timeout)
-		return nil
-	})
-	return t, nil
 }
 
 // finishCommand runs a trigger command and closes its record, or marks
@@ -405,31 +308,5 @@ func (c *Controller) triggerList(ctx context.Context, sc scope, _ struct{}) (any
 	if err := c.requireGrant(sc, "trigger-list", "trigger list"); err != nil {
 		return nil, err
 	}
-	// Triggers are evaluated in parallel: most of the time is check
-	// commands (often gh), and one after another they made the Desk
-	// pools view take ~5s (#522). Evaluation only reads, so order does
-	// not matter.
-	cfg := c.config()
-	trs := cfg.Triggers
-	names := slices.Sorted(maps.Keys(trs))
-	out := make([]rpc.TriggerInfo, len(names))
-	errs := make([]error, len(names))
-	var wg sync.WaitGroup
-	for i, name := range names {
-		wg.Go(func() { out[i], errs[i] = c.triggerEngine().Info(ctx, cfg, name, trs[name]) })
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	labels := map[string][]string{}
-	for _, in := range cfg.Instances {
-		for _, name := range in.Triggers {
-			labels[name] = in.Labels()
-		}
-	}
-	for i := range out {
-		out[i].Labels = labels[out[i].Name]
-	}
-	return out, nil
+	return c.triggerEngine().List(ctx, c.config())
 }
