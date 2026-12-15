@@ -3,7 +3,7 @@
 [cmd/jobshop](../cmd/jobshop) wires the CLI to the controller. The CLI,
 controller and session host run as separate processes of the same binary.
 The controller owns ticket writes. A CLI command talks to a socket rather
-than opening the database.
+than opening the database. See [controller ownership](notes/1454-controller-ownership.md) for package boundaries.
 
 ## Follow a request
 

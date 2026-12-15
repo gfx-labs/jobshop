@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 
@@ -101,11 +100,7 @@ func (c *Controller) repinRun(ctx context.Context, actor string, t domain.Ticket
 	next.OnStart, next.OnStepCompleted, next.Digest = w.OnStart, w.OnStepCompleted, pin
 	next.Scope = lc.cfg.HookScope("workflows." + f.Workflow)
 	f.Automation = &next
-	b, err := json.Marshal(f)
-	if err != nil {
-		return t, f, err
-	}
-	t, err = c.store.Update(ctx, actor, t.ID, store.Update{Fields: b, IfRevision: t.Revision})
+	t, err := c.writeRunFields(ctx, actor, t, f, "")
 	if err != nil {
 		return t, f, err
 	}

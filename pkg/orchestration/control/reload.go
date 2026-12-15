@@ -104,10 +104,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 	defer func() {
 		if err == nil {
 			// Non-blocking: the watcher re-syncs its paths once per burst.
-			select {
-			case c.configSwapped <- struct{}{}:
-			default:
-			}
+			notify(c.configSwapped)
 		}
 	}()
 	start := time.Now()

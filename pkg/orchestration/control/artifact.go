@@ -45,20 +45,15 @@ func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.Artifa
 	}
 	am := rpc.ArtifactMeta{Session: sc.session, Pool: sc.pool}
 	project := sc.project
-	var src *domain.Ticket
 	if p.Ticket != "" || !sc.admin {
-		id, err := c.current(ctx, sc, p.Ticket)
-		if err != nil {
-			return nil, err
-		}
-		t, err := c.store.Get(ctx, id)
+		t, err := c.currentTicket(ctx, sc, p.Ticket)
 		if err != nil {
 			return nil, err
 		}
 		if !sc.admin && t.Project != sc.project {
 			return nil, forbidden("session is scoped to project %s", sc.project)
 		}
-		src, project, am.Ticket = &t, t.Project, t.ID
+		project, am.Ticket = t.Project, t.ID
 		if t.Pool != "" {
 			am.Pool = t.Pool
 		}
@@ -118,11 +113,11 @@ func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.Artifa
 		_ = os.RemoveAll(c.artifactDir(id))
 		return nil, err
 	}
-	if src != nil {
-		if err := store.AddEdge(ctx, c.store, sc.actor, domain.Edge{From: t.ID, To: src.ID, Kind: domain.EdgeTracks}); err != nil {
+	if am.Ticket != "" {
+		if err := store.AddEdge(ctx, c.store, sc.actor, domain.Edge{From: t.ID, To: am.Ticket, Kind: domain.EdgeTracks}); err != nil {
 			return nil, err
 		}
-		if _, err := store.AddComment(ctx, c.store, sc.actor, src.ID, "artifact delivered: "+t.ID+" "+title); err != nil {
+		if _, err := store.AddComment(ctx, c.store, sc.actor, am.Ticket, "artifact delivered: "+t.ID+" "+title); err != nil {
 			return nil, err
 		}
 	}
@@ -166,7 +161,7 @@ func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	var allowed []string
+	var sessionDir string
 	if !sc.admin {
 		st, err := c.store.Get(ctx, sc.session)
 		if err != nil {
@@ -174,8 +169,8 @@ func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string
 		}
 		// The session dir holds the worktree (work/). A pool dir without a
 		// repo is shared by sessions, so it is not the session's own.
-		if r, err := filepath.EvalSymlinks(c.root.SessionDir(st.ID)); err == nil {
-			allowed = append(allowed, r)
+		if dir, err := filepath.EvalSymlinks(c.root.SessionDir(st.ID)); err == nil {
+			sessionDir = dir
 		}
 	}
 	var out []artifactFile
@@ -188,7 +183,7 @@ func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string
 		if err != nil {
 			return nil, fmt.Errorf("%w: attachment %s: %w", domain.ErrInvalid, p, err)
 		}
-		if !sc.admin && !slices.ContainsFunc(allowed, func(d string) bool { return sandbox.Within(resolved, d) }) {
+		if !sc.admin && (sessionDir == "" || !sandbox.Within(resolved, sessionDir)) {
 			return nil, forbidden("attachment %s is outside the session dir", p)
 		}
 		fi, err := os.Stat(resolved)
@@ -216,7 +211,7 @@ func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string
 
 // validArtifactName is a plain file name Desk can serve by name.
 func validArtifactName(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.HasPrefix(name, ".") &&
+	return name != "" && !strings.HasPrefix(name, ".") &&
 		!strings.ContainsAny(name, "/\\\x00") && len(name) <= 255
 }
 
@@ -276,10 +271,7 @@ func artifactOf(t domain.Ticket) (rpc.ArtifactMeta, bool) {
 	if !slices.Contains(t.Labels, artifactLabel) || t.Kind != domain.KindMessage {
 		return am, false
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(t.Meta, &m) == nil {
-		_ = json.Unmarshal(m[artifactMetaPack], &am)
-	}
+	_ = json.Unmarshal(domain.MetaMap(t.Meta)[artifactMetaPack], &am)
 	return am, true
 }
 
@@ -384,21 +376,12 @@ const artifactPruneEvery = time.Hour
 // pruneArtifacts deletes attachments of artifacts acked longer than
 // artifacts.retention ago and marks their files pruned. The ticket stays.
 func (c *Controller) pruneArtifacts(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if now.Sub(c.artifactsPrunedAt) < artifactPruneEvery {
+	now, due := c.pruneDue(&c.artifactsPrunedAt, artifactPruneEvery)
+	if !due {
 		return
 	}
-	c.artifactsPrunedAt = now
 	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.RetentionDuration()))
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "artifact prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "artifacts pruned", "artifacts", n)
-	}
+	c.logPrune(ctx, "artifact prune", "artifacts pruned", "artifacts", int64(n), err)
 }
 
 func (c *Controller) pruneArtifactsBefore(ctx context.Context, cutoff time.Time) (int, error) {
@@ -421,35 +404,11 @@ func (c *Controller) pruneArtifactsBefore(ctx context.Context, cutoff time.Time)
 		for i := range am.Files {
 			am.Files[i].Pruned = true
 		}
-		if err := c.setArtifactMeta(ctx, t.ID, am); err != nil {
+		if _, err := c.setPackMeta(ctx, "controller", t.ID, artifactMetaPack, am); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		n++
 	}
 	return n, errors.Join(errs...)
-}
-
-// setArtifactMeta replaces meta.artifact, keeping other packs.
-func (c *Controller) setArtifactMeta(ctx context.Context, id string, am rpc.ArtifactMeta) error {
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		m := map[string]json.RawMessage{}
-		if len(t.Meta) > 0 {
-			_ = json.Unmarshal(t.Meta, &m)
-		}
-		m[artifactMetaPack], _ = json.Marshal(am)
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		_, err = c.store.Update(ctx, "controller", id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return err
-	}
 }

@@ -101,6 +101,14 @@ func (c *Controller) current(ctx context.Context, sc scope, id string) (string, 
 	return "", fmt.Errorf("%w: session holds %d tickets; pass an id", domain.ErrInvalid, len(held))
 }
 
+func (c *Controller) currentTicket(ctx context.Context, sc scope, id string) (domain.Ticket, error) {
+	id, err := c.current(ctx, sc, id)
+	if err != nil {
+		return domain.Ticket{}, err
+	}
+	return c.store.Get(ctx, id)
+}
+
 func claimOf(t domain.Ticket) store.Claim {
 	return store.Claim{TicketID: t.ID, Holder: t.Holder, Fence: t.Fence, LeaseUntil: t.LeaseUntil}
 }
@@ -201,20 +209,15 @@ func (c *Controller) create(ctx context.Context, sc scope, p rpc.CreateParams) (
 }
 
 func (c *Controller) show(ctx context.Context, sc scope, p rpc.IDParams) (any, error) {
-	id, err := c.current(ctx, sc, p.ID)
+	t, err := c.currentTicket(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
 	}
-	var r rpc.ShowResult
-	if r.Ticket, err = c.store.Get(ctx, id); err != nil {
-		return nil, err
-	}
-	th, err := c.store.Thread(ctx, id, store.AllParts)
+	th, err := c.store.Thread(ctx, t.ID, store.AllParts)
 	if err != nil {
 		return nil, err
 	}
-	r.Edges, r.Comments, r.History = th.Edges, th.Comments, th.History
-	return r, nil
+	return rpc.ShowResult{Ticket: t, Edges: th.Edges, Comments: th.Comments, History: th.History}, nil
 }
 
 func (c *Controller) list(ctx context.Context, sc scope, p rpc.ListParams) (any, error) {
@@ -364,7 +367,7 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 		counted := t
 		counted.Resolution = domain.ResolutionRequestChanges
 		c.countClose(ctx, counted)
-		c.checkRun(ctx, cfg, t.ParentID)
+		c.reconcileParents(ctx, cfg, t.ParentID)
 		return t, nil
 	}
 	if strings.TrimSpace(p.Comment) != "" {
@@ -430,9 +433,9 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 		c.recordStepFailure(ctx, t, "closed failed", failedReason(t))
 	}
 	if t.Kind == domain.KindStep && t.ParentID != "" {
-		c.checkRun(ctx, cfg, t.ParentID)
+		c.reconcileParents(ctx, cfg, t.ParentID)
 		// The steps after this one may be ready now (JOB-193). Not in
-		// checkRun: sweepRuns calls that every pass.
+		// reconcileParents: sweepRuns calls that every pass.
 		if domain.StepFinished(t) {
 			c.wakePass()
 		}
@@ -598,8 +601,8 @@ func (c *Controller) claim(ctx context.Context, sc scope, p rpc.ClaimParams) (an
 	}
 	c.metrics.Claims.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.Ticket.Pool)))
 	if r.Ticket.Kind == domain.KindStep && r.Ticket.ParentID != "" {
-		c.noteExistingPRs(ctx, r.Ticket, true)  // JOB-219
-		c.runBatchEvent(ctx, r.Ticket.ParentID) // a batch is running once a member step is claimed
+		c.noteExistingPRs(ctx, r.Ticket, true) // JOB-219
+		c.runChanged(ctx, r.Ticket.ParentID)   // a batch is running once a member step is claimed
 	}
 	return r, nil
 }
@@ -978,10 +981,7 @@ func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams
 	if !r.inTurn.Load() {
 		return rpc.SessionCancelResult{ID: p.ID}, nil
 	}
-	select {
-	case r.cancelNow <- struct{}{}:
-	default:
-	}
+	notify(r.cancelNow)
 	c.log.InfoContext(ctx, "session cancel requested", "session", p.ID)
 	return rpc.SessionCancelResult{ID: p.ID, Cancelled: true}, nil
 }

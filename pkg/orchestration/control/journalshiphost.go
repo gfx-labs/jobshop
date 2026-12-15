@@ -21,9 +21,6 @@ func (c *Controller) shipper() *ship.Shipper {
 	return c.ship
 }
 
-// pumpJournal ships journals until the controller stops.
-func (c *Controller) pumpJournal() { c.shipper().Run(c.ctx) }
-
 // journalHost provides the reads shared by shipping and compression.
 type journalHost struct{ c *Controller }
 

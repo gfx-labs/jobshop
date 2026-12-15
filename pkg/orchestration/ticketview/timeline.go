@@ -1,12 +1,16 @@
-package control
+package ticketview
 
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -51,16 +55,16 @@ type tlDiff struct {
 }
 
 // humanLabels put a ticket on hold for a person.
-var humanLabels = []string{needsHumanLabel, questionLabel, proposedLabel}
+var humanLabels = []string{triggers.NeedsHumanLabel, attention.QuestionLabel, attention.ProposedLabel}
 
-// ticketTimeline returns the bars, nesting and arrows of the graph around
+// Timeline returns the bars, nesting and arrows of the graph around
 // a ticket.
-func (c *Controller) ticketTimeline(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
+func (c *View) Timeline(ctx context.Context, sc Scope, p rpc.GraphParams) (any, error) {
 	g, threads, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err
 	}
-	return buildTimeline(c.config(), g, threads, c.now(), c.sessionBusy), nil
+	return buildTimeline(c.Config(), g, threads, c.Now(), c.Busy), nil
 }
 
 // buildTimeline replays each node's history into a row. busy reports whether
@@ -75,7 +79,7 @@ func buildTimeline(cfg *config.Config, g rpc.GraphResult, threads map[string]sto
 			continue
 		}
 		tickets[n.ID] = n.Ticket
-		row := timelineRow(cfg, n.Ticket, threads[n.ID], now, busy)
+		row := TimelineRow(cfg, n.Ticket, threads[n.ID], now, busy)
 		rows[n.ID] = &row
 	}
 	// Nesting: parent_id first, else the ticket whose holder created it.
@@ -90,25 +94,19 @@ func buildTimeline(cfg *config.Config, g rpc.GraphResult, threads map[string]sto
 			}
 		}
 	}
-	kids := map[string][]string{}
-	var roots []string
-	for _, n := range g.Nodes {
-		if rows[n.ID] == nil {
-			continue
-		}
-		if p, ok := parent[n.ID]; ok {
-			kids[p] = append(kids[p], n.ID)
-		} else {
-			roots = append(roots, n.ID)
-		}
-	}
-	byAge := func(a, b string) int {
+	// One age order for roots, siblings and any cycles left after the walk.
+	ids := slices.SortedFunc(maps.Keys(rows), func(a, b string) int {
 		if d := rows[a].CreatedAt.Compare(rows[b].CreatedAt); d != 0 {
 			return d
 		}
 		return strings.Compare(a, b)
+	})
+	kids := map[string][]string{}
+	for _, id := range ids {
+		if p, ok := parent[id]; ok {
+			kids[p] = append(kids[p], id)
+		}
 	}
-	slices.SortFunc(roots, byAge)
 	seen := map[string]bool{}
 	var walk func(id string, depth int)
 	walk = func(id string, depth int) {
@@ -119,49 +117,38 @@ func buildTimeline(cfg *config.Config, g rpc.GraphResult, threads map[string]sto
 		row := rows[id]
 		row.Depth, row.Parent = depth, parent[id]
 		out.Rows = append(out.Rows, *row)
-		slices.SortFunc(kids[id], byAge)
 		for _, k := range kids[id] {
 			walk(k, depth+1)
 		}
 	}
-	for _, id := range roots {
-		walk(id, 0)
-	}
-	// A cycle of created-by links has no root: list those flat.
-	var rest []string
-	for id := range rows {
-		if !seen[id] {
-			rest = append(rest, id)
+	for _, id := range ids {
+		if _, nested := parent[id]; !nested {
+			walk(id, 0)
 		}
 	}
-	slices.SortFunc(rest, byAge)
-	for _, id := range rest {
+	for _, id := range ids {
 		walk(id, 0)
 	}
 
 	seenArrow := map[rpc.TimelineArrow]bool{}
-	add := func(a rpc.TimelineArrow) {
-		if !seenArrow[a] {
-			seenArrow[a] = true
-			out.Arrows = append(out.Arrows, a)
-		}
-	}
 	for _, r := range g.Relations {
-		blocker, blocked := tickets[r.To], tickets[r.From]
 		if rows[r.To] == nil || rows[r.From] == nil {
 			continue
 		}
-		a := rpc.TimelineArrow{From: blocker.ID, To: blocked.ID, Kind: r.Kind}
+		a := rpc.TimelineArrow{From: r.To, To: r.From, Kind: r.Kind}
 		switch r.Kind {
 		case "blocks", "waits_for":
-			a.State = arrowState(blocker, rows[blocked.ID].Started)
+			a.State = arrowState(tickets[r.To], rows[r.From].Started)
 		case "wait":
 			a.State = r.State
 		case "tracks":
 		default:
 			continue
 		}
-		add(a)
+		if !seenArrow[a] {
+			seenArrow[a] = true
+			out.Arrows = append(out.Arrows, a)
+		}
 	}
 	return out
 }
@@ -204,7 +191,8 @@ type tlBuilder struct {
 	marks    []rpc.TimelineMarker
 }
 
-func timelineRow(cfg *config.Config, t domain.Ticket, th store.Thread, now time.Time, busy func(string) bool) rpc.TimelineRow {
+// TimelineRow renders state changes and turns for one ticket.
+func TimelineRow(cfg *config.Config, t domain.Ticket, th store.Thread, now time.Time, busy func(string) bool) rpc.TimelineRow {
 	row := rpc.TimelineRow{
 		ID: t.ID, Kind: t.Kind, Title: t.Title, Pool: t.Pool, Status: t.Status, Resolution: t.Resolution,
 		CreatedAt: t.CreatedAt, ClosedAt: t.ClosedAt, Segments: []rpc.TimelineSegment{}, Markers: []rpc.TimelineMarker{},
@@ -310,7 +298,7 @@ func timelineRow(cfg *config.Config, t domain.Ticket, th store.Thread, now time.
 	row.Segments = withTurns(b.segs, turnRows, end, busy)
 	row.Markers = append(row.Markers, b.marks...)
 	row.Markers = append(row.Markers, commentMarkers(th.Comments)...)
-	row.Markers = append(row.Markers, newestEvents(events)...)
+	row.Markers = append(row.Markers, events[max(0, len(events)-maxEventMarkers):]...)
 	slices.SortStableFunc(row.Markers, func(a, c rpc.TimelineMarker) int { return a.At.Compare(c.At) })
 	return row
 }
@@ -358,38 +346,27 @@ func eventMarker(h store.HistoryEntry, d tlDiff) (rpc.TimelineMarker, bool) {
 	return m, true
 }
 
-// newestEvents keeps the newest maxEventMarkers of events, in time order.
-func newestEvents(events []rpc.TimelineMarker) []rpc.TimelineMarker {
-	if len(events) > maxEventMarkers {
-		return events[len(events)-maxEventMarkers:]
-	}
-	return events
-}
-
 // commentMarkers are the ticks for comments (the newest maxCommentMarkers)
 // and for the PR a step announced.
 func commentMarkers(comments []domain.Comment) []rpc.TimelineMarker {
 	var out []rpc.TimelineMarker
-	for _, cm := range comments {
+	remaining := maxCommentMarkers
+	for _, cm := range slices.Backward(comments) {
 		if m := stepPRComment.FindStringSubmatch(cm.Body); m != nil {
 			out = append(out, rpc.TimelineMarker{At: cm.CreatedAt, Kind: rpc.MarkerPR, Label: "PR opened", Actor: cm.Author, URL: m[1], Comment: cm.ID})
 			continue
 		}
+		if remaining == 0 {
+			continue // older PR announcements still get markers
+		}
+		remaining--
 		first, _, _ := strings.Cut(strings.TrimSpace(cm.Body), "\n")
 		if r := []rune(first); len(r) > 80 {
 			first = string(r[:79]) + "…"
 		}
 		out = append(out, rpc.TimelineMarker{At: cm.CreatedAt, Kind: rpc.MarkerComment, Label: first, Actor: cm.Author, Comment: cm.ID})
 	}
-	n := 0
-	for i := len(out) - 1; i >= 0; i-- {
-		if out[i].Kind != rpc.MarkerComment {
-			continue
-		}
-		if n++; n > maxCommentMarkers {
-			out = slices.Delete(out, i, i+1)
-		}
-	}
+	slices.Reverse(out)
 	return out
 }
 

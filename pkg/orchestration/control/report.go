@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,7 +28,6 @@ const (
 	resolutionAnswered = question.Resolution
 	answerTitlePrefix  = question.AnswerTitlePrefix
 	questionTo         = question.To
-	maxQuestionContext = question.MaxContext
 )
 
 // reportMeta is meta.report on a reported ticket.
@@ -83,8 +81,8 @@ func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (
 	if q == "" && (strings.TrimSpace(p.Context) != "" || len(p.Options) > 0) {
 		return nil, fmt.Errorf("%w: context and options go with a question", domain.ErrInvalid)
 	}
-	if len(p.Context) > maxQuestionContext {
-		return nil, fmt.Errorf("%w: context is over %d bytes", domain.ErrInvalid, maxQuestionContext)
+	if len(p.Context) > question.MaxContext {
+		return nil, fmt.Errorf("%w: context is over %d bytes", domain.ErrInvalid, question.MaxContext)
 	}
 	opts, err := question.Options(p.Options)
 	if err != nil {
@@ -112,7 +110,7 @@ func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (
 			c.threadQuestion(ctx, qt, qm)
 		}
 	}
-	if t, err = c.setReport(ctx, sc.actor, id, rm); err != nil {
+	if t, err = c.setPackMeta(ctx, sc.actor, id, reportMetaPack, rm); err != nil {
 		return nil, err
 	}
 	if _, err := store.AddComment(ctx, c.store, sc.actor, id, reportComment(rm, p.Question)); err != nil {
@@ -171,31 +169,6 @@ func reportComment(rm reportMeta, question string) string {
 	return s
 }
 
-// setReport replaces meta.report, keeping the other packs, conditional on
-// the revision read.
-func (c *Controller) setReport(ctx context.Context, actor, id string, rm reportMeta) (domain.Ticket, error) {
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return t, err
-		}
-		m := map[string]json.RawMessage{}
-		if len(t.Meta) > 0 {
-			_ = json.Unmarshal(t.Meta, &m)
-		}
-		m[reportMetaPack], _ = json.Marshal(rm)
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return t, err
-		}
-		t, err = c.store.Update(ctx, actor, id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return t, err
-	}
-}
-
 // reportOf is the ticket's last report, if any.
 func reportOf(t domain.Ticket) (reportMeta, bool) {
 	var m map[string]json.RawMessage
@@ -211,10 +184,7 @@ func reportOf(t domain.Ticket) (reportMeta, bool) {
 // it is not an orphan; a human answers through the gateway or
 // `jobshop answer`.
 func (c *Controller) fileQuestion(ctx context.Context, sc scope, t domain.Ticket, q, qctx string, opts []domain.QuestionOption) (domain.Ticket, error) {
-	meta := map[string]json.RawMessage{}
-	if len(t.Meta) > 0 {
-		_ = json.Unmarshal(t.Meta, &meta)
-	}
+	meta := domain.MetaMap(t.Meta)
 	delete(meta, reportMetaPack)
 	delete(meta, "gateway")
 	delete(meta, runMetaPack) // a step's run link would make it look like a run escalation
@@ -305,25 +275,19 @@ func (c *Controller) answerQuestion(ctx context.Context, sc scope, p rpc.AnswerP
 	}
 	if qm.Session != "" {
 		if s, err := c.store.Get(ctx, qm.Session); err == nil && s.Status != domain.StatusClosed {
-			fields, err := json.Marshal(domain.MessageFields{To: s.ID, From: from})
+			m, err := c.notifySession(ctx, sc.actor, store.NewTicket{
+				Project: s.Project, Title: fmt.Sprintf(answerTitlePrefix+"%s on %s", qt.ID, qm.Ticket), Body: text,
+			}, domain.MessageFields{To: s.ID, From: from})
 			if err != nil {
 				return nil, err
 			}
-			m, err := store.Create(ctx, c.store, sc.actor, store.NewTicket{
-				Project: s.Project, Kind: domain.KindMessage,
-				Title: fmt.Sprintf(answerTitlePrefix+"%s on %s", qt.ID, qm.Ticket), Body: text, Fields: fields,
-			})
-			if err != nil {
-				return nil, err
-			}
-			c.wakeRunner(s.ID)
 			res.Message = &m
 		}
 	}
 	if t, err := c.store.Get(ctx, qm.Ticket); err == nil && t.Status != domain.StatusClosed {
 		if rm, ok := reportOf(t); ok && rm.Question == qt.ID {
-			rm.State, rm.Note, rm.Question, rm.Until, rm.By, rm.At = rpc.ReportProgress, "question "+qt.ID+" answered", "", "", sc.actor, c.now().UTC()
-			if _, err := c.setReport(ctx, sc.actor, t.ID, rm); err != nil {
+			rm = reportMeta{State: rpc.ReportProgress, Note: "question " + qt.ID + " answered", By: sc.actor, At: c.now().UTC()}
+			if _, err := c.setPackMeta(ctx, sc.actor, t.ID, reportMetaPack, rm); err != nil {
 				return nil, err
 			}
 			if slices.Contains(t.Labels, blockedLabel) {

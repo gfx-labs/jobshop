@@ -2,11 +2,15 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"math"
+	"strconv"
+	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/prcheck"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 // backfillGitHubRepo adds meta.github.repo to runs created before work
@@ -23,34 +27,12 @@ func (c *Controller) backfillGitHubRepo(ctx context.Context) error {
 	}
 	n := 0
 	for _, run := range runs {
-		if !needsRepo(run.Meta) {
-			continue
-		}
-		f, err := domain.DecodeFields[domain.RunFields](run)
-		if err != nil {
-			continue
-		}
-		repo := cfg.Workflows[f.Workflow].Repo
-		if repo == "" {
-			continue
-		}
-		related := []domain.Ticket{run}
-		steps, err := store.Children(ctx, c.store, run.ID)
+		updates, err := prcheck.RepoBackfill(ctx, c.store, cfg, run)
 		if err != nil {
 			return err
 		}
-		related = append(related, steps...)
-		esc, err := c.store.List(ctx, store.Filter{MetaPack: runMetaPack, MetaKey: "id", MetaValue: run.ID})
-		if err != nil {
-			return err
-		}
-		related = append(related, esc...)
-		for _, t := range related {
-			mb, ok := withRepo(t.Meta, repo)
-			if !ok {
-				continue
-			}
-			if _, err := c.store.Update(ctx, "controller", t.ID, store.Update{Meta: mb, IfRevision: t.Revision}); err != nil {
+		for _, t := range updates {
+			if _, err := c.store.Update(ctx, "controller", t.ID, store.Update{Meta: t.Meta, IfRevision: t.Revision}); err != nil {
 				c.log.WarnContext(ctx, "backfill github repo", "ticket", t.ID, "err", err)
 				continue
 			}
@@ -63,23 +45,68 @@ func (c *Controller) backfillGitHubRepo(ctx context.Context) error {
 	return nil
 }
 
-// needsRepo reports whether meta has a github object without a repo.
-func needsRepo(meta json.RawMessage) bool {
-	_, ok := withRepo(meta, "x/x")
-	return ok
+// existingPRTimeout bounds the PR list read, which runs inside the claim,
+// comment or close call.
+const existingPRTimeout = 20 * time.Second
+
+// noteExistingPRs comments on implement step the PRs that name its issue.
+// atClaim is true at the claim, which comments even when there are none (so
+// the agent can tell the check ran); at a PR record it comments only when
+// a PR from another session exists.
+func (c *Controller) noteExistingPRs(ctx context.Context, step domain.Ticket, atClaim bool) {
+	run, ref, ok := prcheck.ImplementIssue(ctx, c.store, step)
+	if !ok {
+		return
+	}
+	lister, ok := c.activitySource().(github.PullLister)
+	if !ok {
+		c.log.DebugContext(ctx, "existing PR check: no PR source", "step", step.ID)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, existingPRTimeout)
+	defer cancel()
+	text, err := prcheck.Existing(ctx, c.store, lister, run, ref, atClaim)
+	if err != nil {
+		c.log.WarnContext(ctx, "existing PR check", "step", step.ID, "repo", ref.Repo, "err", err)
+		return
+	}
+	if text != "" {
+		c.commentOnce(ctx, step.ID, text)
+	}
 }
 
-// withRepo sets meta.github.repo when meta.github exists and has none.
-func withRepo(meta json.RawMessage, repo string) (json.RawMessage, bool) {
-	var m map[string]map[string]any
-	if len(meta) == 0 || json.Unmarshal(meta, &m) != nil {
-		return nil, false
+// notePRRecorded runs the check after body, a comment on step, linked a PR
+// in the run's repo.
+func (c *Controller) notePRRecorded(ctx context.Context, step domain.Ticket, body string) {
+	if len(github.PRRefs(body)) == 0 {
+		return
 	}
-	g, ok := m["github"]
-	if !ok || g["repo"] != nil {
-		return nil, false
+	c.noteExistingPRs(ctx, step, false)
+}
+
+func (c *Controller) rebaseResolution(ctx context.Context, step domain.Ticket) (string, string) {
+	src, _ := c.activitySource().(github.PullSource)
+	return prcheck.RebaseResolution(ctx, c.store, src, c.log, step)
+}
+
+// checkReverts looks at newly seen merge items and records a correction
+// for each revert of a pr-work PR. Errors only log: the feed goes on.
+func (c *Controller) checkReverts(ctx context.Context, src github.PullSource, items []rpc.ActivityItem) {
+	for _, it := range items {
+		if it.Source != rpc.ActivityGitHub || it.Kind != "merge" || it.Ref == "" {
+			continue
+		}
+		n, err := strconv.Atoi(it.Ref)
+		if err != nil {
+			continue
+		}
+		correction, err := prcheck.Revert(ctx, c.store, src, it.Repo, n)
+		if err != nil {
+			c.log.WarnContext(ctx, "revert check", "repo", it.Repo, "pr", n, "err", err)
+			continue
+		}
+		if correction != nil {
+			c.record(ctx, domain.LearningCorrection, correction.Run, correction.Summary, correction.Fix)
+		}
 	}
-	g["repo"] = repo
-	mb, err := json.Marshal(m)
-	return mb, err == nil
 }

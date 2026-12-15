@@ -1,6 +1,7 @@
-package control
+package ticketview
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,20 +17,16 @@ import (
 )
 
 // ghLink matches GitHub issue and PR URLs in ticket bodies and comments.
-var ghLink = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+`)
+var ghLink = regexp.MustCompile(githubLinkPattern)
 
 const defaultTraceDepth = 5
 
-// trace builds the chain from a ticket: its trigger, holders, links, and the
+// Trace builds the chain from a ticket: its trigger, holders, links, and the
 // tickets it led to. A child is a ticket whose parent is this one, or one a
 // holder session created while it held this ticket. The second rule is what
 // connects a plan ticket to the dev tickets its planner filed.
-func (c *Controller) trace(ctx context.Context, sc scope, p rpc.TraceParams) (any, error) {
-	id, err := c.current(ctx, sc, p.ID)
-	if err != nil {
-		return nil, err
-	}
-	id, err = c.traceReference(ctx, sc, id)
+func (c *View) Trace(ctx context.Context, sc Scope, p rpc.TraceParams) (any, error) {
+	id, err := c.traceReference(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -41,75 +38,77 @@ func (c *Controller) trace(ctx context.Context, sc scope, p rpc.TraceParams) (an
 	return c.traceNode(ctx, id, depth, seen)
 }
 
-// traceReference resolves external references without guessing between roots.
-func (c *Controller) traceReference(ctx context.Context, sc scope, ref string) (string, error) {
-	if _, err := c.store.Get(ctx, ref); err == nil {
+// traceReference resolves the current ticket, an id or an external reference
+// without guessing between roots.
+func (c *View) traceReference(ctx context.Context, sc Scope, ref string) (string, error) {
+	ref, err := sc.Current(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	if _, err := c.Store.Get(ctx, ref); err == nil {
 		return ref, nil
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return "", err
 	}
 	filter := store.Filter{Limit: 10001}
 	var prReference *regexp.Regexp
-	if !sc.admin {
-		filter.Project = sc.project
+	if !sc.Admin {
+		filter.Project = sc.Project
 	}
-	if !strings.Contains(ref, "#") {
+	repo, number, github := strings.Cut(ref, "#")
+	if !github {
 		filter.MetaPack, filter.MetaKey, filter.MetaValue = "linear", "issue", strings.ToUpper(ref)
 	} else {
 		filter.Query = ref
-		repo, number, _ := strings.Cut(ref, "#")
 		pattern := regexp.QuoteMeta(repo)
 		if !strings.Contains(repo, "/") {
 			pattern = `[\w.-]+/` + pattern
 		}
 		prReference = regexp.MustCompile(`(?i)(?:^|[^\w./-])` + pattern + `(?:#|/pull/|/issues/)` + regexp.QuoteMeta(number) + `(?:$|[^0-9])`)
 	}
-	tickets, err := c.store.List(ctx, filter)
+	tickets, err := c.Store.List(ctx, filter)
 	if err != nil {
 		return "", err
 	}
 	if len(tickets) > 10000 {
 		return "", fmt.Errorf("%w: reference search is too broad, use a ticket id", domain.ErrInvalid)
 	}
-	roots := map[string]bool{}
+	var root string
 	for _, t := range tickets {
-		if strings.Contains(ref, "#") {
+		if github {
 			var m struct {
 				GitHub map[string]any `json:"github"`
 			}
 			_ = json.Unmarshal(t.Meta, &m)
-			repo, number, _ := strings.Cut(ref, "#")
 			actual := fmt.Sprint(m.GitHub["repo"])
-			matchesRepo := strings.EqualFold(repo, actual) || strings.EqualFold(repo, strings.TrimPrefix(actual, strings.Split(actual, "/")[0]+"/"))
+			_, name, qualified := strings.Cut(actual, "/")
+			matchesRepo := strings.EqualFold(repo, actual) || qualified && strings.EqualFold(repo, name)
 			matchesNumber := number == fmt.Sprint(m.GitHub["pr"]) || number == fmt.Sprint(m.GitHub["issue"])
 			if (!matchesRepo || !matchesNumber) && !prReference.MatchString(t.Title+"\n"+t.Body) {
 				continue
 			}
 		}
-		root := t.ID
-		if t.Kind == domain.KindStep && t.ParentID != "" {
-			root = t.ParentID
+		candidate := domain.MetaString(t.Meta, domain.MetaRun, "id")
+		if candidate == "" {
+			candidate = t.ID
+			if t.Kind == domain.KindStep && t.ParentID != "" {
+				candidate = t.ParentID
+			}
 		}
-		if run := metaString(t.Meta, runMetaPack, "id"); run != "" {
-			root = run
+		if root != "" && candidate != root {
+			return "", fmt.Errorf("%w: multiple roots reference %q, use a ticket id", domain.ErrConflict, ref)
 		}
-		roots[root] = true
+		root = candidate
 	}
-	if len(roots) == 0 {
+	if root == "" {
 		return "", fmt.Errorf("%w: no ticket records reference %q", domain.ErrNotFound, ref)
 	}
-	if len(roots) != 1 {
-		return "", fmt.Errorf("%w: multiple roots reference %q, use a ticket id", domain.ErrConflict, ref)
-	}
-	for root := range roots {
-		return root, nil
-	}
-	return "", domain.ErrNotFound
+	return root, nil
 }
 
-func (c *Controller) traceNode(ctx context.Context, id string, depth int, seen map[string]bool) (rpc.TraceNode, error) {
+func (c *View) traceNode(ctx context.Context, id string, depth int, seen map[string]bool) (rpc.TraceNode, error) {
 	seen[id] = true
-	t, err := c.store.Get(ctx, id)
+	t, err := c.Store.Get(ctx, id)
 	if err != nil {
 		return rpc.TraceNode{}, err
 	}
@@ -121,14 +120,17 @@ func (c *Controller) traceNode(ctx context.Context, id string, depth int, seen m
 	if t.Status == domain.StatusInProgress {
 		n.Holder = t.Holder
 	}
-	th, err := c.store.Thread(ctx, id, store.AllParts)
+	th, err := c.Store.Thread(ctx, id, store.AllParts)
 	if err != nil {
 		return n, err
 	}
 	n.Edges = th.Edges
-	n.Links = links(t.Body, th.Comments)
-	hist := th.History
-	windows := holdWindows(hist, c.now())
+	scanLinks(ghLink, t.Body, th.Comments, func(link string) {
+		if !slices.Contains(n.Links, link) {
+			n.Links = append(n.Links, link)
+		}
+	})
+	windows := holdWindows(th.History, c.Now())
 	for _, w := range windows {
 		if !slices.Contains(n.Holders, w.holder) {
 			n.Holders = append(n.Holders, w.holder)
@@ -161,6 +163,10 @@ type holdWindow struct {
 	start, end time.Time
 }
 
+func (w holdWindow) contains(at time.Time) bool {
+	return !at.Before(w.start) && !at.After(w.end)
+}
+
 func holdWindows(hist []store.HistoryEntry, now time.Time) []holdWindow {
 	var out []holdWindow
 	open := -1
@@ -185,9 +191,9 @@ func holdWindows(hist []store.HistoryEntry, now time.Time) []holdWindow {
 	return out
 }
 
-func (c *Controller) childIDs(ctx context.Context, id string, windows []holdWindow) ([]string, error) {
+func (c *View) childIDs(ctx context.Context, id string, windows []holdWindow) ([]string, error) {
 	var out []string
-	kids, err := c.store.List(ctx, store.Filter{ParentID: id, Limit: store.NoLimit})
+	kids, err := c.Store.List(ctx, store.Filter{ParentID: id, Limit: store.NoLimit})
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +201,7 @@ func (c *Controller) childIDs(ctx context.Context, id string, windows []holdWind
 		out = append(out, k.ID)
 	}
 	for _, w := range windows {
-		made, err := c.store.List(ctx, store.Filter{CreatedBy: w.holder, Limit: store.NoLimit})
+		made, err := c.Store.List(ctx, store.Filter{CreatedBy: w.holder, Limit: store.NoLimit})
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +209,7 @@ func (c *Controller) childIDs(ctx context.Context, id string, windows []holdWind
 			if k.Kind == domain.KindSession || k.ID == id || slices.Contains(out, k.ID) {
 				continue
 			}
-			if !k.CreatedAt.Before(w.start) && !k.CreatedAt.After(w.end) {
+			if w.contains(k.CreatedAt) {
 				out = append(out, k.ID)
 			}
 		}
@@ -223,31 +229,15 @@ func triggerName(meta json.RawMessage) string {
 	return m.Trigger.Name
 }
 
-func links(body string, comments []domain.Comment) []string {
-	var out []string
-	add := func(s string) {
-		for _, l := range ghLink.FindAllString(s, -1) {
-			if !slices.Contains(out, l) {
-				out = append(out, l)
-			}
-		}
-	}
-	add(body)
-	for _, cm := range comments {
-		add(cm.Body)
-	}
-	return out
-}
-
 // creatorIDs are the tickets t's creator held when it created t: childIDs
 // read the other way, with the same rule (a hold window of the creator
 // that contains the creation time, session tickets skipped). The parent
 // is left out, parent_id already connects it.
-func (c *Controller) creatorIDs(ctx context.Context, t domain.Ticket) ([]string, error) {
+func (c *View) creatorIDs(ctx context.Context, t domain.Ticket) ([]string, error) {
 	if t.Kind == domain.KindSession || t.CreatedBy == "" {
 		return nil, nil
 	}
-	held, err := c.store.HeldAt(ctx, t.CreatedBy, t.CreatedAt)
+	held, err := c.Store.HeldAt(ctx, t.CreatedBy, t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -256,12 +246,12 @@ func (c *Controller) creatorIDs(ctx context.Context, t domain.Ticket) ([]string,
 		if id == t.ID || id == t.ParentID {
 			continue
 		}
-		th, err := c.store.Thread(ctx, id, store.Parts{History: true})
+		th, err := c.Store.Thread(ctx, id, store.Parts{History: true})
 		if err != nil {
 			return nil, err
 		}
-		for _, w := range holdWindows(th.History, c.now()) {
-			if w.holder == t.CreatedBy && !t.CreatedAt.Before(w.start) && !t.CreatedAt.After(w.end) {
+		for _, w := range holdWindows(th.History, c.Now()) {
+			if w.holder == t.CreatedBy && w.contains(t.CreatedAt) {
 				out = append(out, id)
 				break
 			}
@@ -274,7 +264,7 @@ func (c *Controller) creatorIDs(ctx context.Context, t domain.Ticket) ([]string,
 // ticket and the walk itself read each ticket's creator once.
 type creatorMemo map[string][]string
 
-func (m creatorMemo) of(ctx context.Context, c *Controller, t domain.Ticket) ([]string, error) {
+func (m creatorMemo) of(ctx context.Context, c *View, t domain.Ticket) ([]string, error) {
 	if ids, ok := m[t.ID]; ok {
 		return ids, nil
 	}
@@ -296,55 +286,48 @@ const maxClimb = 2000
 // lowest id, so the answer is the same whichever member is asked about.
 // A ticket outside the caller's project is not climbed through. A cycle
 // has no top: the oldest ticket in it is.
-func (c *Controller) topTicket(ctx context.Context, sc scope, id string, creators creatorMemo) (string, error) {
-	seen := map[string]domain.Ticket{}
-	var tops []domain.Ticket
+func (c *View) topTicket(ctx context.Context, sc Scope, id string, creators creatorMemo) (string, error) {
+	var oldest, top domain.Ticket
+	visited := 0
 	queue := []string{id}
-	for i := 0; i < len(queue) && len(seen) < maxClimb; i++ {
-		t, err := c.store.Get(ctx, queue[i])
+	queued := map[string]bool{id: true}
+	for i := 0; i < len(queue) && visited < maxClimb; i++ {
+		t, err := c.Store.Get(ctx, queue[i])
 		if err != nil {
 			if i > 0 && errors.Is(err, domain.ErrNotFound) {
 				continue
 			}
 			return "", err
 		}
-		if !sc.admin && t.Project != sc.project {
+		if !sc.Admin && t.Project != sc.Project {
 			if i == 0 {
-				return "", forbidden("ticket belongs to another project")
+				return "", fmt.Errorf("%w: ticket belongs to another project", rpc.ErrForbidden)
 			}
 			continue
 		}
-		seen[t.ID] = t
+		visited++
 		above, err := creators.of(ctx, c, t)
 		if err != nil {
 			return "", err
 		}
-		if t.ParentID != "" {
+		if t.ParentID != "" && t.ParentID != t.ID {
 			above = append([]string{t.ParentID}, above...)
 		}
-		above = slices.DeleteFunc(slices.Clone(above), func(a string) bool { return a == t.ID })
-		if len(above) == 0 {
-			tops = append(tops, t)
+		olderThan := func(other *domain.Ticket) bool {
+			return other.ID == "" || t.CreatedAt.Before(other.CreatedAt) || t.CreatedAt.Equal(other.CreatedAt) && t.ID < other.ID
+		}
+		if olderThan(&oldest) {
+			oldest = t
+		}
+		if len(above) == 0 && olderThan(&top) {
+			top = t
 		}
 		for _, a := range above {
-			if _, ok := seen[a]; !ok && !slices.Contains(queue, a) {
+			if !queued[a] {
+				queued[a] = true
 				queue = append(queue, a)
 			}
 		}
 	}
-	if len(tops) == 0 {
-		for _, t := range seen {
-			tops = append(tops, t)
-		}
-	}
-	if len(tops) == 0 {
-		return id, nil
-	}
-	oldest := slices.MinFunc(tops, func(a, b domain.Ticket) int {
-		if d := a.CreatedAt.Compare(b.CreatedAt); d != 0 {
-			return d
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return oldest.ID, nil
+	return cmp.Or(top.ID, oldest.ID), nil
 }

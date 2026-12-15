@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
+
 	acp "github.com/coder/acp-go-sdk"
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"go.opentelemetry.io/otel/attribute"
@@ -255,7 +257,7 @@ type Controller struct {
 	statusMu sync.Mutex
 	// probe gathers the evidence for a slow tick (JOB-212); nil in tests
 	// that build a Controller by hand.
-	probe     *tickProbe
+	probe     *tickprobe.Probe
 	status    rpc.SystemStatus
 	tickSteps map[string]float64
 	// tickTrigger is the slowest trigger of this tick's run_triggers step
@@ -388,24 +390,17 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	}
 	live := new(atomic.Pointer[liveConfig])
 	live.Store(lc)
-	if opt.Tick <= 0 {
-		opt.Tick = 30 * time.Second
+	defaultInterval := func(d *time.Duration, fallback time.Duration) {
+		if *d <= 0 {
+			*d = fallback
+		}
 	}
-	if opt.Backoff <= 0 {
-		opt.Backoff = time.Minute
-	}
-	if opt.OutageProbe <= 0 {
-		opt.OutageProbe = time.Minute
-	}
-	if opt.RestartDelay <= 0 {
-		opt.RestartDelay = 2 * time.Second
-	}
-	if opt.MessagePoll <= 0 {
-		opt.MessagePoll = 2 * time.Second
-	}
-	if opt.Poll <= 0 {
-		opt.Poll = 30 * time.Second
-	}
+	defaultInterval(&opt.Tick, 30*time.Second)
+	defaultInterval(&opt.Backoff, time.Minute)
+	defaultInterval(&opt.OutageProbe, time.Minute)
+	defaultInterval(&opt.RestartDelay, 2*time.Second)
+	defaultInterval(&opt.MessagePoll, 2*time.Second)
+	defaultInterval(&opt.Poll, 30*time.Second)
 	if opt.Log == nil {
 		// Libraries never log to the process default (JOB-49).
 		opt.Log = slog.New(slog.DiscardHandler)
@@ -430,11 +425,12 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 		return err
 	}
 	defer func() { _ = st.Close() }()
-	probe := newTickProbe(opt.SlowTick, "", nil)
-	if ss, ok := st.(*sqlite.Store); ok {
-		probe.dbPath, probe.pool = root.DB(), ss.PoolWaits
-		probe.writers = ss.WriterCalls
+	var dbPath string
+	ss, ok := st.(*sqlite.Store)
+	if ok {
+		dbPath = root.DB()
 	}
+	probe := tickprobe.New(opt.SlowTick, dbPath, ss)
 	// Calls over store.SlowCall add a span under the step that made them
 	// (JOB-105).
 	st = store.Traced(st)
@@ -557,33 +553,30 @@ func (c *Controller) serve() error {
 	c.wg.Go(c.pumpEvents)
 	c.wg.Go(c.pumpSubscriptions)
 	c.wg.Go(c.pumpWaits)
-	c.wg.Go(c.pumpActivity)
+	c.wg.Go(func() { c.activitySvc().Run(c.ctx, c.activitySource()) })
 	c.wg.Go(c.pumpDrain)
 	c.wg.Go(c.pumpReconcile)
 	c.wg.Go(c.pumpPollers)
-	c.wg.Go(c.pumpAdmission)
-	c.wg.Go(c.pumpJournal)
+	c.wg.Go(func() { c.queue().RunPass(c.ctx, c.ingestPass) })
+	c.wg.Go(func() { c.shipper().Run(c.ctx) })
 	c.wg.Go(c.pumpHousekeeping)
-	c.wg.Go(func() { c.probe.monitor(c.ctx) })
+	c.wg.Go(func() { c.probe.Monitor(c.ctx) })
 	c.start(admin, scope{admin: true, actor: "admin"})
-	if err := c.serveMetrics(); err != nil {
+	if err = c.serveMetrics(); err == nil {
+		err = c.linearSvc().Serve()
+	}
+	if err != nil {
 		c.cancel()
 		c.wg.Wait()
 		return err
 	}
-	if err := c.linearSvc().Serve(); err != nil {
-		c.cancel()
-		c.wg.Wait()
-		return err
-	}
+	defer c.stop()
 
 	open, err := c.store.List(c.ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
 	if err != nil {
 		// Canceled during startup is a clean stop, not a failure (#61).
 		// Checked before stop, which cancels c.ctx itself.
-		canceled := c.ctx.Err() != nil
-		c.stop()
-		if canceled {
+		if c.ctx.Err() != nil {
 			return nil
 		}
 		return err
@@ -625,7 +618,6 @@ func (c *Controller) serve() error {
 		}
 		select {
 		case <-c.ctx.Done():
-			c.stop()
 			return nil
 		case <-tick.C():
 		case <-c.opt.Reload:
@@ -700,21 +692,12 @@ const inboxPruneEvery = time.Hour
 
 // pruneInbox deletes terminal inbox items older than ingest.retention.
 func (c *Controller) pruneInbox(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if now.Sub(c.inboxPrunedAt) < inboxPruneEvery {
+	now, due := c.pruneDue(&c.inboxPrunedAt, inboxPruneEvery)
+	if !due {
 		return
 	}
-	c.inboxPrunedAt = now
 	n, err := ingest.InboxPrune(ctx, c.store, now.Add(-cfg.Ingest.RetentionDuration()))
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "inbox prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "inbox pruned", "items", n)
-	}
+	c.logPrune(ctx, "inbox prune", "inbox pruned", "items", n, err)
 }
 
 // writeKeyPruneEvery spaces write key prunes; retention is hours.
@@ -724,21 +707,12 @@ const writeKeyPruneEvery = 10 * time.Minute
 // done or pending (#415). A pending key's retry then checks the remote
 // key or marker instead of the local row.
 func (c *Controller) pruneWriteKeys(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if now.Sub(c.writeKeysPrunedAt) < writeKeyPruneEvery {
+	now, due := c.pruneDue(&c.writeKeysPrunedAt, writeKeyPruneEvery)
+	if !due {
 		return
 	}
-	c.writeKeysPrunedAt = now
 	n, err := writekey.Prune(ctx, c.store, now.Add(-cfg.WriteKeys.RetentionDuration()))
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "write key prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "write keys pruned", "keys", n)
-	}
+	c.logPrune(ctx, "write key prune", "write keys pruned", "keys", n, err)
 }
 
 func (c *Controller) sweep(ctx context.Context, cfg *config.Config) {

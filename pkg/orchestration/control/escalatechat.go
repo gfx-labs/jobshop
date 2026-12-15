@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
@@ -20,9 +19,6 @@ import (
 // Closing the ticket sends one final message. Questions keep their own
 // answer path and get no chat. No escalation chat config: the ticket
 // only. Gateways and Desk attach to the key.
-
-// escalationMetaPack is meta.escalation on an escalation ticket.
-const escalationMetaPack = domain.MetaEscalation
 
 // escalationKeyPrefix starts every escalation chat session key.
 const escalationKeyPrefix = conversation.EscalationPrefix
@@ -55,27 +51,15 @@ func (c *Controller) escalationChat(ctx context.Context, cfg *config.Config, t d
 // retrying on conflicts. fn returning errSkipEscalation ends without a
 // write.
 func (c *Controller) updateEscalationMeta(ctx context.Context, id string, fn func(t domain.Ticket, e *EscalationMeta, ok bool) error) (domain.Ticket, error) {
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return t, err
-		}
+	return c.editMeta(ctx, "controller", id, func(t domain.Ticket, m map[string]json.RawMessage) (bool, error) {
 		e, ok := escalationMeta(t)
 		if err := fn(t, &e, ok); err != nil {
-			return t, err
+			return false, err
 		}
-		m := metaMap(t.Meta)
-		m[escalationMetaPack], _ = json.Marshal(e)
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return t, err
-		}
-		t, err = c.store.Update(ctx, "controller", id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return t, err
-	}
+		b, err := json.Marshal(e)
+		m[domain.MetaEscalation] = b
+		return true, err
+	})
 }
 
 var errSkipEscalation = errors.New("skip")
@@ -96,7 +80,7 @@ func (c *Controller) ensureEscalationChat(ctx context.Context, cfg *config.Confi
 		return
 	}
 	key := escalationKeyPrefix + t.ID
-	_, err := c.updateEscalationMeta(ctx, t.ID, func(_ domain.Ticket, e *EscalationMeta, ok bool) error {
+	cur, err := c.updateEscalationMeta(ctx, t.ID, func(_ domain.Ticket, e *EscalationMeta, ok bool) error {
 		if ok {
 			return errSkipEscalation
 		}
@@ -105,10 +89,6 @@ func (c *Controller) ensureEscalationChat(ctx context.Context, cfg *config.Confi
 	})
 	if err != nil && !errors.Is(err, errSkipEscalation) {
 		c.log.WarnContext(ctx, "record escalation chat", "ticket", t.ID, "err", err)
-		return
-	}
-	cur, err := c.store.Get(ctx, t.ID)
-	if err != nil {
 		return
 	}
 	e, _ := escalationMeta(cur)
@@ -146,10 +126,8 @@ func (c *Controller) escalationClosed(ctx context.Context, t domain.Ticket) {
 	if !ok || e.Final || e.Session == "" || t.Status != domain.StatusClosed {
 		return
 	}
-	if session, err := c.store.Get(ctx, e.Session); err == nil {
-		if fields, err := domain.DecodeFields[domain.SessionFields](session); err == nil && fields.Named {
-			return // A converted chat has an independent lifecycle.
-		}
+	if _, fields, err := c.loadSession(ctx, e.Session); err == nil && fields.Named {
+		return // A converted chat has an independent lifecycle.
 	}
 	var sent EscalationMeta
 	cur, err := c.updateEscalationMeta(ctx, t.ID, func(t domain.Ticket, e *EscalationMeta, ok bool) error {
@@ -176,24 +154,6 @@ func (c *Controller) escalationClosed(ctx context.Context, t domain.Ticket) {
 	}
 }
 
-// sendMessage queues a message to session sess: text is shown, msgContext
-// goes to the model only (session.send context).
-func (c *Controller) sendMessage(ctx context.Context, sess domain.Ticket, text, msgContext string) error {
-	fields, err := json.Marshal(domain.MessageFields{To: sess.ID, From: "controller", Context: strings.TrimSpace(msgContext)})
-	if err != nil {
-		return err
-	}
-	title, body, _ := strings.Cut(text, "\n")
-	_, err = store.Create(ctx, c.store, "controller", store.NewTicket{
-		Project: sess.Project, Kind: domain.KindMessage, Title: title, Body: body, Fields: fields,
-	})
-
-	if err == nil {
-		c.wakeRunner(sess.ID)
-	}
-	return err
-}
-
 // holdChat opens the chat for ticket id after something put it on hold (a
 // needs-human label, a guard ask, a wait timeout). The sweep retries what
 // fails here.
@@ -208,10 +168,7 @@ func (c *Controller) holdChat(ctx context.Context, id string) {
 // sweepEscalationChats repairs chats on every tick: open hold tickets
 // without a session get one, and closed ones get their final message.
 func (c *Controller) sweepEscalationChats(ctx context.Context, cfg *config.Config) {
-	if c.draining() {
-		return
-	}
-	if !conversation.Configured(cfg) {
+	if c.draining() || !conversation.Configured(cfg) {
 		return
 	}
 	for _, st := range []domain.Status{domain.StatusOpen, domain.StatusInProgress} {

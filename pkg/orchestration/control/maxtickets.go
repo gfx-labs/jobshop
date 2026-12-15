@@ -1,12 +1,15 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -29,10 +32,8 @@ const (
 	resolutionParkedGone = "parked_gone"
 )
 
-// parkedSession is a suspended single-use session and the ticket it waits on.
-type parkedSession struct {
-	ID, Ticket string
-}
+// parkedSession is a suspended single-use session waiting for a ticket.
+type parkedSession = scaleplan.Parked
 
 // countedSessions is how many of open take a slot: a suspended session
 // takes none, whatever suspended it (JOB-189).
@@ -65,11 +66,7 @@ func (c *Controller) hostCounted(ctx context.Context, cfg *config.Config) int {
 
 // ticketsWorked is how many tickets the session has closed.
 func (r *runner) ticketsWorked(ctx context.Context) int {
-	t, err := r.c.store.Get(ctx, r.id)
-	if err != nil {
-		return 0
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
+	_, f, err := r.c.loadSession(ctx, r.id)
 	if err != nil {
 		return 0
 	}
@@ -91,11 +88,7 @@ func (r *runner) markClaimed(ctx context.Context, id string) {
 // from being cordoned as surplus. It reports whether the session released
 // the ticket, so it may park on it.
 func (r *runner) settleClaimed(ctx context.Context) (released bool) {
-	t, err := r.c.store.Get(ctx, r.id)
-	if err != nil {
-		return false
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
+	_, f, err := r.c.loadSession(ctx, r.id)
 	if err != nil || f.Claimed == "" {
 		return false
 	}
@@ -228,22 +221,23 @@ type readyParked struct {
 // sessions the host limit still allows (-1 for no limit). It returns how
 // many it resumed.
 func (c *Controller) resumeReady(ctx context.Context, name string, p config.Pool, count, hostFree int, parked []parkedSession) int {
-	if hostFree == 0 || (p.MaxSessions > 0 && count > p.MaxSessions) {
+	limit := len(parked)
+	if p.MaxSessions > 0 {
+		limit = min(limit, p.MaxSessions-count+1)
+	}
+	if hostFree >= 0 {
+		limit = min(limit, hostFree)
+	}
+	if limit <= 0 {
 		return 0
 	}
 	ready := c.readyParked(ctx, p.Project, parked)
 	slices.SortStableFunc(ready, func(a, b readyParked) int {
-		if a.since != b.since {
-			return int(a.since - b.since)
-		}
-		return compareStrings(a.ID, b.ID)
+		return cmp.Or(cmp.Compare(a.since, b.since), cmp.Compare(a.ID, b.ID))
 	})
 	n := 0
 	for _, rp := range ready {
-		if p.MaxSessions > 0 && count+n >= p.MaxSessions+1 {
-			break
-		}
-		if hostFree >= 0 && n >= hostFree {
+		if n == limit {
 			break
 		}
 		if err := c.resumeParked(ctx, rp.ID); err != nil {
@@ -292,16 +286,6 @@ func (c *Controller) readyParked(ctx context.Context, project string, parked []p
 		}
 	}
 	return ready
-}
-
-func compareStrings(a, b string) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }
 
 // assignDeferred pre-assigns a ticket a single-use session deferred to a

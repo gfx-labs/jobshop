@@ -1,12 +1,15 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -51,32 +54,10 @@ func parseOrder(order, issues []string) ([][2]string, error) {
 
 // batchMember is one issue's run while a start is being planned.
 type batchMember struct {
-	issue   string
-	run     domain.Ticket   // adopted run, or the new run ticket
-	steps   []domain.Ticket // adopted steps
-	newRun  store.Graph     // new run graph; empty when adopted
-	adopted bool
-}
-
-func (m batchMember) firstStep() string {
-	if m.adopted {
-		return m.steps[0].ID
-	}
-	return m.newRun.Tickets[1].ID
-}
-
-func (m batchMember) runID() string {
-	if m.adopted {
-		return m.run.ID
-	}
-	return m.newRun.Tickets[0].ID
-}
-
-func (m batchMember) lastStep() string {
-	if m.adopted {
-		return m.steps[len(m.steps)-1].ID
-	}
-	return m.newRun.Tickets[len(m.newRun.Tickets)-1].ID
+	id, first, last string
+	adopted         *domain.Ticket
+	steps           []domain.Ticket // adopted steps
+	index           int             // new run's position in the batch graph
 }
 
 func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartParams) (any, error) {
@@ -100,28 +81,18 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 	if err != nil {
 		return nil, err
 	}
-	workflow := p.Workflow
-	if workflow == "" {
-		workflow = defaultBatchWorkflow
-	}
+	workflow := cmp.Or(p.Workflow, defaultBatchWorkflow)
 	cfg := c.config()
-	issueVar := cfg.Workflows[workflow].Issue
-	if issueVar == "" {
-		issueVar = "issue"
-	}
-	params := make([]rpc.RunStartParams, len(issues))
-	plans := make([]runPlan, len(issues))
+	issueVar := cmp.Or(cfg.Workflows[workflow].Issue, "issue")
+	plans := make([]preparedRun, len(issues))
 	for i, n := range issues {
-		params[i] = rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{issueVar: n}, Key: "issue-" + n, Project: p.Project}
-		if plans[i], err = c.planRun(ctx, cfg, sc, params[i]); err != nil {
-			return nil, fmt.Errorf("issue %s: %w", n, err)
-		}
-		if params[i].Title, err = c.planTitle(ctx, cfg, plans[i].w, plans[i].vars, params[i]); err != nil {
+		params := rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{issueVar: n}, Key: "issue-" + n, Project: p.Project}
+		if plans[i], err = c.prepareRun(ctx, cfg, sc, params); err != nil {
 			return nil, fmt.Errorf("issue %s: %w", n, err)
 		}
 	}
-	proj := plans[0].proj
-	dynamic := plans[0].w.OnStart != ""
+	proj := plans[0].plan.proj
+	dynamic := plans[0].plan.w.OnStart != ""
 
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
@@ -152,9 +123,10 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 	members := map[string]*batchMember{}
 	var adopted []string
 	for i, n := range issues {
-		m := &batchMember{issue: n}
+		m := &batchMember{}
 		members[n] = m
-		run, err := store.OpenRun(ctx, c.store, workflow, params[i].Key)
+		start := plans[i]
+		run, err := store.OpenRun(ctx, c.store, workflow, start.params.Key)
 		switch {
 		case err == nil:
 			if run.ParentID != "" && run.ParentID != batchID {
@@ -169,15 +141,23 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 			if len(steps) == 0 && !dynamic {
 				return nil, fmt.Errorf("%w: issue %s: run %s has no steps", domain.ErrInvalid, n, run.ID)
 			}
-			m.run, m.steps, m.adopted = run, steps, true
+			m.id, m.steps, m.adopted = run.ID, steps, &run
+			if !dynamic {
+				m.first, m.last = steps[0].ID, steps[len(steps)-1].ID
+			}
 			g.Reparent[run.ID] = batchID
 			adopted = append(adopted, run.ID)
 		case errors.Is(err, domain.ErrNotFound):
-			if m.newRun, err = c.buildRun(cfg, plans[i], params[i], nil, batchID); err != nil {
+			graph, err := c.buildRun(cfg, start.plan, start.params, nil, batchID)
+			if err != nil {
 				return nil, fmt.Errorf("issue %s: %w", n, err)
 			}
-			g.Tickets = append(g.Tickets, m.newRun.Tickets...)
-			g.Edges = append(g.Edges, m.newRun.Edges...)
+			m.id, m.index = graph.Tickets[0].ID, len(g.Tickets)
+			if !dynamic {
+				m.first, m.last = graph.Tickets[1].ID, graph.Tickets[len(graph.Tickets)-1].ID
+			}
+			g.Tickets = append(g.Tickets, graph.Tickets...)
+			g.Edges = append(g.Edges, graph.Edges...)
 		default:
 			return nil, err
 		}
@@ -185,31 +165,32 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 	for _, pr := range pairs {
 		a, b := members[pr[0]], members[pr[1]]
 		if dynamic {
-			g.Edges = append(g.Edges, domain.Edge{From: b.runID(), To: a.runID(), Kind: domain.EdgeBlocks})
+			g.Edges = append(g.Edges, domain.Edge{From: b.id, To: a.id, Kind: domain.EdgeBlocks})
 			var fields domain.RunFields
-			var raw json.RawMessage
-			if b.adopted {
-				raw = b.run.Fields
+			var raw *json.RawMessage
+			if b.adopted != nil {
+				raw = &b.adopted.Fields
 			} else {
-				raw = b.newRun.Tickets[0].Fields
+				raw = &g.Tickets[b.index].Fields
 			}
-			if err := json.Unmarshal(raw, &fields); err != nil {
+			if err := json.Unmarshal(*raw, &fields); err != nil {
 				return nil, err
 			}
 			if fields.Automation == nil {
 				return nil, fmt.Errorf("%w: cannot order an adopted static run as a hook workflow", domain.ErrInvalid)
 			}
-			if !slices.Contains(fields.Automation.After, a.runID()) {
-				fields.Automation.After = append(fields.Automation.After, a.runID())
+			if !slices.Contains(fields.Automation.After, a.id) {
+				fields.Automation.After = append(fields.Automation.After, a.id)
 			}
 			data, err := json.Marshal(fields)
 			if err != nil {
 				return nil, err
 			}
-			if b.adopted {
-				g.Fields[b.run.ID] = data
-				g.Revisions[b.run.ID] = b.run.Revision
-				g.Children[b.run.ID] = int64(len(b.steps))
+			*raw = data
+			if b.adopted != nil {
+				g.Fields[b.id] = data
+				g.Revisions[b.id] = b.adopted.Revision
+				g.Children[b.id] = int64(len(b.steps))
 				for _, step := range b.steps {
 					f, err := domain.DecodeFields[domain.StepFields](step)
 					if err != nil {
@@ -219,37 +200,27 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 						continue
 					}
 					if step.Status != domain.StatusOpen || step.Holder != "" {
-						return nil, fmt.Errorf("%w: run %s has already started", domain.ErrNotHolder, b.run.ID)
+						return nil, fmt.Errorf("%w: run %s has already started", domain.ErrNotHolder, b.id)
 					}
 					g.Unclaimed = append(g.Unclaimed, step.ID)
-					g.Edges = append(g.Edges, domain.Edge{From: step.ID, To: a.runID(), Kind: domain.EdgeBlocks})
-				}
-				b.run.Fields = data
-			} else {
-				b.newRun.Tickets[0].Fields = data
-				for i := range g.Tickets {
-					if g.Tickets[i].ID == b.runID() {
-						g.Tickets[i].Fields = data
-						break
-					}
+					g.Edges = append(g.Edges, domain.Edge{From: step.ID, To: a.id, Kind: domain.EdgeBlocks})
 				}
 			}
 			continue
 		}
-		first := b.firstStep()
-		if b.adopted {
+		if b.adopted != nil {
 			// An edge on a claimed step does not stop the session working
 			// it, so refuse instead of reporting an order that will not hold.
 			s := b.steps[0]
 			if s.Status != domain.StatusOpen || s.Holder != "" {
 				return nil, fmt.Errorf("%w: issue %s must wait for issue %s, but its run %s step %s is already %s (holder %q)",
-					domain.ErrNotHolder, b.issue, a.issue, b.run.ID, s.ID, s.Status, s.Holder)
+					domain.ErrNotHolder, pr[1], pr[0], b.id, s.ID, s.Status, s.Holder)
 			}
-			if !slices.Contains(g.Unclaimed, first) {
-				g.Unclaimed = append(g.Unclaimed, first)
+			if !slices.Contains(g.Unclaimed, b.first) {
+				g.Unclaimed = append(g.Unclaimed, b.first)
 			}
 		}
-		g.Edges = append(g.Edges, domain.Edge{From: first, To: a.lastStep(), Kind: domain.EdgeBlocks})
+		g.Edges = append(g.Edges, domain.Edge{From: b.first, To: a.last, Kind: domain.EdgeBlocks})
 	}
 	out, err := c.store.Apply(ctx, sc.actor, g)
 	if err != nil {
@@ -298,13 +269,13 @@ func (c *Controller) batchResult(ctx context.Context, b domain.Ticket) (rpc.Batc
 	return res, nil
 }
 
-// deriveBatch sets the batch fields.state from its member runs, the way
+// reconcileBatch sets the batch fields.state from its member runs, the way
 // runs derive theirs from steps (#170): failed if a member run closed
 // without done (cancelled), done when every member is done, needs_human if
 // any member needs a human, running once any member step was claimed.
 // A batch that reaches done or failed is closed with that resolution. It
 // files no escalation of its own: needs_human points at the member run.
-func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
+func (c *Controller) reconcileBatch(ctx context.Context, batchID string) {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
 	b, err := c.store.Get(ctx, batchID)
@@ -319,7 +290,7 @@ func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
 	if err != nil {
 		return
 	}
-	state, err := c.batchState(ctx, f.State, kids)
+	state, err := workflow.BatchState(f.State, kids, func(id string) ([]domain.Ticket, error) { return store.Children(ctx, c.store, id) })
 	if err != nil || state == f.State {
 		return
 	}
@@ -341,80 +312,15 @@ func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
 	c.log.InfoContext(ctx, "batch state", "batch", batchID, "key", f.Key, "state", state)
 }
 
-// batchState computes the state from the member runs. cur is the stored
-// state: a batch that left open does not return to it (a resumed step is
-// open again, but the batch has been running).
-func (c *Controller) batchState(ctx context.Context, cur string, kids []domain.Ticket) (string, error) {
-	members, done, needsHuman, started := 0, 0, false, cur != domain.BatchOpen
-	for _, k := range kids {
-		if k.Kind != domain.KindRun {
-			continue
-		}
-		members++
-		rf, err := domain.DecodeFields[domain.RunFields](k)
-		if err != nil {
-			return "", err
-		}
-		switch {
-		case k.Status == domain.StatusClosed && rf.State == domain.RunDone:
-			done++
-			started = true
-			continue
-		case k.Status == domain.StatusClosed:
-			return domain.BatchFailed, nil
-		case rf.State == domain.RunNeedsHuman:
-			needsHuman = true
-		}
-		if started {
-			continue
-		}
-		steps, err := store.Children(ctx, c.store, k.ID)
-		if err != nil {
-			return "", err
-		}
-		for _, s := range steps {
-			if s.Status != domain.StatusOpen || s.Holder != "" {
-				started = true
-				break
-			}
-		}
-	}
-	switch {
-	case members == 0:
-		return cur, nil
-	case done == members:
-		return domain.BatchDone, nil
-	case needsHuman:
-		return domain.BatchNeedsHuman, nil
-	case started:
-		return domain.BatchRunning, nil
-	}
-	return domain.BatchOpen, nil
-}
-
-// runBatchEvent derives the state of the batch a run belongs to, if any.
-func (c *Controller) runBatchEvent(ctx context.Context, runID string) {
-	if run, err := c.store.Get(ctx, runID); err == nil {
-		c.runBatchOf(ctx, run)
-	}
-}
-
-// runBatchOf is runBatchEvent for a run already read.
-func (c *Controller) runBatchOf(ctx context.Context, run domain.Ticket) {
-	if run.ParentID != "" {
-		c.deriveBatch(ctx, run.ParentID)
-	}
-}
-
 // sweepBatches re-derives every open batch each tick, catching changes
-// made by paths that do not call runBatchEvent.
+// made by paths that do not call runChanged.
 func (c *Controller) sweepBatches(ctx context.Context) {
 	bs, err := c.store.List(ctx, store.Filter{Kind: domain.KindBatch, Status: domain.StatusOpen})
 	if err != nil {
 		return
 	}
 	for _, b := range bs {
-		c.deriveBatch(ctx, b.ID)
+		c.reconcileBatch(ctx, b.ID)
 	}
 }
 
@@ -446,20 +352,16 @@ func (c *Controller) batchShow(ctx context.Context, sc scope, p rpc.IDParams) (a
 // batchBlocked fills BlockedBy: for each member run, the issues of other
 // members whose open steps block the run's current step.
 func (c *Controller) batchBlocked(ctx context.Context, res *rpc.BatchResult) error {
-	issueOf := map[string]string{} // step id -> issue
+	issueOf := map[string]string{} // open step id -> issue
 	for _, r := range res.Runs {
 		rf, err := domain.DecodeFields[domain.RunFields](r.Run)
 		if err != nil {
 			return err
 		}
 		for _, s := range r.Steps {
-			issueOf[s.ID] = strings.TrimPrefix(rf.Key, "issue-")
-		}
-	}
-	open := map[string]bool{}
-	for _, r := range res.Runs {
-		for _, s := range r.Steps {
-			open[s.ID] = s.Status != domain.StatusClosed
+			if s.Status != domain.StatusClosed {
+				issueOf[s.ID] = strings.TrimPrefix(rf.Key, "issue-")
+			}
 		}
 	}
 	res.BlockedBy = map[string][]string{}
@@ -473,7 +375,7 @@ func (c *Controller) batchBlocked(ctx context.Context, res *rpc.BatchResult) err
 			return err
 		}
 		for _, e := range edges {
-			if e.From != cur.ID || !e.Kind.Blocking() || !open[e.To] {
+			if e.From != cur.ID || !e.Kind.Blocking() {
 				continue
 			}
 			if n, ok := issueOf[e.To]; ok && !slices.Contains(res.BlockedBy[r.Run.ID], n) {

@@ -116,7 +116,7 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 		if pool, ok := c.config().Pools[t.Pool]; !ok || !pool.Chat() {
 			return nil, fmt.Errorf("%w: chat pool %q is no longer configured", domain.ErrInvalid, t.Pool)
 		}
-		if _, ok, err := c.openKeyed(ctx, f.Key); err != nil {
+		if _, ok, err := conversation.OpenKeyed(ctx, c.store, f.Key); err != nil {
 			return nil, err
 		} else if ok {
 			return nil, fmt.Errorf("%w: another session already uses this chat key", domain.ErrConflict)

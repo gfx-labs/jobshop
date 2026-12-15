@@ -90,11 +90,7 @@ func (c *Controller) attentionAnswer(ctx context.Context, sc scope, p rpc.Attent
 		return nil, fmt.Errorf("%w: choices changed, refresh before answering", domain.ErrConflict)
 	}
 	if !sc.admin {
-		if t, err := c.store.Get(ctx, sc.session); err == nil {
-			if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil && f.Operator != "" {
-				sc.actor = f.Operator
-			}
-		}
+		sc.actor = c.chatAnswerFrom(ctx, sc)
 	}
 	admin := scope{admin: true, actor: sc.actor}
 	res, chatErr := c.ensureAttentionChat(ctx, c.config(), it, "", false)

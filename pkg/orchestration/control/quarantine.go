@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
@@ -24,8 +27,7 @@ const (
 	quarantineLabel    = "quarantined"
 	quarantineCrashes  = 3
 	quarantineFor      = time.Hour
-	poolCrashes        = 3
-	poolCrashWindow    = 10 * time.Minute
+	poolCrashes        = scaleplan.PoolCrashLimit
 	poolPause          = 15 * time.Minute
 )
 
@@ -95,20 +97,14 @@ func (c *Controller) maybeQuarantine(ctx context.Context, id string) {
 }
 
 // poolCrashed records a crashed session of pool, ended by reason, and
-// pauses the pool when poolCrashes happened within poolCrashWindow. The
+// pauses the pool when the crash limit is reached. The
 // pause keeps the last reason and the pool's failed preflight checks
 // (JOB-27), so attention and the finding detail name the error.
 func (c *Controller) poolCrashed(pool, reason string) {
-	if pool == "" {
+	if pool == "" || !c.poolCrashLocked(pool) {
 		return
 	}
-	if !c.poolCrashLocked(pool) {
-		return
-	}
-	why := strings.TrimSpace(reason)
-	if why == "" {
-		why = "sessions crash-looping"
-	}
+	why := cmp.Or(strings.TrimSpace(reason), "sessions crash-looping")
 	if hint := c.preflightHint(pool); hint != "" {
 		why += "\nisolation preflight:\n" + hint
 	}
@@ -152,10 +148,7 @@ func (c *Controller) preflightHint(pool string) string {
 
 // poolPauseWhy is the reason pool was paused for crash-looping.
 func (c *Controller) poolPauseWhy(pool string) string {
-	if why := c.poolPauseReason[pool]; why != "" {
-		return why
-	}
-	return "sessions crash-looping"
+	return cmp.Or(c.poolPauseReason[pool], "sessions crash-looping")
 }
 
 // poolCrashLocked logs a crash and reports whether it paused the pool.
@@ -163,20 +156,12 @@ func (c *Controller) poolCrashLocked(pool string) bool {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	keep := c.poolCrashLog[pool][:0]
-	for _, t := range c.poolCrashLog[pool] {
-		if now.Sub(t) < poolCrashWindow {
-			keep = append(keep, t)
-		}
-	}
-	keep = append(keep, now)
-	c.poolCrashLog[pool] = keep
-	if len(keep) >= poolCrashes {
+	recent, pause := scaleplan.PoolCrash(c.poolCrashLog[pool], now)
+	c.poolCrashLog[pool] = recent
+	if pause {
 		c.poolPausedUntil[pool] = now.Add(poolPause)
-		c.poolCrashLog[pool] = nil
-		return true
 	}
-	return false
+	return pause
 }
 
 // poolPaused reports whether the supervisor should start no sessions for pool.
@@ -226,11 +211,7 @@ func (c *Controller) ensurePoolEscalation(ctx context.Context, pool, reason stri
 		}
 	}
 	cfg := c.config()
-	p := cfg.Pools[pool]
-	proj := p.Project
-	if proj == "" {
-		proj = cfg.DefaultProject
-	}
+	proj := cmp.Or(cfg.Pools[pool].Project, cfg.DefaultProject)
 	// The escalation goes where run escalations go (a workflow's
 	// escalate_pool in the same project), never to the quarantined pool.
 	dest := ""

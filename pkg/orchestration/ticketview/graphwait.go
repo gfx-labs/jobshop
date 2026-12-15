@@ -1,4 +1,4 @@
-package control
+package ticketview
 
 import (
 	"encoding/json"
@@ -103,7 +103,7 @@ func waitEpisodes(t domain.Ticket, th store.Thread) []waitEpisode {
 	if len(out) > maxEndedWaits {
 		out = out[len(out)-maxEndedWaits:]
 	}
-	if live := waitOf(t); live != nil {
+	if live := domain.WaitOf(t); live != nil {
 		out = append(out, waitEpisode{wait: *live})
 	}
 	return out

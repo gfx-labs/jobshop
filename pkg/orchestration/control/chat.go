@@ -14,11 +14,10 @@ import (
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
+	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-
-	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
 // subscribePoll is the fallback when a journal directory cannot be watched yet.
@@ -31,50 +30,34 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 	if err := requireAdmin(sc, "session send"); err != nil {
 		return nil, err
 	}
-	if err := conversation.ValidateAttachments(p.Attachments); err != nil {
+	probe, err := conversation.CheckSend(p)
+	if err != nil {
 		return nil, err
 	}
-	// An attach send with no text only checks that rw attach is allowed.
-	probe := p.Attach && p.Text == "" && p.Context == "" && len(p.Attachments) == 0
-	if !probe && strings.TrimSpace(p.Text) == "" && strings.TrimSpace(p.Context) == "" && len(p.Attachments) == 0 {
-		return nil, fmt.Errorf("%w: text is required", domain.ErrInvalid)
-	}
-	var (
-		sess    domain.Ticket
-		started bool
-		err     error
-	)
-	switch {
-	case p.ID != "" && (p.Pool != "" || p.Key != ""):
-		return nil, fmt.Errorf("%w: give id or pool and key, not both", domain.ErrInvalid)
-	case p.ID != "":
+	var sess domain.Ticket
+	pool := p.Pool
+	if p.ID != "" {
 		if sess, err = c.openSessionTicket(ctx, p.ID); err != nil {
 			return nil, err
 		}
-		if p.Interrupt {
-			if err := c.checkInterrupt(ctx, "pool:"+sess.Pool); err != nil {
-				return nil, err
-			}
-		}
-		if p.Attach {
-			if pl, ok := c.config().Pools[sess.Pool]; !ok || pl.Attach != config.AttachRW {
-				return nil, fmt.Errorf("%w: pool %q of session %s does not allow rw attach (set attach: rw)", domain.ErrInvalid, sess.Pool, sess.ID)
-			}
-		}
-	case p.Attach:
-		return nil, fmt.Errorf("%w: rw attach needs a session id", domain.ErrInvalid)
-	case p.Pool != "" && p.Key != "":
-		// Checked before keyedSession, so a refused send starts no session.
-		if p.Interrupt {
-			if err := c.checkInterrupt(ctx, "pool:"+p.Pool); err != nil {
-				return nil, err
-			}
-		}
-		if sess, started, err = c.keyedSession(ctx, c.config(), sc, p.Pool, p.Key); err != nil {
+		pool = sess.Pool
+	}
+	// Check before keyedSession, so a refused send starts no session.
+	if p.Interrupt {
+		if err := c.checkInterrupt(ctx, "pool:"+pool); err != nil {
 			return nil, err
 		}
-	default:
-		return nil, fmt.Errorf("%w: give a session id, or pool and key", domain.ErrInvalid)
+	}
+	if p.Attach {
+		if pl, ok := c.config().Pools[pool]; !ok || pl.Attach != config.AttachRW {
+			return nil, fmt.Errorf("%w: pool %q of session %s does not allow rw attach (set attach: rw)", domain.ErrInvalid, pool, sess.ID)
+		}
+	}
+	var started bool
+	if p.ID == "" {
+		if sess, started, err = c.keyedSession(ctx, c.config(), sc, pool, p.Key); err != nil {
+			return nil, err
+		}
 	}
 	if probe {
 		return rpc.SessionSendResult{Session: sess.ID}, nil
@@ -91,27 +74,38 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 	if err != nil {
 		return nil, err
 	}
-	stored := false
-	defer func() {
-		if !stored && len(attachments) > 0 {
-			conversation.RemoveAttachments(c.attachmentDir(sess.ID), id)
-		}
-	}()
-	fields, err := json.Marshal(domain.MessageFields{To: sess.ID, From: sc.actor, Interrupt: p.Interrupt, Context: strings.TrimSpace(p.Context), Attachments: attachments})
-	if err != nil {
-		return nil, err
-	}
-	title, body, _ := strings.Cut(p.Text, "\n")
-	m, err := store.Create(ctx, c.store, sc.actor, store.NewTicket{
-		ID: id, Project: sess.Project, Kind: domain.KindMessage, Title: title, Body: body, Fields: fields,
+	m, err := c.queueMessage(ctx, sess, id, p.Text, domain.MessageFields{
+		From: sc.actor, Interrupt: p.Interrupt, Context: p.Context, Attachments: attachments,
 	})
 	if err != nil {
+		if len(attachments) > 0 {
+			conversation.RemoveAttachments(c.attachmentDir(sess.ID), id)
+		}
 		return nil, err
 	}
-	stored = true
-	// Wake an idle runner now rather than at its next poll (#603).
-	c.wakeRunner(sess.ID)
 	return rpc.SessionSendResult{Session: sess.ID, Message: m, Started: started}, nil
+}
+
+// Controller prompts must not lift read-only or change the chat's operator.
+func (c *Controller) sendMessage(ctx context.Context, sess domain.Ticket, text, msgContext string) error {
+	_, err := c.queueMessage(ctx, sess, "", text, domain.MessageFields{From: "controller", Context: msgContext})
+	return err
+}
+
+func (c *Controller) queueMessage(ctx context.Context, sess domain.Ticket, id, text string, f domain.MessageFields) (domain.Ticket, error) {
+	f.To, f.Context = sess.ID, strings.TrimSpace(f.Context)
+	fields, err := json.Marshal(f)
+	if err != nil {
+		return domain.Ticket{}, err
+	}
+	title, body, _ := strings.Cut(text, "\n")
+	m, err := store.Create(ctx, c.store, f.From, store.NewTicket{
+		ID: id, Project: sess.Project, Kind: domain.KindMessage, Title: title, Body: body, Fields: fields,
+	})
+	if err == nil {
+		c.wakeRunner(sess.ID)
+	}
+	return m, err
 }
 
 func (c *Controller) openSessionTicket(ctx context.Context, id string) (domain.Ticket, error) {
@@ -131,24 +125,10 @@ func (c *Controller) openSessionTicket(ctx context.Context, id string) (domain.T
 // keyedSession finds the open session for key in pool, or starts one when
 // pool is a chat pool. Ticket pools get sessions from the supervisor only.
 func (c *Controller) keyedSession(ctx context.Context, cfg *config.Config, sc scope, pool, key string) (domain.Ticket, bool, error) {
-	find := func() (domain.Ticket, bool, error) {
-		open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
-		if err != nil {
-			return domain.Ticket{}, false, err
+	if t, ok, err := conversation.OpenKeyed(ctx, c.store, key); err != nil || ok {
+		if ok && t.Pool != pool {
+			return t, false, fmt.Errorf("%w: key %q belongs to session %s in pool %q", domain.ErrConflict, key, t.ID, t.Pool)
 		}
-		for _, t := range open {
-			f, err := domain.DecodeFields[domain.SessionFields](t)
-			if err != nil || f.Key != key {
-				continue
-			}
-			if t.Pool != pool {
-				return t, false, fmt.Errorf("%w: key %q belongs to session %s in pool %q", domain.ErrConflict, key, t.ID, t.Pool)
-			}
-			return t, true, nil
-		}
-		return domain.Ticket{}, false, nil
-	}
-	if t, ok, err := find(); err != nil || ok {
 		return t, false, err
 	}
 	p, ok := cfg.Pools[pool]
@@ -164,7 +144,7 @@ func (c *Controller) keyedSession(ctx context.Context, cfg *config.Config, sc sc
 	t, err := c.newSession(ctx, cfg, sc.actor, p.Project, pool, p.Agent, key, pool+" "+key, "", "")
 	if errors.Is(err, domain.ErrAlreadyExist) {
 		// A concurrent send created it; the key index allows one open.
-		if t, ok, ferr := find(); ferr == nil && ok {
+		if t, ok, ferr := conversation.OpenKeyed(ctx, c.store, key); ferr == nil && ok && t.Pool == pool {
 			return t, false, nil
 		}
 	}
@@ -233,8 +213,7 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 			_ = watcher.Close()
 		}
 	}()
-	env := c.redactor(sessionEnv(c.root.SessionDir(p.ID)))
-	ev := rpc.EventDecoder{Redact: env.Text}
+	ev := rpc.EventDecoder{Redact: red.Text}
 	var off int64
 	res := rpc.SessionSubscribeResult{Seq: p.SinceSeq}
 	last := t

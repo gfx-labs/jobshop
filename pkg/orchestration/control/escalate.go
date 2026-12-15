@@ -24,84 +24,19 @@ import (
 // every tick, so a crash between the two writes is repaired.
 
 // runMetaPack holds the escalation ticket's link to its run.
-const runMetaPack = "run"
+const runMetaPack = domain.MetaRun
 
 // escalationComments is how many recent comments per step the escalation
 // ticket body carries.
 const escalationComments = 3
-
-// stepEvent runs after a call that may have counted a step failure.
-func (c *Controller) stepEvent(ctx context.Context, cfg *config.Config, step domain.Ticket) {
-	if step.Kind != domain.KindStep || step.ParentID == "" {
-		return
-	}
-	c.checkRun(ctx, cfg, step.ParentID)
-}
-
-// stepEvents is stepEvent for ticket ids (release-all and lease sweep).
-func (c *Controller) stepEvents(ctx context.Context, cfg *config.Config, ids []string) {
-	for _, id := range ids {
-		if t, err := c.store.Get(ctx, id); err == nil {
-			c.stepEvent(ctx, cfg, t)
-		}
-	}
-}
-
-// checkRun escalates a running run with an exhausted step, then completes
-// it when every step closed done.
-func (c *Controller) checkRun(ctx context.Context, cfg *config.Config, runID string) {
-	c.runBatchOf(ctx, c.checkRunState(ctx, cfg, runID))
-	c.kickHooks()
-}
-
-// checkRunState is checkRun without the batch event and hook kick (the
-// tick does those once after sweeping every run). It reads the run and its
-// steps once and returns the run (zero when unreadable). escalateRun and
-// completeRun re-read under runMu before writing, so they run only when
-// this snapshot says there is work. A stale snapshot is safe: the writers
-// decide on fresh reads, and a missed change is caught by the next event
-// or tick.
-func (c *Controller) checkRunState(ctx context.Context, cfg *config.Config, runID string) domain.Ticket {
-	// Gated steps are decided first: a skip may finish the run.
-	steps := c.gateSteps(ctx, runID)
-	run, err := c.store.Get(ctx, runID)
-	if err != nil {
-		return domain.Ticket{}
-	}
-	if steps == nil {
-		if steps, err = store.Children(ctx, c.store, runID); err != nil {
-			return run
-		}
-	}
-	c.escalateFailedSteps(ctx, cfg, steps)
-	if run.Kind != domain.KindRun || run.Status == domain.StatusClosed {
-		return run
-	}
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	if err != nil {
-		return run
-	}
-	unfinished := func(s domain.Ticket) bool { return !domain.StepFinished(s) }
-	switch {
-	case f.State == domain.RunNeedsHuman, f.State == domain.RunRunning && slices.ContainsFunc(steps, domain.StepExhausted):
-		c.escalateRun(ctx, cfg, runID)
-	case f.State == domain.RunRunning && f.Automation == nil && len(steps) > 0 && !slices.ContainsFunc(steps, unfinished):
-		c.completeRun(ctx, runID)
-	}
-	return run
-}
 
 // escalateRun sets needs_human and files the escalation ticket when a step
 // of a running run is exhausted. It reports whether the run needs a human.
 func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID string) bool {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	run, err := c.store.Get(ctx, runID)
+	run, f, err := c.loadRun(ctx, runID)
 	if err != nil || run.Kind != domain.KindRun || run.Status == domain.StatusClosed {
-		return false
-	}
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	if err != nil {
 		return false
 	}
 	if f.State == domain.RunNeedsHuman {
@@ -116,14 +51,8 @@ func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID 
 	if err != nil {
 		return false
 	}
-	var failed *domain.Ticket
-	for i := range steps {
-		if domain.StepExhausted(steps[i]) {
-			failed = &steps[i]
-			break
-		}
-	}
-	if failed == nil {
+	failed := slices.IndexFunc(steps, domain.StepExhausted)
+	if failed < 0 {
 		return false
 	}
 	f.Escalations++
@@ -132,7 +61,7 @@ func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID 
 		return false
 	}
 	f.State = domain.RunNeedsHuman
-	c.log.WarnContext(ctx, "run needs a human", "run", runID, "workflow", f.Workflow, "step", failed.ID)
+	c.log.WarnContext(ctx, "run needs a human", "run", runID, "workflow", f.Workflow, "step", steps[failed].ID)
 	c.ensureEscalation(ctx, cfg, run, f)
 	return true
 }
@@ -146,19 +75,13 @@ func (c *Controller) ensureEscalation(ctx context.Context, cfg *config.Config, r
 	if err != nil || len(seen) > 0 {
 		return
 	}
-	pool := ""
-	if w, ok := cfg.Workflows[f.Workflow]; ok {
-		pool = w.EscalatePool
-	}
-	body, err := c.escalationBody(ctx, cfg, run, f)
+	pool := cfg.Workflows[f.Workflow].EscalatePool
+	body, reason, err := c.escalationBody(ctx, cfg, run, f)
 	if err != nil {
 		c.log.ErrorContext(ctx, "escalation body", "run", run.ID, "err", err)
 		return
 	}
-	meta := map[string]json.RawMessage{}
-	if len(run.Meta) > 0 {
-		_ = json.Unmarshal(run.Meta, &meta)
-	}
+	meta := domain.MetaMap(run.Meta)
 	meta[runMetaPack], _ = json.Marshal(map[string]string{"id": run.ID, "workflow": f.Workflow, "escalation": key})
 	mb, err := json.Marshal(meta)
 	if err != nil {
@@ -167,34 +90,28 @@ func (c *Controller) ensureEscalation(ctx context.Context, cfg *config.Config, r
 	prio := 1
 	t, err := store.Create(ctx, c.store, "controller", store.NewTicket{
 		Project: run.Project, Kind: domain.KindTask, Title: "Escalate run " + run.ID,
-		Body: body, Priority: &prio, Pool: pool, Labels: []string{"needs-human"}, Meta: mb,
+		Body: body, Priority: &prio, Pool: pool, Labels: []string{needsHumanLabel}, Meta: mb,
 	})
 	if err != nil {
 		c.log.ErrorContext(ctx, "create escalation", "run", run.ID, "err", err)
 		return
 	}
 	c.log.InfoContext(ctx, "escalation filed", "run", run.ID, "ticket", t.ID, "pool", pool)
-	c.record(ctx, domain.LearningFailure, run, fmt.Sprintf("run %s (workflow %s) escalated to a human: %s (escalation %s)", run.ID, f.Workflow, c.runReason(ctx, run.ID, f), t.ID), "")
+	c.record(ctx, domain.LearningFailure, run, fmt.Sprintf("run %s (workflow %s) escalated to a human: %s (escalation %s)", run.ID, f.Workflow, reason, t.ID), "")
 	c.ensureEscalationChat(ctx, cfg, t)
 	// An earlier round of this run is replaced by the new one (JOB-195).
 	c.settleEscalations(ctx, run.ID)
 }
 
-// runReason is why run needs a human, for a learning summary.
-func (c *Controller) runReason(ctx context.Context, runID string, f domain.RunFields) string {
-	steps, _ := store.Children(ctx, c.store, runID)
-	return conversation.Reason(f.HookError, steps)
-}
-
-// escalationBody lists the run and, per step, its attempts, resolution and
-// last comments, so the escalation agent need not dig.
-func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run domain.Ticket, f domain.RunFields) (string, error) {
+// The escalation ticket and learning summary use the same snapshot of the steps.
+func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run domain.Ticket, f domain.RunFields) (body, reason string, err error) {
 	steps, err := store.Children(ctx, c.store, run.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	reason = conversation.Reason(f.HookError, steps)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Run %s (workflow %s) needs a human: %s.\n", run.ID, f.Workflow, conversation.Reason(f.HookError, steps))
+	fmt.Fprintf(&b, "Run %s (workflow %s) needs a human: %s.\n", run.ID, f.Workflow, reason)
 	if len(f.Vars) > 0 {
 		fmt.Fprintf(&b, "Vars: %v\n", f.Vars)
 	}
@@ -211,7 +128,7 @@ func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run
 	for _, s := range steps {
 		sf, err := domain.DecodeFields[domain.StepFields](s)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		res := s.Resolution
 		if res == "" {
@@ -230,7 +147,7 @@ func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run
 		b.WriteString("\n")
 		comments, err := store.Comments(ctx, c.store, s.ID)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if len(comments) > escalationComments {
 			comments = comments[len(comments)-escalationComments:]
@@ -243,7 +160,7 @@ func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run
 			fmt.Fprintf(&b, "- [%s] %s: %s\n", cm.CreatedAt.UTC().Format("2006-01-02 15:04"), cm.Author, body)
 		}
 	}
-	return b.String(), nil
+	return b.String(), reason, nil
 }
 
 // recordRunGauges sets jobshop.runs.needs_human per project.

@@ -27,8 +27,7 @@ import (
 //     the thread's owner, through linearAnswers and deliverThread;
 //   - activity poller items (poll:activity:...): the activity feed and
 //     revert learnings;
-//   - webhook rows: no consumer yet; webhooks only wake a poll, so they
-//     are marked dispatched.
+//   - webhook rows: hook events and event triggers.
 
 const (
 	dispatchHolder = "dispatch"
@@ -69,22 +68,17 @@ func (c *Controller) ingestPass(ctx context.Context) {
 func (c *Controller) dispatchNext(ctx context.Context, holder string) (int, error) {
 	c.dispatchMu.Lock()
 	defer c.dispatchMu.Unlock()
-	var rows []domain.InboxItem
+	var comments, activity, other []domain.InboxItem
+	claimed := 0
 	for range dispatchBatch {
 		it, err := ingest.InboxClaim(ctx, c.store, []string{domain.InboxAdmitted}, holder, dispatchLease)
 		if errors.Is(err, domain.ErrNotFound) {
 			break
 		}
 		if err != nil {
-			return len(rows), err
+			return claimed, err
 		}
-		rows = append(rows, it)
-	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	var comments, activity, other []domain.InboxItem
-	for _, it := range rows {
+		claimed++
 		switch {
 		case strings.HasPrefix(it.DeliveryID, activityPrefix):
 			activity = append(activity, it)
@@ -93,6 +87,9 @@ func (c *Controller) dispatchNext(ctx context.Context, holder string) (int, erro
 		default:
 			other = append(other, it)
 		}
+	}
+	if claimed == 0 {
+		return 0, nil
 	}
 	if err := c.enqueueHookEvents(ctx, other); err != nil {
 		return 0, err
@@ -103,7 +100,7 @@ func (c *Controller) dispatchNext(ctx context.Context, holder string) (int, erro
 	c.triggerEngine().Events(other)
 	c.dispatchActivity(ctx, holder, activity)
 	c.dispatchComments(ctx, holder, comments)
-	return len(rows), nil
+	return claimed, nil
 }
 
 // done marks rows dispatched. A lost lease is logged: the row is then
@@ -129,7 +126,8 @@ func (c *Controller) dispatchComments(ctx context.Context, holder string, rows [
 	}
 	now := c.now()
 	window := config.Duration(cfg.Subscriptions.ResumeWindow, threads.DefaultResume)
-	_, byThread, _, err := c.threadEngine().Followers(ctx, window, now)
+	engine := c.threadEngine()
+	_, byThread, _, err := engine.Followers(ctx, window, now)
 	if err != nil {
 		c.log.WarnContext(ctx, "dispatch: followers", "err", err)
 		return // leases expire; retried
@@ -151,7 +149,7 @@ func (c *Controller) dispatchComments(ctx context.Context, holder string, rows [
 		}
 		cm := p.Comment.comment()
 		k := p.Thread.Key()
-		if c.threadEngine().Ignored(cm) || len(byThread[k]) == 0 {
+		if engine.Ignored(cm) || len(byThread[k]) == 0 {
 			skip = append(skip, it)
 			continue
 		}
@@ -198,19 +196,16 @@ func (c *Controller) dispatchActivity(ctx context.Context, holder string, rows [
 	if len(rows) == 0 {
 		return
 	}
-	cfg := c.config()
-	if cfg.Activity == nil {
-		c.done(ctx, holder, rows)
-		return
-	}
-	var items []rpc.ActivityItem
-	for _, it := range rows {
-		var a rpc.ActivityItem
-		if json.Unmarshal(it.Admitted, &a) == nil && a.ID != "" {
-			items = append(items, a)
+	if c.config().Activity != nil {
+		var items []rpc.ActivityItem
+		for _, it := range rows {
+			var a rpc.ActivityItem
+			if json.Unmarshal(it.Admitted, &a) == nil && a.ID != "" {
+				items = append(items, a)
+			}
 		}
+		c.activitySvc().Admit(ctx, items)
 	}
-	c.activitySvc().Admit(ctx, items)
 	c.done(ctx, holder, rows)
 }
 

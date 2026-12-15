@@ -1,16 +1,14 @@
-package control
+package sessionrun
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
-	"go.opentelemetry.io/otel/metric"
-
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
 
 // Injection dedup (#397): a session that keeps its conversation already
@@ -41,21 +39,19 @@ func hashText(s string) string {
 	return hex.EncodeToString(h[:8])
 }
 
-// dedupe marks each rule part in parts against sent (rule name -> hash of
+// Dedupe marks each rule part in parts against sent (rule name -> hash of
 // the text last sent) and returns the parts to send and the record after
 // sending them. sent is not modified. Skipped parts are kept in all with
 // status unchanged, for `session prompt`.
-func dedupe(cfg *config.Config, sent map[string]string, parts []PromptPart) (send, all []PromptPart, next map[string]string) {
+func Dedupe(cfg *config.Config, sent map[string]string, parts []PromptPart) (send, all []PromptPart, next map[string]string) {
 	mode := map[string]string{}
 	for _, r := range cfg.PromptRules {
 		mode[r.Name] = r.Inject
 	}
 	next = make(map[string]string, len(sent))
-	for k, v := range sent {
-		next[k] = v
-	}
+	maps.Copy(next, sent)
 	var removed []PromptPart
-	for _, name := range sortedNames(sent) {
+	for _, name := range slices.Sorted(maps.Keys(sent)) {
 		if _, ok := mode[name]; !ok && name != poolKey {
 			removed = append(removed, PromptPart{
 				Source: "removed:" + name, Status: injectRemoved,
@@ -106,28 +102,4 @@ func dedupe(cfg *config.Config, sent map[string]string, parts []PromptPart) (sen
 		send = append(send, p)
 	}
 	return send, all, next
-}
-
-func sortedNames(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// recordInjected adds a turn's rule bytes to the injected-bytes metric,
-// by status (new, changed, always, unchanged for skipped, removed).
-func (c *Controller) recordInjected(pool string, all []PromptPart) {
-	if c.metrics == nil {
-		return
-	}
-	for _, p := range all {
-		if p.Status == "" {
-			continue
-		}
-		c.metrics.InjectedBytes.Add(c.ctx, int64(len(p.Text)), metric.WithAttributes(
-			telemetry.AttrPool.String(pool), telemetry.AttrReason.String(p.Status)))
-	}
 }

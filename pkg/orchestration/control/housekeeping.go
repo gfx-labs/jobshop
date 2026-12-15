@@ -80,8 +80,28 @@ func (c *Controller) hkStep(ctx context.Context, cfg *config.Config, name string
 	defer c.metrics.SinceHousekeeping(ctx, name, start)
 	// A slow tick lists the steps that ran during it (JOB-212).
 	if c.probe != nil {
-		done := c.probe.houseStart(name, start)
+		done := c.probe.HouseStart(name, start)
 		defer func() { done(time.Now()) }()
 	}
 	fn(ctx, cfg)
+}
+
+// Record the attempt even on failure so a broken prune does not run every pass.
+func (c *Controller) pruneDue(last *time.Time, every time.Duration) (time.Time, bool) {
+	now := c.now()
+	if now.Sub(*last) < every {
+		return now, false
+	}
+	*last = now
+	return now, true
+}
+
+func (c *Controller) logPrune(ctx context.Context, failure, success, key string, n int64, err error) {
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.ErrorContext(ctx, failure, "err", err)
+		}
+	} else if n > 0 {
+		c.log.InfoContext(ctx, success, key, n)
+	}
 }

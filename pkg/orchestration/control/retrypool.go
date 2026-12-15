@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -45,14 +47,8 @@ func (c *Controller) escalatePool(ctx context.Context, cfg *config.Config, step 
 // close, a release and an expired lease all land here.
 func (c *Controller) escalateFailedSteps(ctx context.Context, cfg *config.Config, steps []domain.Ticket) {
 	for i := range steps {
-		s := &steps[i]
-		if s.Kind != domain.KindStep || s.Status != domain.StatusOpen {
-			continue
+		if attempt := workflow.RetryAttempt(steps[i]); attempt > 0 {
+			c.escalatePool(ctx, cfg, &steps[i], fmt.Sprintf("attempt %d failed", attempt))
 		}
-		sf, err := domain.DecodeFields[domain.StepFields](*s)
-		if err != nil || sf.Failures == 0 || sf.RetryPool == "" || s.Pool == sf.RetryPool {
-			continue
-		}
-		c.escalatePool(ctx, cfg, s, fmt.Sprintf("attempt %d failed", sf.Failures))
 	}
 }
