@@ -344,9 +344,9 @@ type ListParams struct {
 
 // ReadyParams selects the ready frontier.
 type ReadyParams struct {
-	Project string `json:"project,omitempty"`
-	Pool    string `json:"pool,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Project string `json:"project,omitempty" help:"Project."`
+	Pool    string `json:"pool,omitempty" help:"Pool."`
+	Limit   int    `json:"limit,omitempty" short:"n" help:"Max results."`
 }
 
 // UpdateParams changes a ticket. Nil fields are unchanged.
@@ -411,24 +411,24 @@ type CommentParams struct {
 
 // EdgeParams adds or removes an edge.
 type EdgeParams struct {
-	From string          `json:"from"`
-	To   string          `json:"to"`
-	Kind domain.EdgeKind `json:"kind"`
+	From string          `json:"from" arg:"" help:"Dependent ticket."`
+	To   string          `json:"to" arg:"" help:"Ticket it depends on."`
+	Kind domain.EdgeKind `json:"kind" default:"blocks" enum:"blocks,waits_for,tracks" help:"Edge kind."`
 }
 
 // LabelParams adds or removes a label.
 type LabelParams struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID    string `json:"id" arg:"" help:"Ticket id."`
+	Label string `json:"label" arg:"" help:"Label."`
 }
 
 // ClaimParams claims a ticket: ID for a specific one, else the next one.
 // Holder and Pool are fixed by a session scope; admin callers must set Holder.
 type ClaimParams struct {
-	ID      string `json:"id,omitempty"`
-	Project string `json:"project,omitempty"`
-	Pool    string `json:"pool,omitempty"`
-	Holder  string `json:"holder,omitempty"`
+	ID      string `json:"id,omitempty" arg:"" optional:"" help:"Ticket id. Omit with --next."`
+	Project string `json:"project,omitempty" help:"Project (admin)."`
+	Pool    string `json:"pool,omitempty" help:"Pool (default: the session's pool)."`
+	Holder  string `json:"holder,omitempty" help:"Holder (admin only)."`
 }
 
 // ClaimResult is the claimed ticket and its fence.
@@ -549,16 +549,16 @@ type SessionNewResult struct {
 // closed sessions only and leaves orphan hosts out, so the result is
 // evidence about ended sessions alone.
 type SessionListParams struct {
-	All   bool          `json:"all,omitempty"`
-	State string        `json:"state,omitempty"`
-	Since time.Duration `json:"since,omitempty"`
+	All   bool          `json:"all,omitempty" help:"Include closed sessions."`
+	State string        `json:"state,omitempty" help:"Only closed sessions with this resolution (e.g. crashed)."`
+	Since time.Duration `json:"since,omitempty" help:"Only sessions closed within this long (e.g. 24h)."`
 }
 
 // SessionRestartParams restarts one session's host. Without Now a busy
 // session restarts after its current turn; Now cancels the turn.
 type SessionRestartParams struct {
-	ID  string `json:"id"`
-	Now bool   `json:"now,omitempty"`
+	ID  string `json:"id" arg:"" help:"Session id."`
+	Now bool   `json:"now,omitempty" help:"Cancel the running turn instead of waiting for it to end."`
 }
 
 // SessionSandboxParams names the session whose sandbox to show.
@@ -672,9 +672,9 @@ type SessionInfo struct {
 // worktrees) of sessions closed more than OlderThan ago. DryRun reports
 // without acting.
 type SessionReapParams struct {
-	Closed    bool          `json:"closed,omitempty"`
-	OlderThan time.Duration `json:"older_than,omitempty"` // default 24h
-	DryRun    bool          `json:"dry_run,omitempty"`
+	Closed    bool          `json:"closed,omitempty" help:"Also delete directories (and worktrees) of closed sessions."`
+	OlderThan time.Duration `json:"older_than,omitempty" default:"24h" help:"With --closed, only sessions closed longer ago than this."` // default 24h
+	DryRun    bool          `json:"dry_run,omitempty" help:"Report what would be done without doing it."`
 }
 
 // SessionReapResult names what was (or, with DryRun, would be) stopped and
@@ -1075,10 +1075,10 @@ type SessionConfigParams struct {
 // back to their own pools, or to Handoff when set. DryRun only lists them,
 // for a confirm.
 type SessionCloseParams struct {
-	ID      string `json:"id"`
-	Handoff string `json:"handoff,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-	DryRun  bool   `json:"dry_run,omitempty"`
+	ID      string `json:"id" arg:"" help:"Session id."`
+	Handoff string `json:"handoff,omitempty" help:"Hand claimed and pre-assigned tickets to this pool instead of their own."`
+	Reason  string `json:"reason,omitempty" short:"r" help:"Why, for the session and ticket comments."`
+	DryRun  bool   `json:"dry_run,omitempty" help:"List the tickets the session holds without closing it."`
 }
 
 // SessionCloseResult names the tickets the session held and, unless
@@ -1104,8 +1104,8 @@ type HeldTicket struct {
 // SessionRenameParams sets a session's display name (#626). ID empty
 // means the calling session. Name empty clears it back to the default.
 type SessionRenameParams struct {
-	ID   string `json:"id,omitempty"`
-	Name string `json:"name"`
+	ID   string `json:"id,omitempty" name:"id" help:"Session id. Default: the calling session."`
+	Name string `json:"name" arg:"" help:"Display name. Not unique, never used for lookup."`
 }
 
 // DrainResult lists drained pools after the call; "*" means all.
@@ -1145,8 +1145,8 @@ type RecallParams struct {
 
 // TraceParams selects the ticket to trace.
 type TraceParams struct {
-	ID    string `json:"id,omitempty"`
-	Depth int    `json:"depth,omitempty"` // 0 means 5
+	ID    string `json:"id,omitempty" arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
+	Depth int    `json:"depth,omitempty" short:"d" help:"Levels of children to follow (default 5)."` // 0 means 5
 }
 
 // GraphParams selects a connected ticket graph, bounded by Limit (default 500, max 2000).

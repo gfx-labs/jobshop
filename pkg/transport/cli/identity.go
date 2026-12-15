@@ -29,9 +29,7 @@ func (c identityCheckCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodIdentityCheck, rpc.IdentityParams{Target: c.Target}, nil)
 }
 
-type identityTokenCmd struct {
-	Target string `arg:"" help:"owner/repo or Linear team key."`
-}
+type identityTokenCmd identityCheckCmd
 
 func (c identityTokenCmd) Run(g *Globals) error {
 	var r rpc.IdentityTokenResult

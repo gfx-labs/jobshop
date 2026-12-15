@@ -138,7 +138,7 @@ type waitListCmd struct {
 }
 
 func (c waitListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodWaitList, rpc.WaitListParams{Project: c.Project}, nil)
+	return g.call(rpc.MethodWaitList, rpc.WaitListParams(c), nil)
 }
 
 type waitClearCmd struct {
@@ -147,5 +147,5 @@ type waitClearCmd struct {
 }
 
 func (c waitClearCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodWaitClear, rpc.WaitClearParams{ID: c.ID, Reason: c.Reason}, nil)
+	return g.call(rpc.MethodWaitClear, rpc.WaitClearParams(c), nil)
 }

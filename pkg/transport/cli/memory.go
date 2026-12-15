@@ -50,7 +50,7 @@ type memoryShowCmd struct {
 }
 
 func (c memoryShowCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodMemoryShow, rpc.MemoryShowParams{Scope: c.Scope}, nil)
+	return g.call(rpc.MethodMemoryShow, rpc.MemoryShowParams(c), nil)
 }
 
 type memoryCheckCmd struct {

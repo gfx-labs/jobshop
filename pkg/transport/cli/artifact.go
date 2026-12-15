@@ -94,7 +94,7 @@ type artifactShowCmd struct {
 }
 
 func (c artifactShowCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodArtifactShow, rpc.IDParams{ID: c.ID}, nil)
+	return g.call(rpc.MethodArtifactShow, rpc.IDParams(c), nil)
 }
 
 type artifactAckCmd struct {
@@ -103,5 +103,5 @@ type artifactAckCmd struct {
 }
 
 func (c artifactAckCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodArtifactAck, rpc.ArtifactAckParams{ID: c.ID, Note: c.Note}, nil)
+	return g.call(rpc.MethodArtifactAck, rpc.ArtifactAckParams(c), nil)
 }
