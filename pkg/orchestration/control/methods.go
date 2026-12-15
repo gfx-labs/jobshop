@@ -50,10 +50,6 @@ func (c *Controller) sessionInfo(ctx context.Context, id string) (rpc.SessionInf
 	return c.api().SessionInfo(ctx, id)
 }
 
-func (c *Controller) list(ctx context.Context, sc scope, p rpc.ListParams) (any, error) {
-	return c.api().List(ctx, sc.identity(), p)
-}
-
 func (c *Controller) closeTicket(ctx context.Context, sc scope, p rpc.CloseParams) (any, error) {
 	return c.api().CloseTicket(ctx, sc.identity(), p)
 }
@@ -74,16 +70,8 @@ func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionLis
 	return c.api().SessionList(ctx, sc.identity(), p)
 }
 
-func (c *Controller) statusSummary(ctx context.Context, sc scope, p struct{}) (any, error) {
-	return c.api().StatusSummary(ctx, sc.identity(), p)
-}
-
 func (c *Controller) ticketGraph(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
 	return c.api().TicketGraph(ctx, sc.identity(), p)
-}
-
-func (c *Controller) ticketTimeline(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
-	return c.api().TicketTimeline(ctx, sc.identity(), p)
 }
 
 func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []domain.Ticket) ([]string, string, error) {

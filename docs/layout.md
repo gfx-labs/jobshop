@@ -3,7 +3,7 @@
 [cmd/jobshop](../cmd/jobshop) wires the CLI to the controller. The CLI,
 controller and session host run as separate processes of the same binary.
 The controller owns ticket writes. A CLI command talks to a socket rather
-than opening the database. See [controller ownership](notes/1454-controller-ownership.md) for package boundaries.
+than opening the database.
 
 ## Follow a request
 
@@ -45,6 +45,29 @@ flowchart TD
 | GitHub, Linear and credentials | [integrations](../pkg/integrations) |
 | Desk frontend | [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) |
 
+## Controller ownership
+
+`control` authorizes requests, owns ticket writes and supervises runners.
+Step completion reconciles the run and then the batch synchronously, and
+recovery sweeps revisit incomplete work.
+
+| Responsibility | Package |
+| --- | --- |
+| Lifecycle decisions and capacity | `workflow`, `scaleplan` |
+| Ticket graph, timeline and trace reads | `ticketview` |
+| PR checks and tracker reads | `prcheck`, `activity`, `browse` |
+| Chat routing and decision validation | `conversation`, `conversation/attention` |
+| Prompts and turns | `sessionrun` |
+| Launch preparation and worktrees | `execution/session` |
+| Run callback scheduling | `hooks` |
+| Slow tick evidence | `tickprobe` |
+
+`scaleplan` owns drains, quarantine and scaling history. `sessionrun` tracks
+orphan scans and pruning. `workflow` serializes wait passes and coalesces
+wakes. `configwatch` serializes reloads and tracks watcher health.
+`housekeeping` schedules maintenance. Control applies the resulting writes
+and initializes each service independently in `control/services.go`.
+
 ## Build and inspect
 
 Follow [Develop](../README.md#develop) to build Go. Desk serves separately built assets with `--ui-dir`. See [go.mod](../go.mod) for dependencies.
@@ -58,4 +81,4 @@ go test ./pkg/tooling/archcheck
 
 For root discovery and service setup, see [Running](running.md),
 [NixOS](nixos.md) and [Home Manager](home-manager.md). The [design
-archive](plan.md) and [change notes](notes/) describe earlier revisions.
+archive](plan.md) describes earlier revisions.

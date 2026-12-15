@@ -91,16 +91,14 @@ func newConversationService(c *Controller) *service.Service {
 }
 
 const (
-	grantQuestionAnswer  = service.GrantQuestionAnswer
-	grantDecisionResolve = service.GrantDecisionResolve
-	grantTicketUndefer   = service.GrantTicketUndefer
-	targetLabel          = attention.TargetLabel
-	reportMetaPack       = conversation.ReportPack
-	resolutionAnswered   = question.Resolution
-	questionTo           = question.To
-	runMetaPack          = domain.MetaRun
-	deskMetaPack         = domain.MetaDesk
-	escalationKeyPrefix  = conversation.EscalationPrefix
+	grantQuestionAnswer = service.GrantQuestionAnswer
+	targetLabel         = attention.TargetLabel
+	reportMetaPack      = conversation.ReportPack
+	resolutionAnswered  = question.Resolution
+	questionTo          = question.To
+	runMetaPack         = domain.MetaRun
+	deskMetaPack        = domain.MetaDesk
+	escalationKeyPrefix = conversation.EscalationPrefix
 )
 
 // EscalationMeta is meta.escalation.
@@ -109,8 +107,6 @@ type EscalationMeta = conversation.Escalation
 func metaMap(raw json.RawMessage) map[string]json.RawMessage { return domain.MetaMap(raw) }
 func escalationMeta(t domain.Ticket) (EscalationMeta, bool)  { return conversation.EscalationOf(t) }
 func reportOf(t domain.Ticket) (conversation.Report, bool)   { return conversation.ReportOf(t) }
-func questionOf(t domain.Ticket) (question.Meta, bool)       { return question.Of(t) }
-func redactEvent(r *redact.Redactor, ev *rpc.SessionEvent)   { service.RedactEvent(r, ev) }
 
 func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.SessionSubscribeParams) (any, error) {
 	var notify func(rpc.SessionEvent) error

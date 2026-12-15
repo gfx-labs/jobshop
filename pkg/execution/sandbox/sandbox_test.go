@@ -173,13 +173,16 @@ func TestGrantSearchKeepsEntries(t *testing.T) {
 
 func TestApplySlot(t *testing.T) {
 	u := config.IsolationUser{UID: 1000, MapUID: 100000, MapGID: 200000, Groups: []string{"100"}, PerSession: &config.PerSession{Range: 4}}
-	user := &userns.User{UID: 1000, GID: 1000, MapUID: 100000, MapGID: 200000, Groups: []int{100}}
-	slot := 3
-	require.NoError(t, ApplySlot(user, u, &slot))
-	assert.Equal(t, 100003, user.MapUID)
-	assert.Equal(t, 200003, user.MapGID)
-	assert.Empty(t, user.Groups, "no shared groups across sessions")
+	for slot, wantCount := range []int{4, 3, 2, 1} {
+		user := &userns.User{UID: 1000, GID: 1000, MapUID: 100000, MapGID: 200000, Groups: []int{100}}
+		require.NoError(t, ApplySlot(user, u, &slot))
+		assert.Equal(t, 100000+slot, user.MapUID)
+		assert.Equal(t, 200000+slot, user.MapGID)
+		assert.Equal(t, wantCount, user.MapCount, "slot %d reserves to end of block", slot)
+		assert.Empty(t, user.Groups, "no shared groups across sessions")
+	}
 
+	user := &userns.User{UID: 1000, GID: 1000, MapUID: 100000, MapGID: 200000}
 	var p *xerr.PermanentError
 	assert.ErrorAs(t, ApplySlot(user, u, nil), &p, "no slot is permanent")
 	big := 4

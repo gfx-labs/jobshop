@@ -1,12 +1,14 @@
 package triggers
 
 import (
+	"context"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -258,5 +261,53 @@ func TestPassConfigInEngine(t *testing.T) {
 				return true
 			})
 		}
+	}
+}
+
+type parallelListHost struct {
+	Host
+	st   store.Store
+	now  func() time.Time
+	mu   sync.Mutex
+	seen int
+	both chan struct{}
+}
+
+func (h *parallelListHost) Store() store.Store { return h.st }
+func (h *parallelListHost) Now() time.Time     { return h.now() }
+func (h *parallelListHost) RunCheck(ctx context.Context, _ string) (CommandRun, error) {
+	h.mu.Lock()
+	h.seen++
+	if h.seen == 2 {
+		close(h.both)
+	}
+	h.mu.Unlock()
+	select {
+	case <-h.both:
+		return CommandRun{Exit: "1"}, nil
+	case <-ctx.Done():
+		return CommandRun{Exit: "timeout"}, ctx.Err()
+	}
+}
+
+// TestTriggerListParallel (#522): List evaluates trigger checks concurrently
+// and keeps the result sorted by trigger name.
+func TestTriggerListParallel(t *testing.T) {
+	t.Parallel()
+	st, clk := sqlitetest.Open(t)
+	h := &parallelListHost{st: st, now: clk.Now, both: make(chan struct{})}
+	cfg := &config.Config{
+		Triggers: map[string]config.Trigger{
+			"b": {When: config.TriggerWhen{Check: "b"}, Ticket: &config.TriggerTicket{Title: "b", Pool: "plan"}},
+			"a": {When: config.TriggerWhen{Check: "a"}, Ticket: &config.TriggerTicket{Title: "a", Pool: "plan"}},
+		},
+	}
+	infos, err := New(h).List(t.Context(), cfg)
+	require.NoError(t, err)
+	require.Len(t, infos, 2)
+	assert.Equal(t, "a", infos[0].Name)
+	assert.Equal(t, "b", infos[1].Name)
+	for _, in := range infos {
+		assert.Equal(t, "check exited 1", in.Why, in.Name+": ran concurrently with sibling check")
 	}
 }

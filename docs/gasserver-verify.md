@@ -2,9 +2,7 @@
 
 Written 2026-11-01 (#52), for the #36 box "controller restart, env refresh
 and rate-limit backoff each verified on gasserver with no session ending
-crashed", and for the 24h run. Behavior being checked is in
-`docs/notes/session-files.md`, `11-env-refresh.md` and
-`10-rate-limits-drain-quarantine.md`.
+crashed", and for the 24h run.
 
 Agent sessions already run as `jobshop` (granted 2026-11-01 in
 gasserver.nix `modules/jobshop.nix`):

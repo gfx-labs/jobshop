@@ -11,10 +11,9 @@ Jobshop uses three layers. They have different trust and lifecycle rules:
 | `.star` modules | Bounded trigger and workflow callbacks, filtering, routing, data transformations | A scheduler, suspended durable execution, agent sandbox policy or approval authority |
 
 `jobshop init` creates `jobshop.yaml` and `pack.cue`. YAML pack files and
-service `packs:` lists are rejected. The
-[JOB-122 split](../notes/JOB-122-root-pack.md) introduced the service's
-`pack:` selector. JOB-112 adds native CUE composition and Starlark callbacks
-at that boundary. A hook returns actions and exits. The controller owns
+service `packs:` lists are rejected. The service `pack:` selector (JOB-122)
+and native CUE composition with Starlark callbacks (JOB-112) live at that
+boundary. A hook returns actions and exits. The controller owns
 persistence, scheduling, deduplication, retries, escalation and applying
 those actions. There is no CEL layer and no embedded expression pipeline.
 
@@ -33,7 +32,7 @@ those actions. There is no CEL layer and no embedded expression pipeline.
 6. [Verification runbook](../verify/cue-starlark.md): local checks and
    separately identified operator checks.
 
-For Go implementation ownership, see [package boundaries](../notes/112-package-boundaries.md).
+For Go implementation ownership, see [layout](../layout.md).
 
 The executable example is
 [`pkg/config/testdata/cue-starlark-example`](../../pkg/config/testdata/cue-starlark-example).

@@ -73,7 +73,7 @@ import (
 			authors:              "zexoverz,hhenry88,forgotten-memory"
 			ci_workflow:          "ci"
 			check_cmd:            "go build ./... && go vet ./... && go test ./... && golangci-lint run ./... && nix fmt -- --check $(git ls-files '*.nix')"
-			docs_rule:            "behavior as built goes in a new file `docs/notes/<issue>-<slug>.md` (short, dated), a runbook check in a new file `docs/verify/<slug>.md`. Do not edit docs/plan.md (frozen 2026-11-05); a design decision is one dated comment on the decision log issue #569. Never append a numbered section to docs/gasserver-verify.md."
+			docs_rule:            "do not add per-PR files under `docs/notes/` (retired); update the owning topic doc in `docs/` concisely when user-facing behavior or architecture changes, and put a new live runbook check in `docs/verify/<slug>.md` only when needed. Do not edit docs/plan.md (frozen 2026-11-05); a design decision is one dated comment on the decision log issue #569. Never append a numbered section to docs/gasserver-verify.md."
 			guide:                "Jobshop is Go, module github.com/gfx-labs/jobshop. Read AGENTS.md and docs/ first (docs/plan.md is the design archive; newer decisions are on issue #569)."
 			deploy_check:         "`jobshop version --server` prints the running controller's `jobshop <version> (<commit>)`. Plain `jobshop version` is this session's binary, fixed when the session started, so it is stale after a self-deploy (#180). The commit must be the merge commit (or the needed SHA) or a descendant: `git fetch origin && git merge-base --is-ancestor <sha> <commit>`. Self-deploy rebuilds with the newest green master commit every 10 minutes."
 		}

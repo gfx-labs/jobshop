@@ -91,6 +91,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/storage/store/storemigrate", Target: "storage/store/storemigrate", Family: "store", Child: "JOB-173"},
 		{Pkg: "./pkg/testutil", Target: "stay", Family: "tooling", Child: "-", Harness: true},
 		{Pkg: "./pkg/storage/store/storetest", Target: "storage/store/storetest", Family: "store", Child: "JOB-173", Harness: true},
+		{Pkg: "./pkg/storage/store/sqlite/sqlitetest", Target: "storage/store/sqlite/sqlitetest", Family: "store", Child: "-", Harness: true},
 		{Pkg: "./pkg/storage/store/writekey", Target: "storage/store/writekey (a store collection; control is the only caller)", Family: "store", Child: "JOB-173"},
 
 		{Pkg: "./pkg/storage/journal", Target: "storage/journal (frames, VictoriaLogs client, reads, search, recall index)", Family: "journal", Child: "JOB-173"},

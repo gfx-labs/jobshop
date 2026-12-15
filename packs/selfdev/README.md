@@ -10,7 +10,7 @@ Jobshop's values, through `pack.cue`:
 | `checkout` | this pack's `repo` var (the host checkout) |
 | `human` | `elee1766` |
 | `check_cmd` | `go build ./... && go vet ./... && go test ./... && golangci-lint run ./... && nix fmt -- --check $(git ls-files '*.nix')` |
-| `docs_rule` | notes in `docs/notes/<issue>-<slug>.md`, checks in `docs/verify/<slug>.md` (#131) |
+| `docs_rule` | update owning doc in `docs/`, checks in `docs/verify/<slug>.md` (#131) |
 | `ci_workflow` | `ci` |
 | `guide` | Go module, read AGENTS.md and docs/ (docs/plan.md) |
 | `deploy_check` | `jobshop version --server` (the controller's commit, #180) at the merge commit or a descendant (self-deploy) |

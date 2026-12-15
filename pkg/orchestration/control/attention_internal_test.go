@@ -24,7 +24,11 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-var containsKey = attention.ContainsKey
+// runnerInbox is the inbox a session runner for id would read.
+func runnerInbox(t *testing.T, c *Controller, id string) []domain.Ticket {
+	t.Helper()
+	return c.sessions().Inbox(t.Context(), id, "dev", false)
+}
 
 func attentionKinds(t *testing.T, c *Controller) []string {
 	t.Helper()

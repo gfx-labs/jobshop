@@ -143,56 +143,7 @@ func TestDecisionReject(t *testing.T) {
 	assert.Equal(t, ghCall{"PATCH", "/repos/acme/app/issues/56", map[string]any{"state": "closed", "state_reason": "not_planned"}}, got[1])
 }
 
-func TestDecisionDismiss(t *testing.T) {
-	t.Parallel()
-	c, clk, calls := decisionController(t)
-	ctx := t.Context()
-	d, parked := proposal(t, c, clk)
-	out, err := c.decisionResolve(ctx, scope{admin: true, actor: "desk:alice"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionDismiss})
-	require.NoError(t, err)
-	res := out.(rpc.DecisionResolveResult)
-	assert.Equal(t, "dismissed", res.Ticket.Resolution)
-	assert.Equal(t, []string{parked.ID}, res.Undeferred)
-	assert.Empty(t, calls(), "the issue is left as is")
-	items, err := c.attentionItems(ctx, c.config())
-	require.NoError(t, err)
-	for _, it := range items {
-		assert.NotEqual(t, d.ID, it.ID, "dismissed is gone from attention")
-	}
-}
-
-// TestDecisionGrant: sessions need decision-resolve; ticket.undefer needs
-// ticket-undefer and stays in the session's project.
-func TestDecisionGrant(t *testing.T) {
-	t.Parallel()
-	c, clk, _ := decisionController(t)
-	ctx := t.Context()
-	d, parked := proposal(t, c, clk)
-	sc := scope{actor: "js-s1", session: "js-s1", project: "js", pool: "dev"}
-	_, err := c.decisionResolve(ctx, sc, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionDismiss})
-	require.ErrorIs(t, err, rpc.ErrForbidden)
-	_, err = c.ticketUndefer(ctx, sc, rpc.IDParams{ID: parked.ID})
-	require.ErrorIs(t, err, rpc.ErrForbidden)
-
-	cfg := *c.config()
-	pools := map[string]config.Pool{}
-	for k, v := range cfg.Pools {
-		pools[k] = v
-	}
-	p := pools["dev"]
-	p.Admin = []string{grantTicketUndefer, grantDecisionResolve}
-	pools["dev"] = p
-	cfg.Pools = pools
-	installConfig(t, c, &cfg)
-
-	out, err := c.ticketUndefer(ctx, sc, rpc.IDParams{ID: parked.ID})
-	require.NoError(t, err)
-	assert.True(t, out.(domain.Ticket).DeferUntil.IsZero())
-	_, err = c.ticketUndefer(ctx, scope{actor: "x", session: "x", project: "other", pool: "dev"}, rpc.IDParams{ID: parked.ID})
-	require.ErrorIs(t, err, rpc.ErrForbidden)
-	_, err = c.decisionResolve(ctx, sc, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionDismiss})
-	require.NoError(t, err)
-}
+// TestDecisionDismiss and TestDecisionGrant moved to pkg/conversation/service.
 
 // TestWaitLabel: github.label clears when the issue gains the label, and
 // when it is closed.
@@ -364,11 +315,4 @@ func TestDecisionRejectLinear(t *testing.T) {
 	assert.Equal(t, "Canceled", f.state["JOB-1"])
 	assert.Equal(t, "Backlog", f.state["JOB-2"])
 	assert.Equal(t, []string{"Rejected by bob."}, f.comments["JOB-1"])
-}
-
-func TestContainsKey(t *testing.T) {
-	t.Parallel()
-	assert.True(t, containsKey("waiting on job-1 approval", "JOB-1"))
-	assert.False(t, containsKey("waiting on JOB-12", "JOB-1"))
-	assert.True(t, containsKey("JOB-12 and JOB-1", "JOB-1"))
 }

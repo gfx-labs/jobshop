@@ -5,7 +5,6 @@ import (
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
-	"github.com/gfx-labs/acphost/pkg/sandbox"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -87,28 +86,12 @@ func (c *Controller) escalateFailedSteps(ctx context.Context, cfg *config.Config
 	c.poolService().EscalateFailedSteps(ctx, cfg, steps)
 }
 
-func (c *Controller) preflightSpec(cfg *config.Config, pool string) (host.Spec, bool) {
-	return c.poolService().PreflightSpec(cfg, pool)
-}
-
 func (c *Controller) preflightPools(ctx context.Context) {
 	c.poolService().PreflightPools(ctx)
 }
 
 func (c *Controller) preflightFailures(ctx context.Context, cfg *config.Config) map[string]string {
 	return c.poolService().PreflightFailures(ctx, cfg)
-}
-
-func (c *Controller) poolSandbox(pool, own, exe, cwd, home string) (*sandbox.Sandbox, error) {
-	return c.poolService().PoolSandbox(pool, own, exe, cwd, home)
-}
-
-func (c *Controller) sandboxKey(pool string) []string {
-	return c.poolService().SandboxKey(pool)
-}
-
-func (c *Controller) checkSandboxDNS(pool string, s *sandbox.Sandbox) error {
-	return c.poolService().CheckSandboxDNS(pool, s)
 }
 
 func (c *Controller) applyIsolation(spec *host.Spec, pool string) error {

@@ -317,3 +317,10 @@ func TestBuildRowsSkipsActionReads(t *testing.T) {
 	assert.Equal(t, 1, src.ticketsRead)
 	assert.Equal(t, 1, src.stepsRead)
 }
+
+func TestContainsKey(t *testing.T) {
+	t.Parallel()
+	assert.True(t, attention.ContainsKey("waiting on job-1 approval", "JOB-1"))
+	assert.False(t, attention.ContainsKey("waiting on JOB-12", "JOB-1"))
+	assert.True(t, attention.ContainsKey("JOB-12 and JOB-1", "JOB-1"))
+}

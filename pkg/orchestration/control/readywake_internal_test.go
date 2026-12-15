@@ -1,54 +1,35 @@
 package control
 
 import (
-	"context"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
-
-// listCounter counts List calls, the query the per-pass reads used to
-// repeat once per session.
-type listCounter struct {
-	store.Store
-	n atomic.Int64
-}
-
-func (l *listCounter) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	l.n.Add(1)
-	return l.Store.List(ctx, f)
-}
 
 // passListCalls makes n open sessions of pool dev, every other one holding
 // a ticket, and returns how many List calls one supervise makes.
-func passListCalls(t *testing.T, n int) int64 {
+func passListCalls(t *testing.T, n int) int {
 	t.Helper()
 	c, _, _ := scanController(t)
 	c.metrics = testMetrics(t)
 	ctx := t.Context()
-	counter := &listCounter{Store: c.store}
+	counter := &storetest.CallCounter{Store: c.store}
 	c.store = counter
 	for i := range n {
-		s, err := store.Create(ctx, c.store, "controller", store.NewTicket{
-			Project: "js", Kind: domain.KindSession, Title: "s", Pool: "dev",
-			Fields: []byte(`{"agent":"fake"}`),
-		})
-		require.NoError(t, err)
+		s := storetest.CreateSession(t, c.store, "dev")
 		if i%2 == 0 {
-			_, err = store.Create(ctx, c.store, "controller", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "t", Pool: "dev"})
-			require.NoError(t, err)
-			_, _, err = c.store.ClaimNext(ctx, store.ClaimNext{Project: "js", Pool: "dev", Holder: s.ID, Lease: c.leaseDur()})
+			storetest.CreateTicket(t, c.store, store.NewTicket{Title: "t", Pool: "dev"})
+			_, _, err := c.store.ClaimNext(ctx, store.ClaimNext{Project: "js", Pool: "dev", Holder: s.ID, Lease: c.leaseDur()})
 			require.NoError(t, err)
 		}
 	}
-	counter.n.Store(0)
+	counter.Reset()
 	c.supervise(ctx, c.config(), c.leaseDur())
-	return counter.n.Load()
+	return counter.Lists + counter.Children
 }
 
 // TestSuperviseQueriesDoNotGrowWithSessions (JOB-197): the held state for
@@ -60,60 +41,4 @@ func TestSuperviseQueriesDoNotGrowWithSessions(t *testing.T) {
 	many := passListCalls(t, 20)
 	assert.Equal(t, few, many, "List calls per supervise pass, 2 sessions vs 20")
 	assert.Positive(t, few)
-}
-
-// TestNoteChangeWakes (JOB-197): history rows that make work claimable
-// wake the pool; rows that cannot do not.
-func TestNoteChangeWakes(t *testing.T) {
-	t.Parallel()
-	open := domain.Ticket{Kind: domain.KindTask, Status: domain.StatusOpen, Pool: "dev"}
-	cases := []struct {
-		name string
-		op   string
-		t    domain.Ticket
-		wake bool
-	}{
-		{"create", "create", open, true},
-		{"release", "release", open, true},
-		{"lease expired", "lease_expired", open, true},
-		{"reopen", "reopen", open, true},
-		{"update of an open ticket (wait cleared)", "update", open, true},
-		{"label", "label_add", open, false},
-		{"claim", "claim", domain.Ticket{Kind: domain.KindTask, Status: domain.StatusInProgress, Pool: "dev"}, false},
-		{"open ticket with no pool", "create", domain.Ticket{Kind: domain.KindTask, Status: domain.StatusOpen}, false},
-		{"session create", "create", domain.Ticket{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := &Controller{super: newSupervisor()}
-			ch := c.sched.ReadyChan("dev")
-			c.noteChange(store.HistoryEntry{Op: tc.op}, &tc.t)
-			select {
-			case <-ch:
-				assert.True(t, tc.wake, "woke")
-			default:
-				assert.False(t, tc.wake, "did not wake")
-			}
-		})
-	}
-
-	// A close can ready a dependent in any pool.
-	c := &Controller{super: newSupervisor()}
-	other := c.sched.ReadyChan("other")
-	c.noteChange(store.HistoryEntry{Op: "close"}, &domain.Ticket{Kind: domain.KindTask, Status: domain.StatusClosed, Pool: "dev"})
-	select {
-	case <-other:
-	default:
-		t.Fatal("a close did not wake the other pool")
-	}
-
-	// A message to a pool wakes it.
-	c = &Controller{super: newSupervisor()}
-	ch := c.sched.ReadyChan("dev")
-	c.noteChange(store.HistoryEntry{Op: "create"}, &domain.Ticket{Kind: domain.KindMessage, Fields: []byte(`{"to":"pool:dev"}`)})
-	select {
-	case <-ch:
-	default:
-		t.Fatal("a pool message did not wake the pool")
-	}
 }

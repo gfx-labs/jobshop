@@ -44,9 +44,9 @@ flowchart LR
 - [**Pools and sessions**](docs/running.md#concepts): a pool runs agent sessions, each in its own worktree and [sandbox](docs/isolation.md).
 - [**Workflows and runs**](docs/packs.md#the-parts): a run is one ticket per step, each step in a pool, with retries and escalation.
 - [**GitHub and Linear intake**](docs/ingest.md): webhooks and polling turn issues and comments into tickets; PR review and merge steps ship in [`packs/github`](packs/github/README.md).
-- [**Triggers**](docs/notes/26-triggers.md): create tickets or start runs from counts, cron, events, Starlark handlers or scan signals.
+- [**Triggers**](docs/configuration/callbacks.md): create tickets or start runs from counts, cron, events, Starlark handlers or scan signals.
 - [**Packs**](docs/packs.md): directories of pools, prompts, triggers and workflows you write.
-- [**Desk and A2A**](docs/notes/202-desk.md): a web UI and HTTP API over the admin socket, and an [A2A gateway](docs/notes/547-a2a-gateway.md) that hands escalations to another agent.
+- [**Desk and A2A**](docs/running.md#concepts): a web UI and HTTP API over the admin socket, and an A2A gateway that hands escalations to another agent.
 
 Goals: only features that cover something a model cannot do.
 a small core you own; behavior in packs, not the core.
@@ -72,7 +72,7 @@ Shipped in [`packs/`](packs/):
   curator turns them into learnings later sessions recall.
 
 ## Quick start
-Linux binaries are on [Releases](https://github.com/gfx-labs/jobshop/releases), or `nix run github:gfx-labs/jobshop/v<version>` ([notes](docs/notes/644-release.md)).
+Linux binaries are on [Releases](https://github.com/gfx-labs/jobshop/releases), or `nix run github:gfx-labs/jobshop/v<version>`.
 ```
 nix profile add github:gfx-labs/jobshop
 jobshop init ./root
@@ -111,7 +111,6 @@ The rest is in [docs/running.md](docs/running.md).
 | [docs/plan.md](docs/plan.md) | Design archive up to 2026-11-05 (frozen); later decisions are on [#569](https://github.com/gfx-labs/jobshop/issues/569) |
 | [docs/layout.md](docs/layout.md) | Request flow, package ownership and build checks |
 | [docs/data-model.md](docs/data-model.md) | Ticket model and illustrative SQL |
-| [docs/notes/](docs/notes/) | Behavior as built, one note per change |
 | [docs/verify/](docs/verify/) | Runbook checks against a live host |
 | [`target` issues](https://github.com/gfx-labs/jobshop/issues?q=is%3Aopen+label%3Atarget) | Progress |
 

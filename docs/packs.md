@@ -69,14 +69,12 @@ entry), `repo` (a checkout, with a worktree per session at `ref`) or `dir`,
 `queue` or `refuse`). `type: "chat"` starts sessions per conversation
 rather than from tickets. `max_tickets` defaults to 0 (unlimited) and
 makes non-chat sessions single use when set. Waiting tickets suspend their
-sessions without consuming an active slot. See
-[single-use sessions](notes/JOB-189-single-use-sessions.md) and
-[interrupt policy](notes/JOB-206-pool-interrupt.md).
+sessions without consuming an active slot.
 
 **Prompts and `prompt_rules`.** A pool prompt is sent on a session's first
 turn. Rules add text to matching sessions using text, files, command output
 or memory. Matches can select pools, agents, workflows, steps, labels,
-keys or chat sessions. See [prompt rules](notes/205-prompt-rules.md).
+keys or chat sessions.
 
 **Triggers** create tickets or start runs from counts, cron, webhook events
 or scan findings. A `handler: "events.star:function"` can read the store
@@ -220,8 +218,7 @@ A copy lives in [`pkg/config/testdata/minimal`](../pkg/config/testdata/minimal);
   GraphQL, with mutations checked by the `linear-api-mutation` guard.
 - **Several repos.** Compose one named CUE instance per repo with an
   explicit prefix and typed vars. To share one planner and set of dev
-  pools, use `pools_from: "<owner-instance>"`. See
-  [shared pools](notes/JOB-207-shared-pools.md).
+  pools, use `pools_from: "<owner-instance>"`.
 - **A scheduled report.** A cron trigger starts a one-step workflow whose
   prompt ends with `jobshop artifact deliver`. Artifacts retain the trigger
   name, so `jobshop artifact list --trigger` groups its reports:

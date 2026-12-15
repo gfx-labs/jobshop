@@ -13,12 +13,10 @@ Moved from the README (2026-11-05, #551).
   mount source quarantines the pool. There is no unsandboxed fallback.
   `jobshop session sandbox <id>` shows the mounts and argv. On NixOS
   `services.jobshop.sandbox.enable` puts bwrap on PATH and nothing else;
-  the sandbox config, agent tools and caches are set by the host ([nixos.md](nixos.md#agent-tools)). See [notes/262-sandbox.md](notes/262-sandbox.md) and
-  [notes/625-sandbox-config.md](notes/625-sandbox-config.md). Profiles attach
-  by name or by pool label, for sandbox and isolation alike:
-  [notes/JOB-83-profiles.md](notes/JOB-83-profiles.md). `overlay:`
+  the sandbox config, agent tools and caches are set by the host ([nixos.md](nixos.md#agent-tools)). Profiles attach
+  by name or by pool label, for sandbox and isolation alike. `overlay:`
   merges layer dirs onto one target (ro, tmp or persist), appending
-  layers across levels: [notes/JOB-55-sandbox-overlay.md](notes/JOB-55-sandbox-overlay.md).
+  layers across levels.
 - **Socket scoping.** A session talks only to its own `cli.sock`, which
   acts as that session (its ticket, pool and project). The admin socket
   is not reachable from a sandbox.
@@ -31,16 +29,14 @@ Moved from the README (2026-11-05, #551).
 - **Guardrail hooks.** `hooks` gate claims and outside actions (push, PR,
   merge, comments) with allow, deny or ask a human. A broken hook denies.
 - **Per-pool users, cgroup limits and network.** Optional: a mapped user,
-  cgroup limits and pasta networking per pool. See
-  [notes/388-pool-isolation.md](notes/388-pool-isolation.md). Session
+  cgroup limits and pasta networking per pool. Session
   cgroups come from a delegated subtree (`cgroupfs`) or from systemd as
   scopes in a slice (`limits.cgroup_driver: systemd`, survives a
-  controller restart): [notes/944-systemd-cgroup-driver.md](notes/944-systemd-cgroup-driver.md).
+  controller restart).
 - **Limits.** Without per-pool isolation, all processes run as one Unix
   user, and network is on by default (`sandbox.network: host`). The
   sandbox guards against mistakes and limits blast radius. It is not a
-  boundary against a hostile agent. See
-  [notes/users-security.md](notes/users-security.md).
+  boundary against a hostile agent.
 
 ```yaml
 # jobshop.yaml: host-wide runtime defaults, not a reusable pack

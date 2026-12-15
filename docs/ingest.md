@@ -32,8 +32,7 @@ location /linear/ { proxy_pass http://127.0.0.1:8740; }
 It answers 202 when spooled, 204 for an event jobshop ignores, 401 for a
 bad signature, 403 for a repo not on the endpoint's list, and 500 when
 the spool write fails so the sender retries. Adding an endpoint needs a
-restart; rotating a secret file does not. See
-[notes/334-ingest-spool.md](notes/334-ingest-spool.md).
+restart; rotating a secret file does not.
 
 ## Generic endpoints
 
@@ -41,8 +40,7 @@ Any other sender (a queue puller, CI, monitoring) uses a `generic`
 endpoint: HMAC-SHA256 of the raw body in a header you name, and `map`
 paths that fill the inbox fields. Trusted local senders skip HTTP with
 `jobshop ingest put --endpoint hints [--delivery-id ID] < payload.json`,
-which exits 0 for new or duplicate deliveries. See
-[notes/399-generic-ingest.md](notes/399-generic-ingest.md).
+which exits 0 for new or duplicate deliveries.
 
 ```yaml
     - name: hints
