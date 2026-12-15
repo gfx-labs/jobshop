@@ -40,21 +40,38 @@ exit 0
 `), 0o600))
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), []byte(`workflows:
-  device:
-    vars: [issue]
-    steps:
-      - id: test
-        type: command
-        needs_resources: [emu]
-        run: 'echo "{\"serial\":\"$ANDROID_SERIAL\",\"slot\":\"$JOBSHOP_SLOT_EMU\"}"'
-  agent:
-    vars: [issue]
-    steps:
-      - {id: work, pool: dev, prompt: w, title: "Work {{.issue}}", needs_resources: [emu]}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		device: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:   "test"
+					type: "command"
+					needs_resources: ["emu"]
+					run: "echo \"{\\\"serial\\\":\\\"$ANDROID_SERIAL\\\",\\\"slot\\\":\\\"$JOBSHOP_SLOT_EMU\\\"}\""
+				},
+			]
+		}
+		agent: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:     "work"
+					pool:   "dev"
+					prompt: "w"
+					title:  "Work {{.issue}}"
+					needs_resources: ["emu"]
+				},
+			]
+		}
+	}
+}
 `), 0o600))
-	cfg := fmt.Sprintf(`packs:
-  - path: pk
+	cfg := fmt.Sprintf(`pack: pack.cue
 resources:
   emu:
     provider: {command: "sh prov.sh", %s}

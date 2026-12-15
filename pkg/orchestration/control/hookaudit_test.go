@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,10 +173,10 @@ def handle(event, args):
 	root := hookTestRoot(t, script)
 	c := controltest.Start(t, root, control.Options{})
 	c.Stop()
-	packPath := filepath.Join(root.Dir, "pack.yaml")
+	packPath := filepath.Join(root.Dir, "pack.cue")
 	pack, err := os.ReadFile(packPath)
 	require.NoError(t, err)
-	broken := strings.Replace(string(pack), root.Dir, "{{.future_binary_var}}", 1)
+	broken := strings.Replace(string(pack), strconv.Quote(root.Dir), "future_binary_var", 1)
 	require.NoError(t, os.WriteFile(packPath, []byte(broken), 0o600))
 	c = controltest.Start(t, root, control.Options{})
 	var attention rpc.AttentionResult

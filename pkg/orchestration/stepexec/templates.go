@@ -17,7 +17,7 @@ import (
 type Templates struct {
 	W     config.Workflow
 	Vars  map[string]any
-	Steps map[string]any // id -> {output, outcome, json} for template: go
+	Steps map[string]any // id -> {output, outcome, json} for runtime step templates
 	Out   map[string]domain.StepFields
 }
 

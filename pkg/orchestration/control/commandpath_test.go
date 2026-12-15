@@ -42,16 +42,26 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 	require.NoError(t, os.Symlink(os.Args[0], exe))
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), []byte(`workflows:
-  ver:
-    vars: [issue]
-    steps:
-      - id: v
-        type: command
-        pool: dev
-        run: 'jobshop version && "$JOBSHOP_BIN" version'
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		ver: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:   "v"
+					type: "command"
+					pool: "dev"
+					run:  "jobshop version && \"$JOBSHOP_BIN\" version"
+				},
+			]
+		}
+	}
+}
 `), 0o600))
-	cfg := fmt.Sprintf("packs:\n  - path: pk\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}\n", os.Args[0], dir)
+	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}\n", os.Args[0], dir)
 	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
 
 	ctx, cancel := context.WithCancel(t.Context())

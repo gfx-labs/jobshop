@@ -30,7 +30,7 @@ func TestConfigWatchRedactRules(t *testing.T) {
 	assert.Contains(t, c.redactor(nil).Text("x "+tok), tok)
 
 	cfgFile := filepath.Join(dir, "jobshop.yaml")
-	base := "projects:\n  js: {}\nagents:\n  a: {command: x}\nreload: {watch: true, debounce: 2s}\npacks:\n  - path: p\n"
+	base := "pack: pack.cue\nreload: {watch: true, debounce: 2s}\n"
 	rule := "redact:\n  rules:\n    - {id: acme-token, regex: '\\bacme_[A-Za-z0-9]{32}\\b', keywords: [acme_]}\n"
 	require.NoError(t, os.WriteFile(cfgFile, []byte(base+rule), 0o600))
 	require.NoError(t, fireDebounce(t, clk, res).err)

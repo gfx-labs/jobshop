@@ -28,13 +28,25 @@ func watchController(t *testing.T) (*Controller, *scanClock, string, <-chan watc
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte(s), 0o600))
 	}
-	write("p/pack.yaml", "pools:\n  dev: {agent: a, dir: /w, max_sessions: 0, prompt_file: prompt.md}\n")
+	write("p/pack.cue", `package p
+#Pack: {path: "p", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt_file: "prompt.md"}}
+`)
 	write("p/prompt.md", "one")
-	write("q/pack.yaml", "pools:\n  qa: {agent: a, dir: /w, max_sessions: 0, prompt: q}\n")
+	write("q/pack.cue", `package q
+#Pack: {path: "q", prefix: "", pools: qa: {agent: "a", dir: "/w", max_sessions: 0, prompt: "q"}}
+`)
 	c, clk, _ := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  a: {command: x}\n# %[1]s\n")
 	// Its config is a placeholder: point it at ours and load that.
-	write("jobshop.yaml", "pack: pack.yaml\nreload: {watch: true, debounce: 2s}\n")
-	write("pack.yaml", "projects:\n  js: {}\nagents:\n  a: {command: x}\npacks:\n  - path: p\n")
+	write("jobshop.yaml", "pack: pack.cue\nreload: {watch: true, debounce: 2s}\n")
+	write("cue.mod/module.cue", `module: "jobshop.test/watch@v0"
+language: version: "v0.17.0"
+`)
+	write("pack.cue", `package watch
+import ppack "jobshop.test/watch/p"
+projects: js: {}
+agents: a: command: "x"
+packs: p: ppack.#Pack
+`)
 	c.root.Dir = dir
 	m, err := telemetry.NewMetrics()
 	require.NoError(t, err)
@@ -101,7 +113,7 @@ func TestConfigWatchReloadsPromptEdit(t *testing.T) {
 func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 	t.Parallel()
 	c, clk, dir, res := watchController(t)
-	pack := filepath.Join(dir, "p", "pack.yaml")
+	pack := filepath.Join(dir, "p", "pack.cue")
 	require.NoError(t, os.WriteFile(pack, []byte("pools: [broken\n"), 0o600))
 	require.Error(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "one", prompt(c), "the running config stays")
@@ -110,7 +122,9 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, rpc.AttentionConfigInvalid, items[0].Kind)
 
-	require.NoError(t, os.WriteFile(pack, []byte("pools:\n  dev: {agent: a, dir: /w, max_sessions: 0, prompt: fixed}\n"), 0o600))
+	require.NoError(t, os.WriteFile(pack, []byte(`package p
+#Pack: {path: "p", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "fixed"}}
+`), 0o600))
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "fixed", prompt(c))
 	items, err = c.attentionItems(t.Context(), c.config())
@@ -121,12 +135,22 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 func TestConfigWatchFollowsNewPack(t *testing.T) {
 	t.Parallel()
 	c, clk, dir, res := watchController(t)
-	cfgFile := filepath.Join(dir, "pack.yaml")
-	require.NoError(t, os.WriteFile(cfgFile, []byte("projects:\n  js: {}\nagents:\n  a: {command: x}\npacks:\n  - path: p\n  - path: q\n"), 0o600))
+	cfgFile := filepath.Join(dir, "pack.cue")
+	require.NoError(t, os.WriteFile(cfgFile, []byte(`package watch
+import (
+ ppack "jobshop.test/watch/p"
+ qpack "jobshop.test/watch/q"
+)
+projects: js: {}
+agents: a: command: "x"
+packs: {p: ppack.#Pack, q: qpack.#Pack}
+`), 0o600))
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	require.Contains(t, c.config().Pools, "qa")
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "q", "pack.yaml"), []byte("pools:\n  qa: {agent: a, dir: /w, max_sessions: 0, prompt: q2}\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "q", "pack.cue"), []byte(`package q
+#Pack: {path: "q", prefix: "", pools: qa: {agent: "a", dir: "/w", max_sessions: 0, prompt: "q2"}}
+`), 0o600))
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "q2", c.config().Pools["qa"].Prompt)
 }

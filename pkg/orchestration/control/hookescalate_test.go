@@ -2,6 +2,7 @@ package control_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,10 +37,10 @@ def handle(event, args):
 // adds a var does (pool_prefix in #1239), and reloads.
 func addPackDefault(t *testing.T, c *controltest.Controller, dir, name, value string) {
 	t.Helper()
-	path := filepath.Join(dir, "pack.yaml")
+	path := filepath.Join(dir, "pack.cue")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte("defaults: {"+name+": "+value+"}\n"+string(data)), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), "vars: {}", fmt.Sprintf("vars: {%s: %q}", name, value), 1)), 0o600))
 	c.Call(rpc.MethodReload, struct{}{}, nil)
 }
 

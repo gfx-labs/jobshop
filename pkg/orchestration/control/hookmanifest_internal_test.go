@@ -55,7 +55,7 @@ func TestHookAcceptedManifestBindsAuthority(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(root.Dir, "pack"), 0o700))
 			host := `projects: {js: {}}
 agents: {fake: {command: "false"}}
-packs: [{path: pack, prefix: demo-}]
+pack: pack.cue
 automation:
   credentials:
     api:
@@ -63,17 +63,18 @@ automation:
       header: X-API-Key
       secret: credential
 `
-			pack := `pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: .}
-workflows:
-  dynamic:
-    project: js
-    on_start: hooks.star:begin
-    on_step_completed: hooks.star:completed
-`
+			pack := `packs: demo: {
+path: "pack"
+pools: dev: {project: "js", agent: "fake", max_sessions: 0, dir: "."}
+workflows: dynamic: {
+ project: "js"
+ on_start: "hooks.star:begin"
+ on_step_completed: "hooks.star:completed"
+}
+}`
 			script := "def begin(run):\n    return []\ndef alternate(run):\n    return []\ndef completed(run, step):\n    return []\n"
 			require.NoError(t, os.WriteFile(root.Config(), []byte(host), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack", "pack.yaml"), []byte(pack), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(pack), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack", "hooks.star"), []byte(script), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "credential"), []byte("accepted"), 0o600))
 			cfg, err := config.Load(root)

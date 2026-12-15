@@ -31,11 +31,20 @@ func TestHookPreparedPlanRespectsRevokedInstanceScope(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 	}
-	write("jobshop.yaml", "projects: {js: {}}\nagents: {fake: {command: \"false\"}}\npacks: [{path: one}, {path: two}]\n")
-	pool := "pools:\n  dev: {project: js, agent: fake, max_sessions: 0, dir: .}\n"
-	workflow := "workflows:\n  work:\n    project: js\n    pin_callbacks: true\n    on_start: hooks.star:begin\n    on_step_completed: hooks.star:completed\n"
-	write("one/pack.yaml", pool+workflow)
-	write("two/pack.yaml", "pools: {}\n")
+	write("jobshop.yaml", "pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: \"false\"}}\n")
+	write("cue.mod/module.cue", `module: "jobshop.test/scopes@v0"
+language: version: "v0.17.0"`)
+	write("pack.cue", `package scopes
+import (
+ onepack "jobshop.test/scopes/one"
+ twopack "jobshop.test/scopes/two"
+)
+packs: {one: onepack.#Pack, two: twopack.#Pack}`)
+	pool := `pools: dev: {project: "js", agent: "fake", max_sessions: 0, dir: "."}` + "\n"
+	workflow := `workflows: work: {project: "js", pin_callbacks: true, on_start: "hooks.star:begin", on_step_completed: "hooks.star:completed"}` + "\n"
+	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+pool+workflow+"}\n")
+	write("two/pack.cue", `package two
+#Pack: {path: "two", prefix: "", pools: {}}`)
 	write("one/hooks.star", "def begin(run):\n    return [start_step(id=\"work\",pool=\"dev\",prompt=\"work\")]\ndef completed(run, step):\n    return []\n")
 	cfg, err := config.Load(root)
 	require.NoError(t, err)
@@ -69,8 +78,8 @@ func TestHookPreparedPlanRespectsRevokedInstanceScope(t *testing.T) {
 	unscoped.Scope = nil
 	assert.ErrorContains(t, checkPlannedTargets(accepted.cfg, in, &unscoped), "accepted reference scope", "a scoped pin without its scope fails closed")
 
-	write("one/pack.yaml", workflow)
-	write("two/pack.yaml", pool)
+	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+workflow+"}\n")
+	write("two/pack.cue", "package two\n#Pack: {path: \"two\", prefix: \"\"\n"+pool+"}\n")
 	moved, err := config.Load(root)
 	require.NoError(t, err)
 	current, err := newLiveConfig(moved, root)
@@ -93,11 +102,14 @@ func TestHookRunWithoutAcceptedScopeFailsClosed(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 	}
-	pack := "workflows:\n  work:\n    project: js\n    pin_callbacks: true\n    on_start: hooks.star:begin\n    on_step_completed: hooks.star:completed\n"
-	write("one/pack.yaml", pack)
+	pack := `workflows: work: {project: "js", pin_callbacks: true, on_start: "hooks.star:begin", on_step_completed: "hooks.star:completed"}` + "\n"
+	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+pack+"}\n")
 	write("one/hooks.star", "def begin(run):\n    return [finish_run(outcome=\"done\")]\ndef completed(run, step):\n    return []\n")
 	load := func(work string) *liveConfig {
-		write("jobshop.yaml", "projects: {js: {}}\nagents: {fake: {command: \"false\"}}\n"+work)
+		write("jobshop.yaml", "pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: \"false\"}}\n")
+		write("cue.mod/module.cue", `module: "jobshop.test/scopes@v0"
+language: version: "v0.17.0"`)
+		write("pack.cue", work)
 		cfg, err := config.Load(root)
 		require.NoError(t, err)
 		lc, err := newLiveConfig(cfg, root)
@@ -105,8 +117,10 @@ func TestHookRunWithoutAcceptedScopeFailsClosed(t *testing.T) {
 		return lc
 	}
 	// Same script, selectors and roots, but no instance bounds its references.
-	hostLevel := load("workflows:\n  work:\n    project: js\n    pin_callbacks: true\n    on_start: one/hooks.star:begin\n    on_step_completed: one/hooks.star:completed\n")
-	accepted := load("packs: [{path: one}]\n")
+	hostLevel := load(`workflows: work: {project: "js", pin_callbacks: true, on_start: "one/hooks.star:begin", on_step_completed: "one/hooks.star:completed"}`)
+	accepted := load(`package scopes
+import onepack "jobshop.test/scopes/one"
+packs: one: onepack.#Pack`)
 	require.NotEqual(t, accepted.cfg.HookRunPins["work"], hostLevel.cfg.HookRunPins["work"], "moving a workflow out of its instance changes its run pin")
 
 	db, err := sqlite.Open(t.Context(), root.DB(), sqlite.Options{})
@@ -165,13 +179,28 @@ func TestHookPreparedStaticChildRejectsRetryProjectDrift(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 	}
-	write("jobshop.yaml", "projects: {js: {}, other: {}}\ndefault_project: js\nagents: {fake: {command: \"false\"}}\npacks: [{path: one}]\n")
+	write("jobshop.yaml", "pack: pack.cue\nprojects: {js: {}, other: {}}\ndefault_project: js\nagents: {fake: {command: \"false\"}}\n")
+	write("cue.mod/module.cue", `module: "jobshop.test/scopes@v0"
+language: version: "v0.17.0"`)
+	write("pack.cue", `package scopes
+import onepack "jobshop.test/scopes/one"
+packs: one: onepack.#Pack`)
 	pack := func(retryProject string) string {
-		return "pools:\n  dev: {project: js, agent: fake, max_sessions: 0, dir: .}\n  retry: {project: " + retryProject + ", agent: fake, max_sessions: 0, dir: .}\n" +
-			"workflows:\n  work:\n    project: js\n    pin_callbacks: true\n    on_start: hooks.star:begin\n    on_step_completed: hooks.star:completed\n" +
-			"  child:\n    steps: [{id: work, pool: dev, retry_pool: retry, title: work, prompt: work}]\n"
+		return `package one
+#Pack: {
+path: "one"
+prefix: ""
+pools: {
+ dev: {project: "js", agent: "fake", max_sessions: 0, dir: "."}
+ retry: {project: "` + retryProject + `", agent: "fake", max_sessions: 0, dir: "."}
+}
+workflows: {
+ work: {project: "js", pin_callbacks: true, on_start: "hooks.star:begin", on_step_completed: "hooks.star:completed"}
+ child: {steps: [{id: "work", pool: "dev", retry_pool: "retry", title: "work", prompt: "work"}]}
+}
+}`
 	}
-	write("one/pack.yaml", pack("js"))
+	write("one/pack.cue", pack("js"))
 	write("one/hooks.star", "def begin(run):\n    return [start_run(workflow=\"child\",key=\"child\")]\ndef completed(run, step):\n    return []\n")
 	cfg, err := config.Load(root)
 	require.NoError(t, err)
@@ -203,7 +232,7 @@ func TestHookPreparedStaticChildRejectsRetryProjectDrift(t *testing.T) {
 	require.NoError(t, err)
 	in.Plan = &planned
 
-	write("one/pack.yaml", pack("other"))
+	write("one/pack.cue", pack("other"))
 	moved, err := config.Load(root)
 	require.NoError(t, err)
 	current, err := newLiveConfig(moved, root)

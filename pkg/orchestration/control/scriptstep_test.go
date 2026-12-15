@@ -43,12 +43,19 @@ func TestScriptStepSandboxWorktree(t *testing.T) {
 	t.Parallel()
 	root, repo := worktreeRoot(t, true)
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pk", "hooks.star"), []byte(scriptStepHooks), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pk", packpkg.FileName), []byte(`workflows:
-  scripted:
-    project: js
-    vars: [issue]
-    on_start: hooks.star:begin
-    on_step_completed: hooks.star:completed
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		scripted: {
+			project: "js"
+			vars: ["issue"]
+			on_start:          "hooks.star:begin"
+			on_step_completed: "hooks.star:completed"
+		}
+	}
+}
 `), 0o600))
 	cfg, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
