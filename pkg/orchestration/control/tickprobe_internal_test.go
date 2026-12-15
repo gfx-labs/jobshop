@@ -122,3 +122,28 @@ func TestFirstTicksLogged(t *testing.T) {
 	assert.Contains(t, out, "step_supervise=")
 	assert.Contains(t, out, "step_run_triggers=")
 }
+
+// TestScanSessionsOffTick (JOB-221): scan_sessions runs as a housekeeping
+// step, not under tickMu, so a slow scan cannot hold up the supervisor pass.
+func TestScanSessionsOffTick(t *testing.T) {
+	t.Parallel()
+	var log lockedBuf
+	c, _, _ := offTickController(t, quietYAML, &log)
+	c.tracer = noop.NewTracerProvider().Tracer("test")
+	c.ticks.Begin()
+	var scans int
+	c.scanHook = func(name string) {
+		if name == "list_open" {
+			scans++
+		}
+	}
+
+	c.tick()
+	assert.Zero(t, scans, "a tick does not scan")
+	steps, _ := c.ticks.Current()
+	_, ok := steps["scan_sessions"]
+	assert.False(t, ok, "scan_sessions is not a tick step")
+
+	c.housekeeping()
+	assert.Equal(t, 1, scans, "housekeeping scans")
+}

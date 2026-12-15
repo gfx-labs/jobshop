@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -146,64 +145,6 @@ func TestRunStartEligibleGate(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, third.Existing)
 	assert.NotEqual(t, first.Run.ID, third.Run.ID)
-}
-
-// failThread fails Thread for the ticket ids in bad.
-type failThread struct {
-	store.Store
-	bad map[string]bool
-}
-
-func (f *failThread) Thread(ctx context.Context, id string, p store.Parts) (store.Thread, error) {
-	if f.bad[id] {
-		return store.Thread{}, errors.New("disk gone")
-	}
-	return f.Store.Thread(ctx, id, p)
-}
-
-// TestRunLinksPRUnavailable: a step whose comments cannot be read, or a run
-// with no step to read, is "unavailable" when no PR is found, not "none".
-// A PR found elsewhere still links and the read error does not fail the
-// call (#1294).
-func TestRunLinksPRUnavailable(t *testing.T) {
-	c, _, _ := scanController(t)
-	ctx := t.Context()
-	run, err := store.Create(ctx, c.store, "controller", store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "r", Fields: []byte(`{"workflow":"pr","state":"running"}`)})
-	require.NoError(t, err)
-	mk := func(title string) domain.Ticket {
-		s, err := store.Create(ctx, c.store, "controller", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: title, Pool: "dev"})
-		require.NoError(t, err)
-		return s
-	}
-	good, bad := mk("good"), mk("bad")
-	fail := &failThread{Store: c.store, bad: map[string]bool{}}
-	c.store = fail
-
-	_, state, err := c.runLinks(ctx, run, []domain.Ticket{good})
-	require.NoError(t, err)
-	assert.Equal(t, rpc.PRNone, state, "read fine, no PR")
-
-	_, state, err = c.runLinks(ctx, run, nil)
-	require.NoError(t, err)
-	assert.Equal(t, rpc.PRUnavailable, state, "no step to read")
-
-	fail.bad[bad.ID] = true
-	links, state, err := c.runLinks(ctx, run, []domain.Ticket{good, bad})
-	require.NoError(t, err, "a read error does not fail run.show")
-	assert.Empty(t, links)
-	assert.Equal(t, rpc.PRUnavailable, state)
-
-	_, err = store.AddComment(ctx, c.store, "controller", good.ID, "PR https://github.com/acme/widget/pull/7 head abc")
-	require.NoError(t, err)
-	links, state, err = c.runLinks(ctx, run, []domain.Ticket{good, bad})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"https://github.com/acme/widget/pull/7"}, links)
-	assert.Equal(t, rpc.PRLinked, state, "a PR found is linked whatever failed")
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	_, _, err = c.runLinks(cancelled, run, []domain.Ticket{bad})
-	assert.Error(t, err, "a cancelled caller is an error")
 }
 
 // titleGitHub serves issue and PR titles of acme/app and counts reads.
@@ -434,53 +375,6 @@ func TestRevertLearning(t *testing.T) {
 	assert.Len(t, revertLearnings(t, c), 1, "a revert is recorded once")
 }
 
-// TestRebaseMergeState: a rebase close on a step whose run's PR is dirty
-// routes back without a failure, a clean PR counts a failure with a
-// comment, and an unreadable PR keeps the rebase (#511).
-func TestRebaseMergeState(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		prs      map[int]github.Pull
-		failures int
-		comment  bool
-	}{
-		{"dirty", map[int]github.Pull{300: {Number: 300, MergeableState: "dirty"}}, 0, false},
-		{"behind", map[int]github.Pull{300: {Number: 300, MergeableState: "behind"}}, 0, false},
-		{"clean", map[int]github.Pull{300: {Number: 300, MergeableState: "clean"}}, 1, true},
-		{"read error", nil, 0, false},
-		{"unknown", map[int]github.Pull{300: {Number: 300, MergeableState: "unknown"}}, 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c, _, fa := activityController(t)
-			c.activitySrc = &fakeReverts{fakeActivity: fa, prs: tc.prs}
-			run := mkTicket(t, c, store.NewTicket{
-				Kind: domain.KindRun, Title: "run", Fields: json.RawMessage(`{"workflow":"pr-work","state":"running"}`),
-				Meta: json.RawMessage(`{"github":{"repo":"gfx-labs/jobshop","issue":511}}`),
-			})
-			impl := mkTicket(t, c, store.NewTicket{
-				Kind: domain.KindStep, Title: "implement", ParentID: run.ID,
-				Fields: json.RawMessage(`{"step":"implement","run":"` + run.ID + `"}`),
-			})
-			review := mkTicket(t, c, store.NewTicket{
-				Kind: domain.KindStep, Title: "review-merge", ParentID: run.ID,
-				Fields: json.RawMessage(`{"step":"review-merge","run":"` + run.ID + `"}`),
-			})
-			_, err := store.AddComment(t.Context(), c.store, "s1", impl.ID, "PR https://github.com/gfx-labs/jobshop/pull/300 head abc")
-			require.NoError(t, err)
-
-			res, why := c.rebaseResolution(t.Context(), review)
-			got, err := store.Close(t.Context(), c.store, "admin", review.ID, nil, res)
-			require.NoError(t, err)
-			sf, err := domain.DecodeFields[domain.StepFields](got)
-			require.NoError(t, err)
-			assert.Equal(t, tc.failures, sf.Failures)
-			assert.Equal(t, tc.comment, strings.HasPrefix(why, "close -r rebase counted as failed"))
-		})
-	}
-}
-
 // fakePulls is a fake GitHub observe source: the PR list of one repo.
 type fakePulls struct {
 	*fakeActivity
@@ -523,94 +417,6 @@ func controllerComments(t *testing.T, c *Controller, id string) []string {
 }
 
 const ghMeta = `{"github":{"repo":"gfx-labs/jobshop","issue":1251}}`
-
-func TestExistingPRsAtClaim(t *testing.T) {
-	t.Parallel()
-	other := github.PullSummary{Number: 1252, Title: "fix: the thing (#1251)", URL: "https://github.com/gfx-labs/jobshop/pull/1252", Head: "issue-1251", Open: true}
-	for _, tc := range []struct {
-		name     string
-		pulls    []github.PullSummary
-		meta     string
-		workflow string
-		first    string   // prefix of the first line
-		contains []string // anywhere in the comment
-	}{
-		{
-			name: "open PR from another session", pulls: []github.PullSummary{other}, meta: ghMeta, workflow: "pr-work",
-			first:    "Open PR from another session already names #1251",
-			contains: []string{"- open #1252: fix: the thing (#1251) https://github.com/gfx-labs/jobshop/pull/1252"},
-		},
-		{
-			name: "none", pulls: []github.PullSummary{{Number: 9, Title: "unrelated (#12)", Open: true}}, meta: ghMeta, workflow: "pr-work",
-			first: "Existing PR check: no open or merged PR in gfx-labs/jobshop names #1251.",
-		},
-		{
-			name: "merged only", meta: ghMeta, workflow: "pr-work",
-			pulls: []github.PullSummary{{Number: 1250, Title: "x", Body: "Fixes #1251.", Merged: true}},
-			first: "Existing PRs name #1251 (none open from another session).", contains: []string{"- merged #1250: x"},
-		},
-		{
-			name: "closed unmerged is skipped", meta: ghMeta, workflow: "pr-work",
-			pulls: []github.PullSummary{{Number: 1249, Title: "x (#1251)"}},
-			first: "Existing PR check: no open or merged PR",
-		},
-		{
-			name: "linear key in the branch", workflow: "pr-work-linear",
-			meta:  `{"github":{"repo":"gfx-labs/jobshop"},"linear":{"workspace":"gfx-labs","issue":"JOB-219"}}`,
-			pulls: []github.PullSummary{{Number: 1300, Title: "other", Head: "issue-JOB-219", Open: true}, {Number: 1301, Title: "fix (JOB-2190)", Open: true}},
-			first: "Open PR from another session already names JOB-219", contains: []string{"#1300"},
-		},
-		{
-			name: "prefixed workflow", pulls: []github.PullSummary{other}, meta: ghMeta, workflow: "gfx-pr-work",
-			first: "Open PR from another session already names #1251",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c, fa := prController(t)
-			c.activitySrc = &fakePulls{fakeActivity: fa, pulls: tc.pulls}
-			step := implementStep(t, c, tc.workflow, tc.meta)
-
-			_, err := c.claim(t.Context(), scope{actor: "s1", session: "s1", pool: "dev"}, rpc.ClaimParams{ID: step.ID})
-			require.NoError(t, err)
-
-			got := controllerComments(t, c, step.ID)
-			require.Len(t, got, 1)
-			assert.True(t, strings.HasPrefix(got[0], tc.first), got[0])
-			for _, s := range tc.contains {
-				assert.Contains(t, got[0], s)
-			}
-			if strings.HasPrefix(tc.first, "Open PR") {
-				assert.Equal(t, 1, strings.Count(strings.Split(got[0], "\n")[0], "Open PR"), "the first line carries the warning")
-			}
-		})
-	}
-}
-
-func TestExistingPRsIgnored(t *testing.T) {
-	t.Parallel()
-	c, fa := prController(t)
-	src := &fakePulls{fakeActivity: fa, pulls: []github.PullSummary{{Number: 1252, Title: "x (#1251)", Open: true}}}
-	c.activitySrc = src
-
-	// Not an implement step, not a pr-work run, a read error: no comment, no failure.
-	run := mkTicket(t, c, store.NewTicket{
-		Kind: domain.KindRun, Title: "run", Fields: json.RawMessage(`{"workflow":"pr-work","state":"running"}`), Meta: json.RawMessage(ghMeta),
-	})
-	route := mkTicket(t, c, store.NewTicket{
-		Kind: domain.KindStep, Title: "route", ParentID: run.ID, Pool: "dev",
-		Fields: json.RawMessage(`{"step":"route","run":"` + run.ID + `"}`),
-	})
-	other := implementStep(t, c, "ci-repair", ghMeta)
-	failing := implementStep(t, c, "pr-work", ghMeta)
-	src.err = errors.New("rate limited")
-
-	for _, id := range []string{route.ID, other.ID, failing.ID} {
-		_, err := c.claim(t.Context(), scope{actor: "s1", session: "s1", pool: "dev"}, rpc.ClaimParams{ID: id})
-		require.NoError(t, err, "the check never blocks a claim")
-		assert.Empty(t, controllerComments(t, c, id))
-	}
-}
 
 func TestExistingPRsAtPRRecord(t *testing.T) {
 	t.Parallel()

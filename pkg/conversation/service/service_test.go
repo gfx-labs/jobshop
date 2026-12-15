@@ -17,6 +17,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/conversation/question"
 	"github.com/gfx-labs/jobshop/pkg/conversation/service"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
@@ -303,4 +304,40 @@ func TestRedactEvent(t *testing.T) {
 	assert.NotContains(t, string(b), "env-secret-value-1234")
 	assert.Contains(t, ev.Text, redact.Mask)
 	assert.Equal(t, "t1", ev.Tool.ID)
+}
+
+// TestSuspendedSessionsTakeNoSlot (JOB-189): a suspended or parked session
+// does not count against the pool's human slot or counted sessions.
+func TestSuspendedSessionsTakeNoSlot(t *testing.T) {
+	t.Parallel()
+	h := newConvHarness(t)
+	h.svc.Sessions.Counted = scaleplan.Counted
+	h.cfg.Pools["dev"] = config.Pool{MaxSessions: 1}
+	ctx := t.Context()
+
+	mk := func(f domain.SessionFields) domain.Ticket {
+		f.Agent = "fake"
+		b, err := json.Marshal(f)
+		require.NoError(t, err)
+		return storetest.CreateTicket(t, h.st, store.NewTicket{Kind: domain.KindSession, Title: "s", Pool: "dev", Fields: b})
+	}
+	s1 := mk(domain.SessionFields{})
+	mk(domain.SessionFields{})
+	require.Error(t, h.svc.HumanSlot(ctx, h.cfg, "dev"), "two live sessions fill max_sessions + 1")
+
+	update := func(f domain.SessionFields) {
+		f.Agent = "fake"
+		b, err := json.Marshal(f)
+		require.NoError(t, err)
+		_, err = h.st.Update(ctx, "test", s1.ID, store.Update{Fields: b})
+		require.NoError(t, err)
+	}
+	update(domain.SessionFields{Suspended: true})
+	require.NoError(t, h.svc.HumanSlot(ctx, h.cfg, "dev"), "a suspended chat takes no slot")
+	update(domain.SessionFields{Suspended: true, Parked: "t-1"})
+	require.NoError(t, h.svc.HumanSlot(ctx, h.cfg, "dev"), "nor does a parked session")
+
+	open, err := h.st.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, scaleplan.Counted(open))
 }

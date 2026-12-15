@@ -3,6 +3,7 @@ package ticketview_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -343,4 +344,54 @@ func TestTimelineTurns(t *testing.T) {
 		assert.Equal(t, rpc.TimelineRetry, s.State)
 		assert.Equal(t, []rpc.TimelineTurn{{Start: tm(2), End: tm(4), Stop: "error"}}, s.Turns)
 	})
+}
+
+type failThread struct {
+	store.Store
+	bad map[string]bool
+}
+
+func (f *failThread) Thread(ctx context.Context, id string, p store.Parts) (store.Thread, error) {
+	if f.bad[id] {
+		return store.Thread{}, errors.New("disk gone")
+	}
+	return f.Store.Thread(ctx, id, p)
+}
+
+// TestRunLinksPRUnavailable (#1294): a step whose comments cannot be read, or
+// a run with no step to read, is "unavailable" when no PR is found, not "none".
+func TestRunLinksPRUnavailable(t *testing.T) {
+	t.Parallel()
+	v, st, _ := openView(t)
+	ctx := t.Context()
+	run := storetest.CreateRun(t, st, "pr", domain.RunRunning, nil)
+	good := storetest.CreateTicket(t, st, store.NewTicket{Title: "good", Pool: "dev"})
+	bad := storetest.CreateTicket(t, st, store.NewTicket{Title: "bad", Pool: "dev"})
+	fail := &failThread{Store: st, bad: map[string]bool{}}
+	v.Store = fail
+
+	_, state, err := v.RunLinks(ctx, run, []domain.Ticket{good})
+	require.NoError(t, err)
+	assert.Equal(t, rpc.PRNone, state, "read fine, no PR")
+
+	_, state, err = v.RunLinks(ctx, run, nil)
+	require.NoError(t, err)
+	assert.Equal(t, rpc.PRUnavailable, state, "no step to read")
+
+	fail.bad[bad.ID] = true
+	links, state, err := v.RunLinks(ctx, run, []domain.Ticket{good, bad})
+	require.NoError(t, err, "a read error does not fail run.show")
+	assert.Empty(t, links)
+	assert.Equal(t, rpc.PRUnavailable, state)
+
+	storetest.AddComment(t, st, "controller", good.ID, "PR https://github.com/acme/widget/pull/7 head abc")
+	links, state, err = v.RunLinks(ctx, run, []domain.Ticket{good, bad})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://github.com/acme/widget/pull/7"}, links)
+	assert.Equal(t, rpc.PRLinked, state, "a PR found is linked whatever failed")
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, _, err = v.RunLinks(cancelled, run, []domain.Ticket{bad})
+	assert.Error(t, err, "a cancelled caller is an error")
 }

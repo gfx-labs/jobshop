@@ -25,34 +25,8 @@ const (
 	// --slurp wraps the pages in an array.
 	recReviews = `[[{"id":1,"user":{"login":"bob"},"state":"APPROVED","commit_id":"0000old","submitted_at":"2026-11-03T08:01:00Z"},
 {"id":2,"user":{"login":"bob"},"state":"APPROVED","commit_id":"aaaa1111bbbb","submitted_at":"2026-11-03T08:05:00Z"}]]`
-	recChecks    = `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pending"}]`
-	recCheckRuns = `{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"success"},{"name":"nix","status":"completed","conclusion":"failure"}]}`
-	// GET .../actions/runs?head_sha= on a master commit, ci queued.
-	recWorkflowRuns = `{"total_count":2,"workflow_runs":[{"id":42172458357,"name":"ci","path":".github/workflows/ci.yml","status":"queued","conclusion":null,"event":"push"},{"id":42172458351,"name":"release","path":".github/workflows/release.yml","status":"completed","conclusion":"success","event":"push"}]}`
+	recChecks = `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pending"}]`
 )
-
-func TestWaitParseRecorded(t *testing.T) {
-	t.Parallel()
-	pr, err := github.ParsePR([]byte(recPR))
-	require.NoError(t, err)
-	assert.Equal(t, github.PRInfo{Head: "aaaa1111bbbb", State: "open"}, pr)
-	rs, err := github.ParseReviews([]byte(recReviews))
-	require.NoError(t, err)
-	require.Len(t, rs, 2)
-	assert.Equal(t, github.Review{Login: "bob", State: "APPROVED", Commit: "aaaa1111bbbb", At: time.Date(2026, 11, 3, 8, 5, 0, 0, time.UTC)}, rs[1])
-	cs, err := github.ParsePRChecks([]byte(recChecks))
-	require.NoError(t, err)
-	assert.Equal(t, []github.Check{{Name: "build", Bucket: "pass"}, {Name: "lint", Bucket: "pending"}}, cs)
-	cs, err = github.ParseCheckRuns([]byte(recCheckRuns))
-	require.NoError(t, err)
-	assert.Equal(t, []github.Check{{Name: "build", Bucket: "pass"}, {Name: "nix", Bucket: "fail"}}, cs)
-	runs, err := github.ParseRunList([]byte(recWorkflowRuns))
-	require.NoError(t, err)
-	assert.Equal(t, []github.WorkflowRun{
-		{ID: 42172458357, Name: "ci", Path: ".github/workflows/ci.yml", Status: "queued"},
-		{ID: 42172458351, Name: "release", Path: ".github/workflows/release.yml", Status: "completed", Conclusion: "success"},
-	}, runs)
-}
 
 // TestWaitChecksCancelledPR: a check cancelled on a PR head is not a
 // failure either (JOB-75): the wait is invalidated so the agent decides

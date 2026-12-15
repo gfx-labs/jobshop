@@ -9,6 +9,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -91,7 +92,7 @@ func (h slotHost) Now() time.Time           { return h.c.now() }
 func (h slotHost) Go(f func())              { h.c.wg.Go(f) }
 func (h slotHost) Context() context.Context { return h.c.ctx }
 func (h slotHost) Dir() string              { return h.c.root.Dir }
-func (h slotHost) Env() []string            { return hostInheritedEnv() }
+func (h slotHost) Env() []string            { return session.InheritedEnv() }
 
 func (h slotHost) Resources(ctx context.Context, pool string) (domain.ResourceReport, error) {
 	return h.c.store.Resources(ctx, pool)
