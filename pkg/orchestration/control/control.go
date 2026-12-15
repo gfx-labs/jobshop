@@ -5,7 +5,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,8 +22,6 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	host "github.com/gfx-labs/acphost/pkg/acphost"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/trace"
 
@@ -810,198 +806,146 @@ type scope struct {
 // peer is the connection a request arrived on.
 type peer struct{ conn *acp.Connection }
 
-// handler dispatches one socket's requests. The SDK gives each request its
-// own context; it is joined with the socket's so a closing session or
-// controller cancels in-flight work too.
-func (c *Controller) handler(sockCtx context.Context, sockScope scope) acp.MethodHandler {
-	return func(reqCtx context.Context, name string, params json.RawMessage) (any, *acp.RequestError) {
-		// Per call: _meta.actor must not leak into later calls on the socket.
-		sc := sockScope
-		ctx, cancel := context.WithCancel(reqCtx)
-		defer cancel()
-		stop := context.AfterFunc(sockCtx, cancel)
-		defer stop()
-		h, ok := methods[name]
-		if !ok {
-			return nil, acp.NewMethodNotFound(name)
-		}
-		if err := c.checkReadOnly(sc, name); err != nil {
-			return nil, rpc.ToWire(err)
-		}
-		params, meta := rpc.SplitMeta(params)
-		if meta.Actor != "" {
-			// Only the admin socket may name who is behind a call (#515).
-			if !sc.admin {
-				return nil, rpc.ToWire(fmt.Errorf("%w: only the admin socket can set _meta.actor", rpc.ErrForbidden))
-			}
-			if err := rpc.ValidActor(meta.Actor); err != nil {
-				return nil, rpc.ToWire(err)
-			}
-			sc.actor = meta.Actor
-		}
-		ctx = telemetry.WithTraceParent(telemetry.WithMetrics(ctx, c.metrics), meta.TraceParent)
-		ctx, span := c.tracer.Start(ctx, "rpc "+name, trace.WithSpanKind(trace.SpanKindServer),
-			trace.WithAttributes(telemetry.AttrMethod.String(name), attribute.String("jobshop.actor", sc.actor)))
-		defer span.End()
-		if sc.session != "" {
-			span.SetAttributes(telemetry.AttrSession.String(sc.session), telemetry.AttrPool.String(sc.pool),
-				telemetry.AttrProject.String(sc.project))
-		}
-		defer c.metrics.Since(ctx, time.Now(), name)
-		res, err := h.call(c, ctx, sc, params)
-		if err != nil {
-			if !errors.Is(err, domain.ErrNoWork) {
-				span.SetStatus(codes.Error, err.Error())
-				c.log.DebugContext(ctx, "rpc error", "method", name, "actor", sc.actor, "err", err)
-			}
-			return nil, rpc.ToWire(err)
-		}
-		return res, nil
+func (c *Controller) handler(ctx context.Context, sc scope) acp.MethodHandler {
+	d := rpc.Dispatcher[*Controller, scope]{Methods: methods, Authorize: c.authorize, Metrics: c.metrics, Tracer: c.tracer, Log: c.log}
+	return d.Handler(ctx, c, sc)
+}
+
+func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error) {
+	if err := c.checkReadOnly(*sc, name); err != nil {
+		return rpc.Whoami{}, err
 	}
-}
-
-// method is one handler. params is its parameter type, which a test
-// checks against rpc.Specs (#542).
-type method struct {
-	call   func(c *Controller, ctx context.Context, sc scope, params json.RawMessage) (any, error)
-	params reflect.Type
-}
-
-// bind decodes params into P before calling fn, a (*Controller) method
-// expression.
-func bind[P any](fn func(c *Controller, ctx context.Context, sc scope, p P) (any, error)) method {
-	return method{params: reflect.TypeFor[P](), call: func(c *Controller, ctx context.Context, sc scope, raw json.RawMessage) (any, error) {
-		var p P
-		if len(raw) > 0 && string(raw) != "null" {
-			dec := json.NewDecoder(bytesReader(raw))
-			dec.UseNumber()
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&p); err != nil {
-				return nil, acp.NewInvalidParams(err.Error())
-			}
+	if actor != "" {
+		// Only the admin socket may name who is behind a call (#515).
+		if !sc.admin {
+			return rpc.Whoami{}, forbidden("only the admin socket can set _meta.actor")
 		}
-		return fn(c, ctx, sc, p)
-	}}
+		if err := rpc.ValidActor(actor); err != nil {
+			return rpc.Whoami{}, err
+		}
+		sc.actor = actor
+	}
+	return sc.identity(), nil
 }
 
-var methods map[string]method
+var methods map[string]rpc.Method[*Controller, scope]
 
 func init() {
-	methods = map[string]method{
-		rpc.MethodWhoami:            bind((*Controller).whoami),
-		rpc.MethodVersion:           bind((*Controller).version),
-		rpc.MethodIdentityList:      bind((*Controller).identityList),
-		rpc.MethodIdentityCheck:     bind((*Controller).identityCheck),
-		rpc.MethodIdentityToken:     bind((*Controller).identityToken),
-		rpc.MethodIngestDrain:       bind((*Controller).ingestDrainMethod),
-		rpc.MethodIngestClaim:       bind((*Controller).ingestClaim),
-		rpc.MethodIngestAdmit:       bind((*Controller).ingestAdmit),
-		rpc.MethodIngestWorkers:     bind((*Controller).ingestWorkersMethod),
-		rpc.MethodIngestDispatch:    bind((*Controller).ingestDispatchMethod),
-		rpc.MethodIngestNext:        bind((*Controller).ingestNext),
-		rpc.MethodIngestNotify:      bind((*Controller).ingestNotify),
-		rpc.MethodTicketCreate:      bind((*Controller).create),
-		rpc.MethodTicketShow:        bind((*Controller).show),
-		rpc.MethodTicketTrace:       bind((*Controller).trace),
-		rpc.MethodTicketGraph:       bind((*Controller).ticketGraph),
-		rpc.MethodTicketTimeline:    bind((*Controller).ticketTimeline),
-		rpc.MethodRecall:            bind((*Controller).recall),
-		rpc.MethodLinearIntake:      bind((*Controller).linearIntakeRPC),
-		rpc.MethodLinearTeams:       bind((*Controller).linearTeamsRPC),
-		rpc.MethodTicketList:        bind((*Controller).list),
-		rpc.MethodTicketUpdate:      bind((*Controller).update),
-		rpc.MethodTicketClose:       bind((*Controller).closeTicket),
-		rpc.MethodTicketReopen:      bind((*Controller).reopen),
-		rpc.MethodTicketUpsert:      bind((*Controller).upsert),
-		rpc.MethodReady:             bind((*Controller).ready),
-		rpc.MethodCommentAdd:        bind((*Controller).comment),
-		rpc.MethodEdgeAdd:           bind((*Controller).edgeAdd),
-		rpc.MethodEdgeRemove:        bind((*Controller).edgeRemove),
-		rpc.MethodLabelAdd:          bind((*Controller).labelAdd),
-		rpc.MethodLabelRemove:       bind((*Controller).labelRemove),
-		rpc.MethodClaim:             bind((*Controller).claim),
-		rpc.MethodHeartbeat:         bind((*Controller).heartbeat),
-		rpc.MethodRelease:           bind((*Controller).release),
-		rpc.MethodHandoff:           bind((*Controller).handoff),
-		rpc.MethodSessionNew:        bind((*Controller).sessionNew),
-		rpc.MethodSessionList:       bind((*Controller).sessionList),
-		rpc.MethodSessionReap:       bind((*Controller).sessionReap),
-		rpc.MethodSessionRestart:    bind((*Controller).sessionRestart),
-		rpc.MethodSessionPrompt:     bind((*Controller).sessionPrompt),
-		rpc.MethodSessionSandbox:    bind((*Controller).sessionSandbox),
-		rpc.MethodSessionSend:       bind((*Controller).sessionSend),
-		rpc.MethodSessionSubscribe:  bind((*Controller).sessionSubscribe),
-		rpc.MethodSessionJournal:    bind((*Controller).sessionJournal),
-		rpc.MethodSessionCancel:     bind((*Controller).sessionCancel),
-		rpc.MethodJournalSearch:     bind((*Controller).journalSearch),
-		rpc.MethodJournalBackfill:   bind((*Controller).journalBackfill),
-		rpc.MethodEventsSubscribe:   bind((*Controller).eventsSubscribe),
-		rpc.MethodShutdown:          bind((*Controller).shutdown),
-		rpc.MethodDrain:             bind((*Controller).drainPools),
-		rpc.MethodTriggerList:       bind((*Controller).triggerList),
-		rpc.MethodReload:            bind((*Controller).reloadConfig),
-		rpc.MethodDeskConfig:        bind((*Controller).deskConfig),
-		rpc.MethodDeskWork:          bind((*Controller).deskWork),
-		rpc.MethodConfigShow:        bind((*Controller).configShow),
-		rpc.MethodRunStart:          bind((*Controller).runStart),
-		rpc.MethodAutomationList:    bind((*Controller).automationList),
-		rpc.MethodAutomationShow:    bind((*Controller).automationShow),
-		rpc.MethodRunShow:           bind((*Controller).runShow),
-		rpc.MethodRunList:           bind((*Controller).runList),
-		rpc.MethodRunCancel:         bind((*Controller).runCancel),
-		rpc.MethodRunResume:         bind((*Controller).runResume),
-		rpc.MethodBatchStart:        bind((*Controller).batchStart),
-		rpc.MethodBatchShow:         bind((*Controller).batchShow),
-		rpc.MethodBatchList:         bind((*Controller).batchList),
-		rpc.MethodPoolList:          bind((*Controller).poolList),
-		rpc.MethodPoolScale:         bind((*Controller).poolScaleRPC),
-		rpc.MethodPoolShow:          bind((*Controller).poolShow),
-		rpc.MethodSessionCordon:     bind((*Controller).sessionCordonRPC),
-		rpc.MethodSessionConfig:     bind((*Controller).sessionConfigRPC),
-		rpc.MethodSessionRename:     bind((*Controller).sessionRenameRPC),
-		rpc.MethodSessionClose:      bind((*Controller).sessionCloseRPC),
-		rpc.MethodAttention:         bind((*Controller).attention),
-		rpc.MethodAttentionChat:     bind((*Controller).attentionChat),
-		rpc.MethodAttentionAnswer:   bind((*Controller).attentionAnswer),
-		rpc.MethodChatManage:        bind((*Controller).chatManage),
-		rpc.MethodDeskCommand:       bind((*Controller).deskCommand),
-		rpc.MethodSystemStatus:      bind((*Controller).systemStatus),
-		rpc.MethodPoolUnquarantine:  bind((*Controller).poolUnquarantine),
-		rpc.MethodReportIncidents:   bind((*Controller).reportIncidents),
-		rpc.MethodGuard:             bind((*Controller).guard),
-		rpc.MethodSecretScan:        bind((*Controller).secretScan),
-		rpc.MethodSubscribe:         bind((*Controller).subscribe),
-		rpc.MethodReport:            bind((*Controller).report),
-		rpc.MethodQuestionAnswer:    bind((*Controller).answerQuestion),
-		rpc.MethodArtifactDeliver:   bind((*Controller).artifactDeliver),
-		rpc.MethodArtifactList:      bind((*Controller).artifactList),
-		rpc.MethodArtifactShow:      bind((*Controller).artifactShow),
-		rpc.MethodArtifactAck:       bind((*Controller).artifactAck),
-		rpc.MethodActivityList:      bind((*Controller).activityList),
-		rpc.MethodActivityRecord:    bind((*Controller).activityRecord),
-		rpc.MethodBrowseScope:       bind((*Controller).browseScope),
-		rpc.MethodBrowseList:        bind((*Controller).browseList),
-		rpc.MethodBrowseShow:        bind((*Controller).browseShow),
-		rpc.MethodBrowseCatalog:     bind((*Controller).browseCatalog),
-		rpc.MethodLearnAdd:          bind((*Controller).learnAdd),
-		rpc.MethodLearnList:         bind((*Controller).learnList),
-		rpc.MethodLearnUpdate:       bind((*Controller).learnUpdate),
-		rpc.MethodLearnExpire:       bind((*Controller).learnExpire),
-		rpc.MethodLearnEvaluate:     bind((*Controller).learnEvaluate),
-		rpc.MethodLearnEdits:        bind((*Controller).learnEdits),
-		rpc.MethodMemoryWrite:       bind((*Controller).memoryWrite),
-		rpc.MethodMemoryShow:        bind((*Controller).memoryShow),
-		rpc.MethodResourceAdd:       bind((*Controller).resourceAdd),
-		rpc.MethodResourceRemove:    bind((*Controller).resourceRemove),
-		rpc.MethodResourceUnhealthy: bind((*Controller).resourceUnhealthy),
-		rpc.MethodResourceList:      bind((*Controller).resourceList),
-		rpc.MethodWriteKeyClaim:     bind((*Controller).writeKeyClaim),
-		rpc.MethodWriteKeyFinish:    bind((*Controller).writeKeyFinish),
-		rpc.MethodWaitAdd:           bind((*Controller).waitAdd),
-		rpc.MethodWaitList:          bind((*Controller).waitList),
-		rpc.MethodWaitClear:         bind((*Controller).waitClear),
-		rpc.MethodDecisionResolve:   bind((*Controller).decisionResolve),
-		rpc.MethodTicketUndefer:     bind((*Controller).ticketUndefer),
-		rpc.MethodDeskExec:          bind((*Controller).deskExec),
+	methods = map[string]rpc.Method[*Controller, scope]{
+		rpc.MethodWhoami:            rpc.Bind((*Controller).whoami),
+		rpc.MethodVersion:           rpc.Bind((*Controller).version),
+		rpc.MethodIdentityList:      rpc.Bind((*Controller).identityList),
+		rpc.MethodIdentityCheck:     rpc.Bind((*Controller).identityCheck),
+		rpc.MethodIdentityToken:     rpc.Bind((*Controller).identityToken),
+		rpc.MethodIngestDrain:       rpc.Bind((*Controller).ingestDrainMethod),
+		rpc.MethodIngestClaim:       rpc.Bind((*Controller).ingestClaim),
+		rpc.MethodIngestAdmit:       rpc.Bind((*Controller).ingestAdmit),
+		rpc.MethodIngestWorkers:     rpc.Bind((*Controller).ingestWorkersMethod),
+		rpc.MethodIngestDispatch:    rpc.Bind((*Controller).ingestDispatchMethod),
+		rpc.MethodIngestNext:        rpc.Bind((*Controller).ingestNext),
+		rpc.MethodIngestNotify:      rpc.Bind((*Controller).ingestNotify),
+		rpc.MethodTicketCreate:      rpc.Bind((*Controller).create),
+		rpc.MethodTicketShow:        rpc.Bind((*Controller).show),
+		rpc.MethodTicketTrace:       rpc.Bind((*Controller).trace),
+		rpc.MethodTicketGraph:       rpc.Bind((*Controller).ticketGraph),
+		rpc.MethodTicketTimeline:    rpc.Bind((*Controller).ticketTimeline),
+		rpc.MethodRecall:            rpc.Bind((*Controller).recall),
+		rpc.MethodLinearIntake:      rpc.Bind((*Controller).linearIntakeRPC),
+		rpc.MethodLinearTeams:       rpc.Bind((*Controller).linearTeamsRPC),
+		rpc.MethodTicketList:        rpc.Bind((*Controller).list),
+		rpc.MethodTicketUpdate:      rpc.Bind((*Controller).update),
+		rpc.MethodTicketClose:       rpc.Bind((*Controller).closeTicket),
+		rpc.MethodTicketReopen:      rpc.Bind((*Controller).reopen),
+		rpc.MethodTicketUpsert:      rpc.Bind((*Controller).upsert),
+		rpc.MethodReady:             rpc.Bind((*Controller).ready),
+		rpc.MethodCommentAdd:        rpc.Bind((*Controller).comment),
+		rpc.MethodEdgeAdd:           rpc.Bind((*Controller).edgeAdd),
+		rpc.MethodEdgeRemove:        rpc.Bind((*Controller).edgeRemove),
+		rpc.MethodLabelAdd:          rpc.Bind((*Controller).labelAdd),
+		rpc.MethodLabelRemove:       rpc.Bind((*Controller).labelRemove),
+		rpc.MethodClaim:             rpc.Bind((*Controller).claim),
+		rpc.MethodHeartbeat:         rpc.Bind((*Controller).heartbeat),
+		rpc.MethodRelease:           rpc.Bind((*Controller).release),
+		rpc.MethodHandoff:           rpc.Bind((*Controller).handoff),
+		rpc.MethodSessionNew:        rpc.Bind((*Controller).sessionNew),
+		rpc.MethodSessionList:       rpc.Bind((*Controller).sessionList),
+		rpc.MethodSessionReap:       rpc.Bind((*Controller).sessionReap),
+		rpc.MethodSessionRestart:    rpc.Bind((*Controller).sessionRestart),
+		rpc.MethodSessionPrompt:     rpc.Bind((*Controller).sessionPrompt),
+		rpc.MethodSessionSandbox:    rpc.Bind((*Controller).sessionSandbox),
+		rpc.MethodSessionSend:       rpc.Bind((*Controller).sessionSend),
+		rpc.MethodSessionSubscribe:  rpc.Bind((*Controller).sessionSubscribe),
+		rpc.MethodSessionJournal:    rpc.Bind((*Controller).sessionJournal),
+		rpc.MethodSessionCancel:     rpc.Bind((*Controller).sessionCancel),
+		rpc.MethodJournalSearch:     rpc.Bind((*Controller).journalSearch),
+		rpc.MethodJournalBackfill:   rpc.Bind((*Controller).journalBackfill),
+		rpc.MethodEventsSubscribe:   rpc.Bind((*Controller).eventsSubscribe),
+		rpc.MethodShutdown:          rpc.Bind((*Controller).shutdown),
+		rpc.MethodDrain:             rpc.Bind((*Controller).drainPools),
+		rpc.MethodTriggerList:       rpc.Bind((*Controller).triggerList),
+		rpc.MethodReload:            rpc.Bind((*Controller).reloadConfig),
+		rpc.MethodDeskConfig:        rpc.Bind((*Controller).deskConfig),
+		rpc.MethodDeskWork:          rpc.Bind((*Controller).deskWork),
+		rpc.MethodConfigShow:        rpc.Bind((*Controller).configShow),
+		rpc.MethodRunStart:          rpc.Bind((*Controller).runStart),
+		rpc.MethodAutomationList:    rpc.Bind((*Controller).automationList),
+		rpc.MethodAutomationShow:    rpc.Bind((*Controller).automationShow),
+		rpc.MethodRunShow:           rpc.Bind((*Controller).runShow),
+		rpc.MethodRunList:           rpc.Bind((*Controller).runList),
+		rpc.MethodRunCancel:         rpc.Bind((*Controller).runCancel),
+		rpc.MethodRunResume:         rpc.Bind((*Controller).runResume),
+		rpc.MethodBatchStart:        rpc.Bind((*Controller).batchStart),
+		rpc.MethodBatchShow:         rpc.Bind((*Controller).batchShow),
+		rpc.MethodBatchList:         rpc.Bind((*Controller).batchList),
+		rpc.MethodPoolList:          rpc.Bind((*Controller).poolList),
+		rpc.MethodPoolScale:         rpc.Bind((*Controller).poolScaleRPC),
+		rpc.MethodPoolShow:          rpc.Bind((*Controller).poolShow),
+		rpc.MethodSessionCordon:     rpc.Bind((*Controller).sessionCordonRPC),
+		rpc.MethodSessionConfig:     rpc.Bind((*Controller).sessionConfigRPC),
+		rpc.MethodSessionRename:     rpc.Bind((*Controller).sessionRenameRPC),
+		rpc.MethodSessionClose:      rpc.Bind((*Controller).sessionCloseRPC),
+		rpc.MethodAttention:         rpc.Bind((*Controller).attention),
+		rpc.MethodAttentionChat:     rpc.Bind((*Controller).attentionChat),
+		rpc.MethodAttentionAnswer:   rpc.Bind((*Controller).attentionAnswer),
+		rpc.MethodChatManage:        rpc.Bind((*Controller).chatManage),
+		rpc.MethodDeskCommand:       rpc.Bind((*Controller).deskCommand),
+		rpc.MethodSystemStatus:      rpc.Bind((*Controller).systemStatus),
+		rpc.MethodPoolUnquarantine:  rpc.Bind((*Controller).poolUnquarantine),
+		rpc.MethodReportIncidents:   rpc.Bind((*Controller).reportIncidents),
+		rpc.MethodGuard:             rpc.Bind((*Controller).guard),
+		rpc.MethodSecretScan:        rpc.Bind((*Controller).secretScan),
+		rpc.MethodSubscribe:         rpc.Bind((*Controller).subscribe),
+		rpc.MethodReport:            rpc.Bind((*Controller).report),
+		rpc.MethodQuestionAnswer:    rpc.Bind((*Controller).answerQuestion),
+		rpc.MethodArtifactDeliver:   rpc.Bind((*Controller).artifactDeliver),
+		rpc.MethodArtifactList:      rpc.Bind((*Controller).artifactList),
+		rpc.MethodArtifactShow:      rpc.Bind((*Controller).artifactShow),
+		rpc.MethodArtifactAck:       rpc.Bind((*Controller).artifactAck),
+		rpc.MethodActivityList:      rpc.Bind((*Controller).activityList),
+		rpc.MethodActivityRecord:    rpc.Bind((*Controller).activityRecord),
+		rpc.MethodBrowseScope:       rpc.Bind((*Controller).browseScope),
+		rpc.MethodBrowseList:        rpc.Bind((*Controller).browseList),
+		rpc.MethodBrowseShow:        rpc.Bind((*Controller).browseShow),
+		rpc.MethodBrowseCatalog:     rpc.Bind((*Controller).browseCatalog),
+		rpc.MethodLearnAdd:          rpc.Bind((*Controller).learnAdd),
+		rpc.MethodLearnList:         rpc.Bind((*Controller).learnList),
+		rpc.MethodLearnUpdate:       rpc.Bind((*Controller).learnUpdate),
+		rpc.MethodLearnExpire:       rpc.Bind((*Controller).learnExpire),
+		rpc.MethodLearnEvaluate:     rpc.Bind((*Controller).learnEvaluate),
+		rpc.MethodLearnEdits:        rpc.Bind((*Controller).learnEdits),
+		rpc.MethodMemoryWrite:       rpc.Bind((*Controller).memoryWrite),
+		rpc.MethodMemoryShow:        rpc.Bind((*Controller).memoryShow),
+		rpc.MethodResourceAdd:       rpc.Bind((*Controller).resourceAdd),
+		rpc.MethodResourceRemove:    rpc.Bind((*Controller).resourceRemove),
+		rpc.MethodResourceUnhealthy: rpc.Bind((*Controller).resourceUnhealthy),
+		rpc.MethodResourceList:      rpc.Bind((*Controller).resourceList),
+		rpc.MethodWriteKeyClaim:     rpc.Bind((*Controller).writeKeyClaim),
+		rpc.MethodWriteKeyFinish:    rpc.Bind((*Controller).writeKeyFinish),
+		rpc.MethodWaitAdd:           rpc.Bind((*Controller).waitAdd),
+		rpc.MethodWaitList:          rpc.Bind((*Controller).waitList),
+		rpc.MethodWaitClear:         rpc.Bind((*Controller).waitClear),
+		rpc.MethodDecisionResolve:   rpc.Bind((*Controller).decisionResolve),
+		rpc.MethodTicketUndefer:     rpc.Bind((*Controller).ticketUndefer),
+		rpc.MethodDeskExec:          rpc.Bind((*Controller).deskExec),
 	}
 }

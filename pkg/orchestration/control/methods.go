@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"os"
@@ -28,8 +27,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 )
-
-func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 
 func forbidden(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", rpc.ErrForbidden, fmt.Sprintf(format, args...))
@@ -145,7 +142,11 @@ func (c *Controller) grantedClaim(ctx context.Context, sc scope, id string, notH
 }
 
 func (c *Controller) whoami(_ context.Context, sc scope, _ struct{}) (any, error) {
-	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Session: sc.session, Project: sc.project, Pool: sc.pool}, nil
+	return sc.identity(), nil
+}
+
+func (sc scope) identity() rpc.Whoami {
+	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Session: sc.session, Project: sc.project, Pool: sc.pool}
 }
 
 // version is open to every caller: post-merge sessions check the deploy
