@@ -149,7 +149,9 @@ jobs:
     runs-on: talos-metal-gfx-public
     permissions:
       contents: read
-      actions: read # hestia: detect evicted cache entries upfront
+      # Do not grant actions: read on self-hosted runners backed by arc-cache-server:
+      # hestia's upfront eviction check queries GitHub's REST API, which does not see
+      # local arc-cache-server entries and marks 100% of cached packs as evicted.
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
@@ -166,14 +168,13 @@ jobs:
       # Nix files stay formatted with the flake's formatter (#583).
       - name: nix fmt check
         run: nix fmt -- --check $(git ls-files '*.nix')
-      # Check the vendorHash with the fallback builder too.
-      - run: nix build .#jobshop --out-link result-fallback --print-build-logs
-      - run: ./result-fallback/bin/jobshop version
+      # Check the fallback builder's vendorHash without compiling Go twice.
+      - name: check fallback vendorHash
+        run: nix build .#jobshop.goModules --no-link
       # Loads go2nix's plugin so jobshop builds one derivation per Go package,
       # each cached on its own by hestia.
       - name: go2nix plugin
         run: echo "plugin-files = $(nix build --no-link --print-out-paths .#go2nix-plugin)/lib/nix/plugins/libgo2nix_plugin.so" | sudo tee -a /etc/nix/nix.conf
-      - run: nix build .#jobshop --print-build-logs
+      # Build jobshop and the NixOS module check together so Nix parallelizes them.
+      - run: nix build .#jobshop .#checks.x86_64-linux.module --print-build-logs
       - run: ./result/bin/jobshop version
-      # NixOS module evaluation checks (nix/module-test.nix).
-      - run: nix build .#checks.x86_64-linux.module --print-build-logs
