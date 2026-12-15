@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.11.0](https://github.com/gfx-labs/jobshop/compare/v0.10.74...v0.11.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **packs:** Convert YAML packs and service packs lists to a CUE root before upgrading. Replace Nix livePacks with a configured root. Keep jobshop.yaml for service settings. See docs/configuration/migration.md.
+
+### Features
+
+* **desk:** move the P9 UI out of the Go build and repository ([#1439](https://github.com/gfx-labs/jobshop/issues/1439)) ([dae3c43](https://github.com/gfx-labs/jobshop/commit/dae3c43dcd773087d896f9f207bb8c2c000369e9))
+
+
+### Bug fixes
+
+* **docs:** drop link to deleted desk-design.md ([#1443](https://github.com/gfx-labs/jobshop/issues/1443)) ([#1444](https://github.com/gfx-labs/jobshop/issues/1444)) ([47dc7a6](https://github.com/gfx-labs/jobshop/commit/47dc7a68d97ad8a4c8c806c37f53461c12cbe57a))
+
+
+### Refactors
+
+* **packs:** require CUE for work packs ([#1440](https://github.com/gfx-labs/jobshop/issues/1440)) ([2334ff8](https://github.com/gfx-labs/jobshop/commit/2334ff83a161422dc7e7258467bda31e28a63668))
+
 ## [0.10.74](https://github.com/gfx-labs/jobshop/compare/v0.10.73...v0.10.74) (2026-12-08)
 
 
