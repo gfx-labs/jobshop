@@ -49,9 +49,8 @@ let
       ];
     };
   failed = c: map (a: a.message) (lib.filter (a: !a.assertion) c.config.assertions);
-  # The generated jobshop.yaml, from its tmpfiles link rule.  Live packs are
-  # added there, not to the settings option.
-  yamlPacks =
+  # The generated jobshop.yaml, from its tmpfiles link rule.
+  yamlConfig =
     c:
     let
       link = lib.findFirst (r: lib.hasInfix "/jobshop.yaml " r) "" c.config.systemd.tmpfiles.rules;
@@ -61,15 +60,12 @@ let
   two = eval {
     workspaces.jobshop = {
       url = "https://github.com/gfx-labs/jobshop.git";
-      livePacks = [ "packs/selfdev" ];
       followInstalled = true;
     };
     workspaces.other = {
       url = "git@github.com:elee1766/other.git";
-      livePacks = [ "packs/github" ];
-      livePackVars.repo = "elee1766/other";
-      livePackPrefix = "ot-";
     };
+    settings.pack = "/var/lib/jobshop/workspaces/jobshop/pack.cue";
   };
   # A host that still sets the removed workspace flag (JOB-74).
   oldDeploy = eval {
@@ -92,7 +88,6 @@ let
   legacy = eval {
     workspace = {
       url = "https://github.com/gfx-labs/jobshop.git";
-      livePacks = [ "packs/selfdev" ];
       followInstalled = true;
     };
   };
@@ -170,9 +165,8 @@ let
     git init -q --bare -b main $T/origin.git
     git clone -q $T/origin.git $T/work 2>/dev/null
     cd $T/work
-    mkdir -p packs/p
-    printf 'include: [jobshop.module.yaml]\nprojects:\n  js: {}\nagents:\n  a: {command: x}\npacks:\n  - path: packs/p\n' > jobshop.yaml
-    pool() { printf 'pools:\n  dev:\n    agent: a\n    dir: /w\n    prompt: hi\n    max_sessions: %s\n' "$1" > packs/p/pack.yaml; }
+    printf 'include: [jobshop.module.yaml]\npack: pack.cue\n' > jobshop.yaml
+    pool() { printf 'projects: js: {}\nagents: a: command: "x"\npools: dev: {agent: "a", dir: "/w", prompt: "hi", max_sessions: %s}\n' "$1" > pack.cue; }
     push() { git add -A && git commit -qm "$1" && git push -q origin HEAD:main; }
     pool 1; push one
     git clone -q $T/origin.git $T/root/workspaces/cfg
@@ -188,18 +182,18 @@ let
     grep -q reload $T/log || rfail "good push not reloaded"
     good=$(cur)
     [ "$(cat $T/root/config-repo.last-good)" = "$good" ] || rfail "last-good not recorded"
-    grep -q 'max_sessions: 2' $T/root/workspaces/cfg/packs/p/pack.yaml || rfail "checkout not moved"
+    grep -q 'max_sessions: 2' $T/root/workspaces/cfg/pack.cue || rfail "checkout not moved"
 
     # A broken pack: reset to last good, attention file, no reload.
-    (cd $T/work && printf 'pools: [\n' > packs/p/pack.yaml && push broken)
+    (cd $T/work && printf 'pools: [\n' > pack.cue && push broken)
     run
     [ $rc = 1 ] || rfail "broken push exit $rc"
     ! grep -q reload $T/log || rfail "broken push reloaded"
     [ "$(cur)" = "$good" ] || rfail "not reset to last good"
     [ -s $T/root/config-repo.failed ] || rfail "no attention file"
-    grep -q pack.yaml $T/root/config-repo.failed || rfail "attention file lacks the error"
+    grep -q pack.cue $T/root/config-repo.failed || rfail "attention file lacks the error"
     grep -q 'ticket upsert --key config-repo:cfg -l needs-human' $T/tickets || rfail "check failure not filed"
-    grep -q 'pack.yaml' $T/tickets || rfail "filed ticket lacks the error"
+    grep -q 'pack.cue' $T/tickets || rfail "filed ticket lacks the error"
     : > $T/tickets
     # The same bad commit is not retried every tick.
     run
@@ -230,7 +224,7 @@ let
     ! grep -q reload $T/log || rfail "idle run reloaded"
 
     # A local edit that blocks the fast-forward raises attention.
-    echo edit >> $T/root/workspaces/cfg/packs/p/pack.yaml
+    echo edit >> $T/root/workspaces/cfg/pack.cue
     git -C $T/root/workspaces/cfg commit -qam local
     (cd $T/work && pool 4 && push four)
     run
@@ -271,7 +265,8 @@ let
     ufail() { echo "user config test: $*"; cat $T/log $T/out 2>/dev/null; exit 1; }
     grep -q 'token_file: /run/secrets/gh' $T/root/jobshop.module.yaml || ufail "identity not in module file"
     ! grep -q 'sandbox' $T/root/jobshop.module.yaml || ufail "module wrote sandbox config"
-    printf 'include: [jobshop.module.yaml]\nprojects:\n  js: {identities: [elee-agent]}\n' > $T/root/jobshop.yaml
+    printf 'include: [jobshop.module.yaml]\npack: pack.cue\n' > $T/root/jobshop.yaml
+    printf 'projects: js: identities: ["elee-agent"]\n' > $T/root/pack.cue
     cp $T/root/jobshop.yaml $T/want
     : > $T/log
     ${pkgs.bash}/bin/bash ${reloadScript} > $T/out 2>&1 || ufail "good edit failed the check"
@@ -279,7 +274,7 @@ let
     cmp -s $T/root/jobshop.yaml $T/want || ufail "user file changed"
     # js names an identity only the module file defines: without the
     # include the check fails and nothing reloads.
-    printf 'projects:\n  js: {identities: [elee-agent]}\n' > $T/root/jobshop.yaml
+    printf 'pack: pack.cue\n' > $T/root/jobshop.yaml
     : > $T/log
     ! ${pkgs.bash}/bin/bash ${reloadScript} > $T/out 2>&1 || ufail "broken edit passed the check"
     ! grep -q reload $T/log || ufail "broken edit reloaded"
@@ -317,7 +312,6 @@ let
     restrictEgress = false;
     workspaces.jobshop = {
       url = "https://github.com/gfx-labs/jobshop.git";
-      livePacks = [ "packs/selfdev" ];
       followInstalled = true;
     };
     identities.elee-agent = {
@@ -327,7 +321,7 @@ let
     };
     sandbox.enable = true;
     journal.victorialogs.url = "http://127.0.0.1:9428";
-    settings.projects.js = { };
+    settings.pack = "/srv/jobshop/workspaces/jobshop/pack.cue";
   };
   sharedNixos = eval shared;
   sharedHM = evalHM shared;
@@ -358,7 +352,7 @@ let
       ]
     ))
     (expect "home-manager: same yaml as NixOS" (
-      hmYaml sharedHM == yamlPacks sharedNixos && hmFailed sharedHM == [ ] && failed sharedNixos == [ ]
+      hmYaml sharedHM == yamlConfig sharedNixos && hmFailed sharedHM == [ ] && failed sharedNixos == [ ]
     ))
     (expect "home-manager: user units, no root" (
       lib.all (u: hmUnits ? ${u}) [
@@ -401,6 +395,60 @@ let
     ))
     (expect "removed sandbox options fail with a message" (
       lib.any (lib.hasInfix "no longer writes sandbox defaults") (failed sandboxRW)
+    ))
+    (expect "legacy pack settings fail with migration instructions" (
+      lib.all
+        (
+          value:
+          lib.any (lib.hasInfix "settings.packs is removed") (
+            failed (eval {
+              settings.packs = value;
+            })
+          )
+        )
+        [
+          [ ]
+          [ { path = "/packs/old"; } ]
+        ]
+      &&
+        lib.all
+          (
+            option:
+            lib.all
+              (
+                path:
+                lib.any (lib.hasInfix "${option.name} is removed") (
+                  failed (
+                    eval (
+                      lib.setAttrByPath path {
+                        ${option.name} = option.value;
+                      }
+                    )
+                  )
+                )
+              )
+              [
+                [ "workspace" ]
+                [
+                  "workspaces"
+                  "config"
+                ]
+              ]
+          )
+          [
+            {
+              name = "livePacks";
+              value = [ ];
+            }
+            {
+              name = "livePackVars";
+              value = { };
+            }
+            {
+              name = "livePackPrefix";
+              value = "";
+            }
+          ]
     ))
     # JOB-23: the default controller PATH has only what jobshop execs.
     (expect "default PATH has no consumer tools" (
@@ -448,8 +496,7 @@ let
       && legacy.config.services.jobshop.workspaces.default.followInstalled
       && failed legacy == [ ]
     ))
-    # A live pack extends packs outside livePacks, so the sync reloads on
-    # any checkout move, not on a diff of the live paths only (#177).
+    # CUE imports can change outside the root file, so reload on any move (#177).
     (expect "sync reloads on any checkout move" (
       let
         s = legacy.config.systemd.services.jobshop-workspace-default-sync.script;
@@ -463,21 +510,13 @@ let
         trig = c: c.config.systemd.services.jobshop.reloadTriggers;
         start = c: c.config.systemd.services.jobshop.serviceConfig.ExecStart;
         more = eval {
-          workspaces.jobshop = {
-            url = "https://github.com/gfx-labs/jobshop.git";
-            livePacks = [ "packs/selfdev" ];
-            livePackVars.dev_sessions = 8;
-          };
+          settings.pack = "/srv/jobshop/next/pack.cue";
         };
         base = eval {
-          workspaces.jobshop = {
-            url = "https://github.com/gfx-labs/jobshop.git";
-            livePacks = [ "packs/selfdev" ];
-            livePackVars.dev_sessions = 4;
-          };
+          settings.pack = "/srv/jobshop/current/pack.cue";
         };
       in
-      map toString (trig base) == [ (yamlPacks base) ]
+      map toString (trig base) == [ (yamlConfig base) ]
       && map toString (trig base) != map toString (trig more)
       && start base == start more
     ))
@@ -780,32 +819,29 @@ let
   ];
 in
 # Assertions run at evaluation, so `nix flake check --no-build` covers them;
-# the pack paths in the generated file are checked when the check builds.
+# the generated configuration is checked when the check builds.
 assert lib.all lib.id checks;
 pkgs.runCommand "jobshop-module-test" { } ''
   ${userConfigTest}
   ${shutdownStopTest}
   ${configRepoTest}
-  grep -q '/var/lib/jobshop/workspaces/jobshop/packs/selfdev' ${yamlPacks two}
-  grep -q 'private_key_file: /run/secrets/k.pem' ${yamlPacks ident}
+  grep -q 'pack: /var/lib/jobshop/workspaces/jobshop/pack.cue' ${yamlConfig two}
+  grep -q 'private_key_file: /run/secrets/k.pem' ${yamlConfig ident}
   grep -q 'exec .* gh "\$@"' ${lib.head ident.config.systemd.services.jobshop.path}/bin/gh
-  grep -q '/var/lib/jobshop/workspaces/other/packs/github' ${yamlPacks two}
-  grep -q 'repo: elee1766/other' ${yamlPacks two}
-  grep -q 'prefix: ot-' ${yamlPacks two}
-  [ "$(grep -c 'prefix:' ${yamlPacks two})" = 1 ] || { echo 'selfdev got a prefix'; exit 1; }
-  ! grep -q -e 'sandbox:' -e 'shared_tools' ${yamlPacks sandboxOn}
-  grep -q 'url: http://127.0.0.1:9428' ${yamlPacks vlLocal}
-  grep -q 'url: http://logs.internal:9428' ${yamlPacks vlExternal}
-  grep -q 'sessions_cpu: .5.$' ${yamlPacks cgDefault}
-  grep -q 'sessions_cpu: .2.5.$' ${yamlPacks cgSet}
-  grep -q 'controller_cpu_weight: 5000' ${yamlPacks cgSet}
-  ! grep -q 'sessions_cpu_weight' ${yamlPacks cgSet}
-  ! grep -q 'sessions_cpu' ${yamlPacks cgOff}
-  grep -q 'instance: selfdev' ${yamlPacks telInstance}
-  ! grep -q 'instance:' ${yamlPacks cgOff}
+  ! grep -q '^packs:' ${yamlConfig two}
+  ! grep -q -e 'sandbox:' -e 'shared_tools' ${yamlConfig sandboxOn}
+  grep -q 'url: http://127.0.0.1:9428' ${yamlConfig vlLocal}
+  grep -q 'url: http://logs.internal:9428' ${yamlConfig vlExternal}
+  grep -q 'sessions_cpu: .5.$' ${yamlConfig cgDefault}
+  grep -q 'sessions_cpu: .2.5.$' ${yamlConfig cgSet}
+  grep -q 'controller_cpu_weight: 5000' ${yamlConfig cgSet}
+  ! grep -q 'sessions_cpu_weight' ${yamlConfig cgSet}
+  ! grep -q 'sessions_cpu' ${yamlConfig cgOff}
+  grep -q 'instance: selfdev' ${yamlConfig telInstance}
+  ! grep -q 'instance:' ${yamlConfig cgOff}
   grep -q 'cgroup_driver: systemd' ${hmYaml hmIso}
   grep -q 'sessions_slice: jobshop-sessions.slice' ${hmYaml hmIso}
   ! grep -q 'sessions_cpu' ${hmYaml hmIso}
-  ! grep -q 'cgroup_driver' ${yamlPacks cgDefault}
+  ! grep -q 'cgroup_driver' ${yamlConfig cgDefault}
   touch $out
 ''

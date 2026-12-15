@@ -29,19 +29,6 @@ let
   };
   # Workspaces with a url; the others are declared but cloned by nobody.
   workspaces = lib.filterAttrs (_: w: w.url != "") cfg.workspaces;
-  livePacks = lib.concatLists (
-    lib.mapAttrsToList (
-      _: w:
-      map (
-        p:
-        {
-          path = "${w.dir}/${p}";
-          vars = w.livePackVars;
-        }
-        // lib.optionalAttrs (w.livePackPrefix != "") { prefix = w.livePackPrefix; }
-      ) w.livePacks
-    ) workspaces
-  );
   # services.jobshop.gateway.<name> entries go to settings.gateway.<name>.
   gatewaySettings = lib.mapAttrs (
     _: g:
@@ -62,9 +49,6 @@ let
     base
     // lib.optionalAttrs (cfg.identities != { }) {
       identities = (base.identities or { }) // cfg.identities;
-    }
-    // lib.optionalAttrs (livePacks != [ ]) {
-      packs = (base.packs or [ ]) ++ livePacks;
     }
     // lib.optionalAttrs (cfg.gateway != { }) {
       gateway = (base.gateway or { }) // gatewaySettings;
@@ -312,7 +296,7 @@ let
   # each defaults.isolation_by_label rule whose labels the pool carries
   # (#1346), the agent's isolation, then the pool's; within a level its
   # profiles come first, then its own user (JOB-83). The last user wins.
-  # Pools defined in a pack file (pack.yaml, pack.cue) are not Nix values,
+  # Pools defined in pack.cue are not Nix values,
   # so they are not checked here: the controller's preflight (#728,
   # JOB-226) catches them at start and on reload.
   poolHasLabels =
@@ -405,29 +389,21 @@ let
           default = "";
           description = "GIT_SSH_COMMAND for the first clone only (e.g. a deploy key), when url is ssh.";
         };
+        # Keep removed options only to report the CUE migration, even for empty values.
         livePacks = lib.mkOption {
-          type = lib.types.listOf lib.types.str;
-          default = [ ];
-          example = [ "packs/selfdev" ];
-          description = ''
-            Packs read from the live checkout (dir) instead of the Nix store, so merged
-            prompt and pool changes apply after the workspace's sync unit without a
-            deploy. Their entries are added to settings.packs; vars come from livePackVars.
-          '';
+          type = lib.types.anything;
+          default = null;
+          visible = false;
         };
         livePackVars = lib.mkOption {
-          type = lib.types.attrsOf lib.types.anything;
-          default = { };
+          type = lib.types.anything;
+          default = null;
+          visible = false;
         };
         livePackPrefix = lib.mkOption {
-          type = lib.types.str;
-          default = "";
-          example = "dr-";
-          description = ''
-            Pack prefix (#184) for this workspace's live packs, so a second
-            packs/github workspace gets its own pool, trigger and workflow
-            names next to selfdev's.
-          '';
+          type = lib.types.anything;
+          default = null;
+          visible = false;
         };
         syncInterval = lib.mkOption {
           type = lib.types.str;
@@ -440,7 +416,7 @@ let
           example = "jobshop.yaml";
           description = ''
             Run the controller from this file in the checkout (#532): dataDir/jobshop.yaml
-            links to it, and its relative pack paths resolve in the checkout. The sync unit
+            links to it, and its relative pack.cue path resolves in the checkout. The sync unit
             checks each new commit before reloading; a failing commit is reset to the last
             good one (dataDir/config-repo.last-good) and filed as a needs-human
             `config-repo:<name>` ticket (#577), which shows in `jobshop attention`.
@@ -622,10 +598,9 @@ let
         '';
       };
 
-      # Keep the main checkout at origin so live packs follow merges; reload
-      # the controller when a pack file changed. Session worktrees are separate.
+      # Keep the config checkout at origin. Session worktrees are separate.
       services."${unit}-sync" = {
-        description = "Fast-forward the Jobshop workspace ${name} and reload live packs";
+        description = "Fast-forward the Jobshop workspace ${name} and reload configuration";
         # After the controller, so a switch that restarts both reloads a
         # running controller (#475).
         after = [
@@ -711,9 +686,7 @@ let
             fi
             after=$(git rev-parse HEAD)
           ''}
-          # Reload on any move, not only a diff under livePacks: a live pack
-          # extends packs outside that list (selfdev extends ../github), and
-          # a missed reload leaves the controller on old pools (#177).
+          # A root CUE pack can import files anywhere in the checkout (#177).
           if [ "$before" != "$after" ]; then
             echo "checkout moved $before..$after, reloading"
             # A stopped controller loads packs on start, so a skipped reload
@@ -733,7 +706,7 @@ let
           fi
         '';
       };
-      timers."${unit}-sync" = lib.mkIf (w.livePacks != [ ] || w.config != null || w.followInstalled) {
+      timers."${unit}-sync" = lib.mkIf (w.config != null || w.followInstalled) {
         wantedBy = [ "timers.target" ];
         timerConfig = {
           OnBootSec = "2min";
@@ -863,7 +836,7 @@ in
         A jobshop.yaml the user owns (#531). Null: generated from settings.
         A path: dataDir/jobshop.yaml links to it, or is left alone when it is
         that path, and the module never writes it. The module's own keys
-        (identities, gateway, live packs, sandbox, attention, telemetry) go to
+        (identities, gateway, telemetry and runtime settings) go to
         dataDir/jobshop.module.yaml; the file should list it under
         `include:`. Edits are checked and reloaded by jobshop-config.path,
         or by the controller itself with reloadOnChange.
@@ -1150,15 +1123,17 @@ in
       default = { };
       example = lib.literalExpression ''
         {
+          config = {
+            url = "https://example.com/me/jobshop-config.git";
+            config = "jobshop.yaml";
+          };
           jobshop = {
             url = "https://github.com/gfx-labs/jobshop.git";
-            livePacks = [ "packs/selfdev" ];
             followInstalled = true;
           };
-          other.url = "https://github.com/elee1766/other.git";
         }
       '';
-      description = "Repos cloned before the controller starts, each with its own live packs and sync unit.";
+      description = "Repos cloned before the controller starts. Config repos and followInstalled checkouts sync on a timer.";
     };
 
     gateway = lib.mkOption {
@@ -1285,6 +1260,10 @@ in
 
         assertions = [
           {
+            assertion = !(cfg.settings ? packs);
+            message = "services.jobshop.settings.packs is removed: set services.jobshop.settings.pack = \"/path/to/pack.cue\" and compose instances in CUE. For a live config checkout, set workspaces.<name>.config = \"jobshop.yaml\" with pack: pack.cue in that file.";
+          }
+          {
             assertion = cfg.store.driver != "postgres" || cfg.store.dsnFile != null;
             message = "services.jobshop.store: driver postgres needs dsnFile.";
           }
@@ -1301,6 +1280,21 @@ in
             message = "services.jobshop: set workspaces.<name>.config on at most one workspace, and not with configFile.";
           }
         ]
+        ++ lib.concatLists (
+          lib.mapAttrsToList (
+            n: w:
+            map
+              (o: {
+                assertion = w.${o} == null;
+                message = "services.jobshop.workspaces.${n}.${o} is removed: set workspaces.${n}.config = \"jobshop.yaml\" with pack: pack.cue in that file, and move pack instances, vars and prefixes into CUE.";
+              })
+              [
+                "livePacks"
+                "livePackVars"
+                "livePackPrefix"
+              ]
+          ) cfg.workspaces
+        )
         ++ lib.mapAttrsToList (n: w: {
           assertion = !w.selfDeploy;
           message = "services.jobshop.workspaces.${n}.selfDeploy is removed (JOB-74): deploy jobshop from the host config and set followInstalled = true.";
