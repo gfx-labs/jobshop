@@ -13,93 +13,39 @@ import (
 // designPack is the three example workflows from docs/plan.md section 6,
 // "Runs and workflows", with the pools they name.
 const designPack = `{
-  "pools": {
-    "dev": {
-      "agent": "a",
-      "dir": "/w"
-    },
-    "plan": {
-      "agent": "a",
-      "dir": "/w"
-    },
-    "refinery": {
-      "agent": "a",
-      "dir": "/w"
+    pools: {
+        dev: {agent: "a", dir: "/w"}
+        plan: {agent: "a", dir: "/w"}
+        refinery: {agent: "a", dir: "/w"}
     }
-  },
-  "workflows": {
-    "pr-work": {
-      "vars": [
-        "issue"
-      ],
-      "issue": "issue",
-      "repo": "acme/widget",
-      "escalate_pool": "plan",
-      "steps": [
-        {
-          "id": "implement",
-          "pool": "dev",
-          "retries": 3,
-          "prompt_file": "prompts/implement.md",
-          "title": "Implement #{{.issue}}"
-        },
-        {
-          "id": "review-merge",
-          "pool": "refinery",
-          "retries": 2,
-          "prompt_file": "prompts/merge.md",
-          "title": "Review and merge PR for #{{.issue}}"
-        },
-        {
-          "id": "post-merge",
-          "pool": "refinery",
-          "retries": 2,
-          "prompt_file": "prompts/post-merge.md",
-          "title": "Check master CI and self-deploy for #{{.issue}}"
+    workflows: {
+        "pr-work": {
+            vars: ["issue"]
+            issue: "issue"
+            repo: "acme/widget"
+            escalate_pool: "plan"
+            steps: [
+                {id: "implement", pool: "dev", retries: 3, prompt_file: "prompts/implement.md", title: "Implement #{{.issue}}"},
+                {id: "review-merge", pool: "refinery", retries: 2, prompt_file: "prompts/merge.md", title: "Review and merge PR for #{{.issue}}"},
+                {id: "post-merge", pool: "refinery", retries: 2, prompt_file: "prompts/post-merge.md", title: "Check master CI and self-deploy for #{{.issue}}"},
+            ]
         }
-      ]
-    },
-    "ci-repair": {
-      "vars": [
-        "sha"
-      ],
-      "escalate_pool": "plan",
-      "steps": [
-        {
-          "id": "fix",
-          "pool": "dev",
-          "retries": 2,
-          "prompt_file": "prompts/ci-fix.md",
-          "title": "Fix red master CI at {{.sha}}"
-        },
-        {
-          "id": "merge",
-          "pool": "refinery",
-          "retries": 2,
-          "prompt_file": "prompts/merge.md",
-          "title": "Merge CI fix for {{.sha}}"
+        "ci-repair": {
+            vars: ["sha"]
+            escalate_pool: "plan"
+            steps: [
+                {id: "fix", pool: "dev", retries: 2, prompt_file: "prompts/ci-fix.md", title: "Fix red master CI at {{.sha}}"},
+                {id: "merge", pool: "refinery", retries: 2, prompt_file: "prompts/merge.md", title: "Merge CI fix for {{.sha}}"},
+            ]
         }
-      ]
-    },
-    "blocker-check": {
-      "vars": [
-        "ticket",
-        "issue"
-      ],
-      "issue": "issue",
-      "repo": "acme/widget",
-      "escalate_pool": "plan",
-      "steps": [
-        {
-          "id": "assess",
-          "pool": "plan",
-          "retries": 1,
-          "prompt_file": "prompts/blocker.md",
-          "title": "Re-check blocker on {{.ticket}}"
+        "blocker-check": {
+            vars: ["ticket", "issue"]
+            issue: "issue"
+            repo: "acme/widget"
+            escalate_pool: "plan"
+            steps: [{id: "assess", pool: "plan", retries: 1, prompt_file: "prompts/blocker.md", title: "Re-check blocker on {{.ticket}}"}]
         }
-      ]
     }
-  }
 }`
 
 func designFiles() map[string]string {
@@ -151,7 +97,7 @@ func TestWorkflowErrors(t *testing.T) {
 	step := "{id: s, pool: dev, title: t, prompt: p}"
 	tests := []struct {
 		name string
-		pack string // workflows section body of service YAML
+		body string // workflows section body of service YAML
 		want string
 	}{
 		{"unknown step pool", "  w:\n    steps:\n      - {id: s, pool: nope, title: t, prompt: p}\n", `step s: unknown pool "nope"`},
@@ -195,7 +141,7 @@ func TestWorkflowErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{FileName: hostBase + pools + "workflows:\n" + tt.pack})
+			writeFiles(t, dir, map[string]string{FileName: hostBase + pools + "workflows:\n" + tt.body})
 			_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
