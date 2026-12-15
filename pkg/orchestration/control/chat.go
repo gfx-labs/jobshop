@@ -5,23 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/fsnotify/fsnotify"
-	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
+	"github.com/gfx-labs/jobshop/pkg/conversation/stream"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// subscribePoll is the fallback when a journal directory cannot be watched yet.
-const subscribePoll = 200 * time.Millisecond
 
 // sessionSend delivers text to a session as a message ticket, so queueing
 // and interrupts are the #16 delivery. By pool and key it starts the
@@ -191,111 +184,15 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 		redactEvent(red, &ev)
 		return sc.peer.conn.SendNotification(ctx, rpc.NotifySessionEvent, ev)
 	}
-	if p.SinceSeq == 0 && p.Tail > 0 {
-		// Seq is 1-based and gapless, so the last Tail frames follow
-		// last-Tail (#614).
-		if last, _ := host.JournalTail(c.root.SessionDir(p.ID)); last > 0 {
-			p.SinceSeq = max(last-p.Tail, 0)
-		}
+	sub := stream.Subscription{
+		Dir: c.root.SessionDir(p.ID), Clock: c.clk(), Changes: changes, Lagged: lagged,
+		Get: c.store.Get, Redact: red.Text, Send: send,
 	}
-	state := func(t domain.Ticket) error {
-		return send(rpc.SessionEvent{Type: rpc.EventState, Status: t.Status, Resolution: t.Resolution, First: p.SinceSeq + 1})
-	}
-	if err := state(t); err != nil {
+	res, err := sub.Run(ctx, t, p)
+	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(c.root.SessionDir(p.ID), host.JournalFile)
-	var watcher *fsnotify.Watcher
-	var writes <-chan fsnotify.Event
-	var watchErrors <-chan error
-	defer func() {
-		if watcher != nil {
-			_ = watcher.Close()
-		}
-	}()
-	ev := rpc.EventDecoder{Redact: red.Text}
-	var off int64
-	res := rpc.SessionSubscribeResult{Seq: p.SinceSeq}
-	last := t
-	for {
-		if watcher == nil {
-			// Register before reading, so an append cannot fall in a watch gap.
-			w, err := fsnotify.NewWatcher()
-			if err == nil {
-				if err = w.Add(filepath.Dir(path)); err == nil {
-					watcher, writes, watchErrors = w, w.Events, w.Errors
-				} else {
-					_ = w.Close()
-				}
-			}
-		}
-		frames, next, err := host.ReadFrom(path, off)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		off = next
-		for _, fr := range frames {
-			// Tool titles come from earlier frames, so all are decoded;
-			// only those after SinceSeq are sent.
-			out, ok := ev.Decode(fr.Seq, fr.T, fr.From, fr.Msg)
-			if !ok || fr.Seq <= p.SinceSeq {
-				continue
-			}
-			if err := send(out); err != nil {
-				return nil, err
-			}
-			res.Seq = fr.Seq
-		}
-		if last.Status == domain.StatusClosed {
-			// Frames read after the close was seen are the last ones.
-			res.Closed, res.Resolution = true, last.Resolution
-			return res, nil
-		}
-		var fallback <-chan time.Time
-		if watcher == nil || changes == nil {
-			fallback = c.after(subscribePoll)
-		}
-	awaitChange:
-		for {
-			select {
-			case <-ctx.Done():
-				return res, nil
-			case <-fallback:
-				break awaitChange
-			case ev, ok := <-writes:
-				if !ok || (ev.Name == filepath.Dir(path) && ev.Has(fsnotify.Remove|fsnotify.Rename)) {
-					return nil, fmt.Errorf("session journal watch ended; reconnect to resume")
-				}
-				if ev.Name == path {
-					break awaitChange
-				}
-			case err, ok := <-watchErrors:
-				if !ok {
-					return nil, fmt.Errorf("session journal watch closed; reconnect to resume")
-				}
-				return nil, fmt.Errorf("watch session journal: %w", err)
-			case ev := <-changes:
-				if ev.ID == p.ID {
-					break awaitChange
-				}
-			case <-lagged:
-				return nil, fmt.Errorf("session state subscription lagged; reconnect to resume")
-			}
-		}
-		t, err := c.store.Get(ctx, p.ID)
-		if err != nil {
-			if ctx.Err() != nil {
-				return res, nil
-			}
-			return nil, err
-		}
-		if t.Status != last.Status || t.Resolution != last.Resolution {
-			if err := state(t); err != nil {
-				return nil, err
-			}
-		}
-		last = t
-	}
+	return res, nil
 }
 
 // redactEvent masks secrets in the text fields of a session event.
