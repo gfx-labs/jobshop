@@ -1,10 +1,9 @@
-package control
+package prcheck
 
 import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
@@ -21,16 +20,12 @@ import (
 // nothing here refuses a claim, a comment or a close, and a GitHub
 // failure is logged and skipped.
 
-// existingPRTimeout bounds the PR list read, which runs inside the claim,
-// comment or close call.
-const existingPRTimeout = 20 * time.Second
-
 // maxExistingPRLines bounds the PRs one comment lists.
 const maxExistingPRLines = 8
 
-// implementIssue returns the repo and issue of an implement step of a
+// ImplementIssue returns the repo and issue of an implement step of a
 // pr-work run, and the run. ok is false for any other ticket.
-func (c *Controller) implementIssue(ctx context.Context, step domain.Ticket) (run domain.Ticket, ref github.IssueRef, ok bool) {
+func ImplementIssue(ctx context.Context, st store.Store, step domain.Ticket) (run domain.Ticket, ref github.IssueRef, ok bool) {
 	if step.Kind != domain.KindStep || step.ParentID == "" {
 		return run, ref, false
 	}
@@ -38,7 +33,7 @@ func (c *Controller) implementIssue(ctx context.Context, step domain.Ticket) (ru
 	if err != nil || sf.Step != "implement" {
 		return run, ref, false
 	}
-	run, err = c.store.Get(ctx, step.ParentID)
+	run, err = st.Get(ctx, step.ParentID)
 	if err != nil {
 		return run, ref, false
 	}
@@ -46,7 +41,7 @@ func (c *Controller) implementIssue(ctx context.Context, step domain.Ticket) (ru
 	if err != nil || (!strings.HasSuffix(rf.Workflow, "pr-work") && !strings.HasSuffix(rf.Workflow, "pr-work-linear")) {
 		return run, ref, false
 	}
-	ref.Repo = metaString(run.Meta, "github", "repo")
+	ref.Repo = domain.MetaString(run.Meta, "github", "repo")
 	if ref.Repo == "" {
 		return run, ref, false
 	}
@@ -64,17 +59,9 @@ func (c *Controller) implementIssue(ctx context.Context, step domain.Ticket) (ru
 // runOwnPRs is the set of "repo#n" PRs the run's tickets link in their
 // comments: the PRs its own sessions opened. The controller's comments are
 // skipped: they quote the PRs of other sessions.
-func (c *Controller) runOwnPRs(ctx context.Context, run domain.Ticket) map[string]bool {
+func runOwnPRs(ctx context.Context, st store.Store, run domain.Ticket) map[string]bool {
 	own := map[string]bool{}
-	steps, err := store.Children(ctx, c.store, run.ID)
-	if err != nil {
-		return own
-	}
-	for _, t := range append([]domain.Ticket{run}, steps...) {
-		cs, err := store.Comments(ctx, c.store, t.ID)
-		if err != nil {
-			continue
-		}
+	for _, cs := range runComments(ctx, st, run) {
 		for _, cm := range cs {
 			if cm.Author == "controller" || strings.HasPrefix(cm.Author, threads.GitHubAuthorPrefix) || strings.HasPrefix(cm.Author, threads.LinearAuthorPrefix) {
 				continue
@@ -87,28 +74,14 @@ func (c *Controller) runOwnPRs(ctx context.Context, run domain.Ticket) map[strin
 	return own
 }
 
-// noteExistingPRs comments on implement step the PRs that name its issue.
-// atClaim is true at the claim, which comments even when there are none (so
-// the agent can tell the check ran); at a PR record it comments only when
-// a PR from another session exists.
-func (c *Controller) noteExistingPRs(ctx context.Context, step domain.Ticket, atClaim bool) {
-	run, ref, ok := c.implementIssue(ctx, step)
-	if !ok {
-		return
-	}
-	lister, ok := c.activitySource().(github.PullLister)
-	if !ok {
-		c.log.DebugContext(ctx, "existing PR check: no PR source", "step", step.ID)
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, existingPRTimeout)
-	defer cancel()
+// Existing returns the duplicate-work notice for a claim or PR record.
+// At PR record time only another session's PR warrants a comment.
+func Existing(ctx context.Context, st store.Store, lister github.PullLister, run domain.Ticket, ref github.IssueRef, atClaim bool) (string, error) {
 	pulls, err := lister.ListPulls(ctx, ref.Repo)
 	if err != nil {
-		c.log.WarnContext(ctx, "existing PR check", "step", step.ID, "repo", ref.Repo, "err", err)
-		return
+		return "", err
 	}
-	own := c.runOwnPRs(ctx, run)
+	own := runOwnPRs(ctx, st, run)
 	var open, merged []github.PullSummary
 	foreignOpen, foreignAny := false, false
 	for _, p := range pulls {
@@ -125,16 +98,13 @@ func (c *Controller) noteExistingPRs(ctx context.Context, step domain.Ticket, at
 			foreignOpen = foreignOpen || p.Open
 		}
 	}
-	if len(open)+len(merged) == 0 {
-		if atClaim {
-			c.commentOnce(ctx, step.ID, fmt.Sprintf("Existing PR check: no open or merged PR in %s names %s.", ref.Repo, ref))
-		}
-		return
-	}
 	if !atClaim && !foreignAny {
-		return
+		return "", nil
 	}
-	c.commentOnce(ctx, step.ID, existingPRText(ref, own, open, merged, foreignOpen))
+	if len(open)+len(merged) == 0 {
+		return fmt.Sprintf("Existing PR check: no open or merged PR in %s names %s.", ref.Repo, ref), nil
+	}
+	return existingPRText(ref, own, open, merged, foreignOpen), nil
 }
 
 // prKey is the key of runOwnPRs.
@@ -179,13 +149,4 @@ func oneLine(s string) string {
 		return string(r[:100]) + "..."
 	}
 	return s
-}
-
-// notePRRecorded runs the check after body, a comment on step, linked a PR
-// in the run's repo.
-func (c *Controller) notePRRecorded(ctx context.Context, step domain.Ticket, body string) {
-	if len(github.PRRefs(body)) == 0 {
-		return
-	}
-	c.noteExistingPRs(ctx, step, false)
 }

@@ -1,8 +1,9 @@
-package control
+package prcheck
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -18,54 +19,38 @@ import (
 // closes as failed. An unreadable or not yet computed state keeps the
 // rebase and logs a WARN.
 
-// runPR returns the repo and number of the last PR linked from run or
-// its steps, zero when none.
-func (c *Controller) runPR(ctx context.Context, run domain.Ticket) (string, int) {
-	steps, err := store.Children(ctx, c.store, run.ID)
-	if err != nil {
-		return "", 0
-	}
-	repo, n := "", 0
-	for _, s := range append([]domain.Ticket{run}, steps...) {
-		cs, err := store.Comments(ctx, c.store, s.ID)
-		if err != nil {
-			continue
-		}
-		for _, th := range threads.Implicit(s, cs) {
-			if th.PR {
-				repo, n = th.Repo, th.Number
-			}
-		}
-	}
-	return repo, n
-}
-
-// rebaseResolution returns the resolution a rebase close on step gets:
+// RebaseResolution returns the resolution a rebase close on step gets:
 // "failed" when the run's PR has no conflict with its base, else
-// store.ResolutionRebase. The second value is the comment explaining a
+// domain.ResolutionRebase. The second value is the comment explaining a
 // change.
-func (c *Controller) rebaseResolution(ctx context.Context, step domain.Ticket) (string, string) {
+func RebaseResolution(ctx context.Context, st store.Store, src github.PullSource, log *slog.Logger, step domain.Ticket) (string, string) {
 	if step.Kind != domain.KindStep || step.ParentID == "" {
 		return domain.ResolutionRebase, ""
 	}
-	run, err := c.store.Get(ctx, step.ParentID)
+	run, err := st.Get(ctx, step.ParentID)
 	if err != nil {
 		return domain.ResolutionRebase, ""
 	}
-	repo, n := c.runPR(ctx, run)
+	repo, n := "", 0
+	for t, cs := range runComments(ctx, st, run) {
+		for _, th := range threads.Implicit(t, cs) {
+			if th.PR {
+				repo, n = th.Repo, th.Number // the last linked PR wins
+			}
+		}
+	}
 	if n == 0 {
 		return domain.ResolutionRebase, ""
 	}
-	src, ok := c.activitySource().(github.PullSource)
-	if !ok {
-		c.log.WarnContext(ctx, "rebase check: no PR source", "step", step.ID, "repo", repo, "pr", n)
+	if src == nil {
+		log.WarnContext(ctx, "rebase check: no PR source", "step", step.ID, "repo", repo, "pr", n)
 		return domain.ResolutionRebase, ""
 	}
 	pr, err := src.PullRequest(ctx, repo, n)
 	state := strings.ToLower(pr.MergeableState)
 	needs, known := github.NeedsRebase(pr.MergeableState)
 	if err != nil || !known {
-		c.log.WarnContext(ctx, "rebase check: merge state unreadable, accepting rebase", "step", step.ID, "repo", repo, "pr", n, "state", state, "err", err)
+		log.WarnContext(ctx, "rebase check: merge state unreadable, accepting rebase", "step", step.ID, "repo", repo, "pr", n, "state", state, "err", err)
 		return domain.ResolutionRebase, ""
 	}
 	if needs {
