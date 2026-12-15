@@ -97,19 +97,10 @@ func (c *Controller) runDeskHandler(ctx context.Context, cfg *config.Config, nam
 
 // pruneSync deletes old guard and desk handler journals.
 func (c *Controller) pruneSync(ctx context.Context, _ *config.Config) {
-	now := c.now()
-	if now.Sub(c.syncPrunedAt) < syncPruneEvery {
+	now, due := c.pruneDue(&c.syncPrunedAt, syncPruneEvery)
+	if !due {
 		return
 	}
-	c.syncPrunedAt = now
 	n, err := c.hooks().PruneSync(ctx, now.Add(-syncRetention), syncPruneBatch)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "sync journal prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "sync journal pruned", "invocations", n)
-	}
+	c.logPrune(ctx, "sync journal prune", "sync journal pruned", "invocations", int64(n), err)
 }

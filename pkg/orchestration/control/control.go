@@ -559,12 +559,13 @@ func (c *Controller) serve() error {
 	c.wg.Go(c.pumpHousekeeping)
 	c.wg.Go(func() { c.probe.monitor(c.ctx) })
 	c.start(admin, scope{admin: true, actor: "admin"})
-	for _, start := range []func() error{c.serveMetrics, func() error { return c.linearSvc().Serve() }} {
-		if err := start(); err != nil {
-			c.cancel()
-			c.wg.Wait()
-			return err
-		}
+	if err = c.serveMetrics(); err == nil {
+		err = c.linearSvc().Serve()
+	}
+	if err != nil {
+		c.cancel()
+		c.wg.Wait()
+		return err
 	}
 	defer c.stop()
 
@@ -688,21 +689,12 @@ const inboxPruneEvery = time.Hour
 
 // pruneInbox deletes terminal inbox items older than ingest.retention.
 func (c *Controller) pruneInbox(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if now.Sub(c.inboxPrunedAt) < inboxPruneEvery {
+	now, due := c.pruneDue(&c.inboxPrunedAt, inboxPruneEvery)
+	if !due {
 		return
 	}
-	c.inboxPrunedAt = now
 	n, err := ingest.InboxPrune(ctx, c.store, now.Add(-cfg.Ingest.RetentionDuration()))
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "inbox prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "inbox pruned", "items", n)
-	}
+	c.logPrune(ctx, "inbox prune", "inbox pruned", "items", n, err)
 }
 
 // writeKeyPruneEvery spaces write key prunes; retention is hours.
@@ -712,21 +704,12 @@ const writeKeyPruneEvery = 10 * time.Minute
 // done or pending (#415). A pending key's retry then checks the remote
 // key or marker instead of the local row.
 func (c *Controller) pruneWriteKeys(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if now.Sub(c.writeKeysPrunedAt) < writeKeyPruneEvery {
+	now, due := c.pruneDue(&c.writeKeysPrunedAt, writeKeyPruneEvery)
+	if !due {
 		return
 	}
-	c.writeKeysPrunedAt = now
 	n, err := writekey.Prune(ctx, c.store, now.Add(-cfg.WriteKeys.RetentionDuration()))
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "write key prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "write keys pruned", "keys", n)
-	}
+	c.logPrune(ctx, "write key prune", "write keys pruned", "keys", n, err)
 }
 
 func (c *Controller) sweep(ctx context.Context, cfg *config.Config) {

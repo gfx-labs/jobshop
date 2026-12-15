@@ -85,3 +85,23 @@ func (c *Controller) hkStep(ctx context.Context, cfg *config.Config, name string
 	}
 	fn(ctx, cfg)
 }
+
+// Record the attempt even on failure so a broken prune does not run every pass.
+func (c *Controller) pruneDue(last *time.Time, every time.Duration) (time.Time, bool) {
+	now := c.now()
+	if now.Sub(*last) < every {
+		return now, false
+	}
+	*last = now
+	return now, true
+}
+
+func (c *Controller) logPrune(ctx context.Context, failure, success, key string, n int64, err error) {
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.ErrorContext(ctx, failure, "err", err)
+		}
+	} else if n > 0 {
+		c.log.InfoContext(ctx, success, key, n)
+	}
+}
