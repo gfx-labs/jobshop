@@ -3,15 +3,18 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/alecthomas/kong"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func parse(t *testing.T, args ...string) *root {
@@ -217,4 +220,94 @@ workflows:
 	require.Len(t, live, 1)
 	assert.Equal(t, open.Run.ID, live[0]["id"])
 	assert.Empty(t, list("-s", "done"))
+}
+
+func TestCloseStructuredOutput(t *testing.T) {
+	root := controltest.NewRoot(t, `projects: {js: {}}
+agents: {worker: {command: echo}}
+pools: {dev: {agent: worker, max_sessions: 0, dir: $ROOT}}
+workflows:
+  example:
+    steps:
+      - {id: inspect, pool: dev, prompt: Inspect, title: Inspect}
+`)
+	controller := controltest.StartWith(t, root)
+	var run rpc.RunResult
+	controller.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "example"}, &run)
+	require.Len(t, run.Steps, 1)
+	id := run.Steps[0].ID
+	path := filepath.Join(root.Dir, "result.json")
+	show := func() domain.Ticket {
+		var detail rpc.ShowResult
+		controller.Call(rpc.MethodTicketShow, rpc.IDParams{ID: id}, &detail)
+		return detail.Ticket
+	}
+	for _, body := range []string{"null", "[]", "{} {}", `{"bad":`, strings.Repeat(" ", maxStepOutputBytes+1)} {
+		testutil.WriteText(t, path, body)
+		err := (closeCmd{ID: id, Resolution: "done", OutputFile: path}).Run(&Globals{Socket: root.AdminSocket()})
+		require.Error(t, err)
+		require.Equal(t, domain.StatusOpen, show().Status, "invalid output must not close the step")
+	}
+	body := `{"count":9007199254740993,"routing":{"selected":"review"},"ready":true}`
+	testutil.WriteText(t, path, body)
+	previous := stdout
+	t.Cleanup(func() { stdout = previous })
+	var response bytes.Buffer
+	stdout = &response
+	require.Equal(t, 0, Main([]string{"--socket", root.AdminSocket(), "close", id, "--outcome", "approve", "--output-file", path}, nil))
+	closed := show()
+	require.Equal(t, domain.StatusClosed, closed.Status)
+	require.Contains(t, string(closed.Fields), `9007199254740993`, "structured integer must survive CLI, RPC and store without float coercion")
+	fields, err := domain.DecodeFields[domain.StepFields](closed)
+	require.NoError(t, err)
+	require.Equal(t, "approve", fields.Outcome)
+	require.Equal(t, true, fields.StructuredOutput["ready"])
+	response.Reset()
+	require.Equal(t, 0, Main([]string{"--socket", root.AdminSocket(), "ticket", "show", id}, nil))
+	require.Contains(t, response.String(), "9007199254740993", "operator inspection must preserve structured integers too")
+}
+
+func TestParseWaitCond(t *testing.T) {
+	now := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)
+	cd, err := parseWaitCond("github.review:pr=https://github.com/acme/widget/pull/5,login=bob,head=abc", now)
+	require.NoError(t, err)
+	assert.Equal(t, domain.WaitCond{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob", Head: "abc"}, cd)
+	cd, err = parseWaitCond("github.checks:pr=acme/widget#5,state=success,required=true", now)
+	require.NoError(t, err)
+	assert.True(t, cd.Required)
+	cd, err = parseWaitCond("github.checks:repo=acme/widget,sha=abc1234,state=success,workflow=ci", now)
+	require.NoError(t, err)
+	assert.Equal(t, domain.WaitCond{Type: domain.WaitChecks, Repo: "acme/widget", SHA: "abc1234", State: "success", Workflow: "ci"}, cd)
+	cd, err = parseWaitCond("github.checks:pr=acme/widget#5,state=success,check=go", now)
+	require.NoError(t, err)
+	byName, err := parseWaitCond("github.checks:pr=acme/widget#5,state=success,name=go", now)
+	require.NoError(t, err)
+	assert.Equal(t, cd, byName)
+	assert.Equal(t, domain.WaitCond{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Check: "go"}, cd)
+	cd, err = parseWaitCond("question:id=js-q1", now)
+	require.NoError(t, err)
+	assert.Equal(t, domain.WaitCond{Type: domain.WaitQuestion, Question: "js-q1"}, cd)
+	cd, err = parseWaitCond("run:id=js-r1,state=done", now)
+	require.NoError(t, err)
+	assert.Equal(t, domain.WaitCond{Type: domain.WaitRun, Run: "js-r1", State: "done"}, cd)
+	cd, err = parseWaitCond("time:at=2h", now)
+	require.NoError(t, err)
+	assert.Equal(t, now.Add(2*time.Hour), cd.At)
+	cd, err = parseWaitCond("thread.reply:thread=https://github.com/acme/widget/issues/7", now)
+	require.NoError(t, err)
+	assert.Equal(t, "acme/widget#7", cd.Thread)
+	for _, bad := range []string{"github.checks:pr=acme/widget#5,state=success,check=a,name=b", "github.checks:pr=acme/widget#5,state=success,check=", "time", "time:at", "github.pr:nope=1", "github.review:pr=https://github.com/a/b/issues/1"} {
+		_, err := parseWaitCond(bad, now)
+		assert.Error(t, err, bad)
+	}
+	// Parses, but validation rejects it.
+	for _, s := range []string{
+		"github.review:pr=acme/widget#5,login=bob,check=go",
+		"github.checks:pr=acme/widget#5,state=success,check=go,workflow=ci",
+	} {
+		cd, err := parseWaitCond(s, now)
+		require.NoError(t, err, s)
+		w := domain.Wait{Reason: "x", Conds: []domain.WaitCond{cd}}
+		require.ErrorIs(t, w.Validate(), domain.ErrInvalid, s)
+	}
 }

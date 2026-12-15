@@ -10,10 +10,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -280,8 +281,8 @@ func TestSpoolNewerSchema(t *testing.T) {
 
 func TestReadSecret(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "s"), []byte("  k\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "empty"), []byte("\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "s"), "  k\n")
+	testutil.WriteText(t, filepath.Join(dir, "empty"), "\n")
 	s, err := ReadSecret(context.Background(), "id", config.SecretPath(filepath.Join(dir, "s")))
 	require.NoError(t, err)
 	assert.Equal(t, "k", string(s.Key))

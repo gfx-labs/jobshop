@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/execution/automation"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
 func TestCheckStepOutput(t *testing.T) {
@@ -243,4 +244,109 @@ func TestWorkerErrorsAndStop(t *testing.T) {
 	w.Kick()
 	wg.Wait()
 	assert.False(t, called)
+}
+
+// putCollection keeps records in memory and counts the calls that write.
+// The Collection methods it does not define panic: Put does not use them.
+type putCollection struct {
+	store.Collection
+	recs          map[string]store.Record
+	puts, updates int
+}
+
+type putStore struct{ col *putCollection }
+
+func (s putStore) Collection(context.Context, store.CollectionSpec) (store.Collection, error) {
+	return s.col, nil
+}
+
+func (c *putCollection) Get(_ context.Context, key string) (store.Record, error) {
+	if r, ok := c.recs[key]; ok {
+		return r, nil
+	}
+	return store.Record{}, domain.ErrNotFound
+}
+
+func (c *putCollection) Put(_ context.Context, r store.Record) (store.Record, bool, error) {
+	c.puts++
+	if old, ok := c.recs[r.Key]; ok {
+		return old, false, nil
+	}
+	c.recs[r.Key] = r
+	return r, true, nil
+}
+
+func (c *putCollection) Update(_ context.Context, r store.Record) (store.Record, error) {
+	c.updates++
+	c.recs[r.Key] = r
+	return r, nil
+}
+
+// TestPutRepeatSkipsWrite (#1288): offering an invocation that exists and
+// is not superseded or retrying makes no store write, so a trigger that
+// offers it every tick does not queue for the SQLite writer.
+func TestPutRepeatSkipsWrite(t *testing.T) {
+	t.Parallel()
+	col := &putCollection{recs: map[string]store.Record{}}
+	e := New(putStore{col}, nil, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
+	in := Invocation{Trigger: "scan", Entry: "triggers.star:start"}
+
+	require.NoError(t, e.Put(t.Context(), "k", in))
+	assert.Equal(t, 1, col.puts, "the first offer is written")
+	for range 5 {
+		require.NoError(t, e.Put(t.Context(), "k", in))
+	}
+	assert.Equal(t, 1, col.puts, "repeats read only")
+
+	// A retried invocation is still refreshed.
+	key := hookKey("k")
+	rec := col.recs[key]
+	rec.State = "retry"
+	col.recs[key] = rec
+	require.NoError(t, e.Put(t.Context(), "k", in))
+	assert.Equal(t, 1, col.updates)
+	assert.Equal(t, "pending", col.recs[key].State)
+}
+
+// unknownCall seeds the journal as a restart leaves it: the call was
+// recorded as started and never finished (#1380).
+func unknownCall(t *testing.T, capability string) (*putCollection, *Engine, context.Context, automation.Observation) {
+	t.Helper()
+	col := &putCollection{recs: map[string]store.Record{}}
+	e := New(putStore{col}, nil, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
+	ctx := context.WithValue(t.Context(), hookCallContextKey{}, hookCallContext{engine: e, invocation: "inv", attempt: 1})
+	o := automation.Observation{Index: 1, Phase: "started", Capability: capability, InputDigest: "d"}
+	require.NoError(t, observeHookCall(ctx, o))
+	require.Equal(t, "UNKNOWN", col.recs["inv/1"].State)
+	ctx = context.WithValue(t.Context(), hookCallContextKey{}, hookCallContext{engine: e, invocation: "inv", attempt: 2})
+	return col, e, ctx, o
+}
+
+// A read that a restart cut short runs again on the next attempt instead of
+// failing the hook and leaving a red master unhandled.
+func TestReplayRunsUnfinishedRead(t *testing.T) {
+	t.Parallel()
+	for _, capability := range []string{"github.get", "tickets", "runs", "sessions"} {
+		col, _, ctx, o := unknownCall(t, capability)
+		_, found, err := replayHookCall(ctx, o)
+		require.NoError(t, err, capability)
+		assert.False(t, found, capability)
+
+		o.StartedAt = time.Now()
+		require.NoError(t, observeHookCall(ctx, o), capability)
+		assert.Equal(t, 1, col.updates, capability)
+		assert.Contains(t, string(col.recs["inv/1"].Value), `"attempt":2`, capability)
+	}
+}
+
+// An arbitrary-URL GET, write or shell call with no recorded result may have had its effect, so
+// it still needs reconciling, and the error says why.
+func TestReplayRefusesUnfinishedWrite(t *testing.T) {
+	t.Parallel()
+	for _, capability := range []string{"http.get", "github.post", "shell", "github.graphql"} {
+		_, _, ctx, o := unknownCall(t, capability)
+		_, _, err := replayHookCall(ctx, o)
+		require.ErrorContains(t, err, "UNKNOWN", capability)
+		require.ErrorContains(t, observeHookCall(ctx, o), "already observed", capability)
+	}
 }

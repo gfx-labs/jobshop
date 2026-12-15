@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,8 +66,8 @@ automation:
       header: Authorization
       prefix: "Bearer "
 `, upstream.URL))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "credential"), []byte("audit-fixture-key"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(`package work
+	testutil.WriteText(t, filepath.Join(root.Dir, "credential"), "audit-fixture-key")
+	testutil.WriteText(t, filepath.Join(root.Dir, "pack.cue"), `package work
 pools: dev: {project: "js", agent: "fake", max_sessions: 0, dir: "."}
 workflows: fixed: {
 	project: "js"
@@ -76,12 +77,12 @@ triggers: incoming: {
 	on: [{source: "generic", event: "tasks"}]
 	handler: "hooks.star:handle"
 }
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), fmt.Appendf(nil, `def handle(event, args):
+`)
+	testutil.WriteFile(t, filepath.Join(root.Dir, "hooks.star"), fmt.Appendf(nil, `def handle(event, args):
     for i in range(12):
         http.get(%q, auth="audit")
     return [start_run(workflow="fixed", key=event.delivery)]
-`, upstream.URL), 0o600))
+`, upstream.URL), 0o600)
 	_, err := config.Load(root)
 	require.NoError(t, err)
 	controller := controltest.StartWith(t, root)

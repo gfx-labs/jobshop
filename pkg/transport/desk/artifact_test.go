@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gfx-labs/jobshop/pkg/testutil"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,9 +19,9 @@ func TestArtifactFiles(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "artifacts", "js-1")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "out.csv"), []byte("a,b\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "pic.svg"), []byte("<svg/>"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "secret"), []byte("s"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "out.csv"), "a,b\n")
+	testutil.WriteText(t, filepath.Join(dir, "pic.svg"), "<svg/>")
+	testutil.WriteText(t, filepath.Join(root, "secret"), "s")
 	require.NoError(t, os.Symlink(filepath.Join(root, "secret"), filepath.Join(dir, "link.txt")))
 	show := rpc.ArtifactShowResult{
 		Artifact: rpc.Artifact{Ticket: domain.Ticket{ID: "js-1"}, Meta: rpc.ArtifactMeta{Files: []rpc.ArtifactFile{

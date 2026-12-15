@@ -1,10 +1,14 @@
 package identity_test
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // FakeGitHub serves POST /app/installations/<id>/access_tokens with a
@@ -48,7 +52,7 @@ func WriteKey(t *testing.T) string {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	p := filepath.Join(t.TempDir(), "app.pem")
-	require.NoError(t, os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600))
+	testutil.WriteFile(t, p, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600)
 	return p
 }
 
@@ -97,7 +101,7 @@ func TestMinterErrors(t *testing.T) {
 	require.ErrorContains(t, err, "Bad credentials")
 
 	lin := filepath.Join(t.TempDir(), "lin")
-	require.NoError(t, os.WriteFile(lin, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, lin, "lin_api_x\n")
 	tok, err := identity.NewMinter().Token(t.Context(), "lin", config.Identity{Kind: config.IdentityLinear, TokenFile: config.SecretPath(lin)}, "ENG")
 	require.NoError(t, err)
 	assert.Equal(t, "lin_api_x", tok.Token)
@@ -117,7 +121,7 @@ func TestGitHubTokenLogin(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	pat := filepath.Join(t.TempDir(), "pat")
-	require.NoError(t, os.WriteFile(pat, []byte("ghp_x\n"), 0o600))
+	testutil.WriteText(t, pat, "ghp_x\n")
 	id := config.Identity{Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"a/*"}, APIURL: srv.URL}
 	m := identity.NewMinter()
 	tok, err := m.Token(t.Context(), "me", id, "a/b")
@@ -131,7 +135,7 @@ func TestGitHubTokenLogin(t *testing.T) {
 	}
 	assert.Equal(t, int32(1), calls.Load())
 
-	require.NoError(t, os.WriteFile(pat, []byte("wrong"), 0o600))
+	testutil.WriteText(t, pat, "wrong")
 	m.Forget()
 	_, err = m.Login(t.Context(), "me", id)
 	require.ErrorContains(t, err, "Bad credentials")
@@ -164,7 +168,7 @@ func fakeLinearOAuth(t *testing.T, ttl time.Duration) (*httptest.Server, *atomic
 func writeFile(t *testing.T, name, s string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	require.NoError(t, os.WriteFile(p, []byte(s+"\n"), 0o600))
+	testutil.WriteText(t, p, s+"\n")
 	return p
 }
 
@@ -240,7 +244,7 @@ func TestGitHubTokenSlugLogin(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	pat := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(pat, []byte("ghs_x\n"), 0o600))
+	testutil.WriteText(t, pat, "ghs_x\n")
 	id := config.Identity{Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"a/*"}, APIURL: srv.URL}
 	m := identity.NewMinter()
 
@@ -310,4 +314,82 @@ func TestLinearAppRenew(t *testing.T) {
 	st, err := m.Renew(ctx, "lin", config.Identity{Kind: config.IdentityLinear, TokenFile: config.SecretPath(lin)}, "ENG", "lin_api_static")
 	require.NoError(t, err)
 	assert.Equal(t, "lin_api_static", st.Token)
+}
+
+func TestOutageClassification(t *testing.T) {
+	t.Parallel()
+	http401 := &identity.HTTPError{Op: "installation 1 token", Code: 401, Status: "401 Unauthorized", Body: "Bad credentials"}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"401", http401, true},
+		{"wrapped 401", fmt.Errorf("identity app: %w", http401), true},
+		{"403 bad credentials", &identity.HTTPError{Code: 403, Body: "Bad credentials"}, true},
+		{"403 rate limit", &identity.HTTPError{Code: 403, Body: "API rate limit exceeded"}, false},
+		{"422 from the token provider", &identity.HTTPError{Code: 422}, false},
+		{"404", &identity.HTTPError{Code: 404}, false},
+		{"502", &identity.HTTPError{Code: 502}, true},
+		{"secret command", fmt.Errorf("identity gh: %w", &config.SecretError{}), true},
+		{"missing token file", fmt.Errorf("identity gh: %w", os.ErrNotExist), true},
+		{"unreachable", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
+		{"cancelled", context.Canceled, false},
+		{"plain", errors.New("identity app: no installation for acme"), false},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, identity.Outage(c.err), c.name)
+	}
+}
+
+// TestProbe: a probe forgets the cache, mints again and reads
+// /rate_limit with the new token, so it fails while GitHub refuses it.
+func TestProbe(t *testing.T) {
+	var status atomic.Int32
+	status.Store(http.StatusUnauthorized)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rate_limit" || r.Header.Get("Authorization") != "Bearer ghp_x" {
+			http.Error(w, "bad", http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(int(status.Load()))
+	}))
+	t.Cleanup(srv.Close)
+	tok := filepath.Join(t.TempDir(), "tok")
+	id := config.Identity{Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(tok), APIURL: srv.URL, Repos: []string{"a/*"}}
+	m := identity.NewMinter()
+
+	err := m.Probe(t.Context(), "gh", id, "a/b")
+	assert.True(t, identity.Outage(err), "no token file: %v", err)
+
+	require.NoError(t, os.WriteFile(tok, []byte("ghp_x\n"), 0o600))
+	err = m.Probe(t.Context(), "gh", id, "a/b")
+	require.ErrorContains(t, err, "401")
+	assert.True(t, identity.Outage(err))
+
+	status.Store(http.StatusOK)
+	require.NoError(t, m.Probe(t.Context(), "gh", id, "a/b"))
+}
+
+// A cached token is kept until the API refuses it, then read again.
+func TestHostToken(t *testing.T) {
+	t.Setenv("GH_TOKEN", "first")
+	var h identity.HostToken
+	tok, err := h.Token(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "first", tok)
+
+	t.Setenv("GH_TOKEN", "second")
+	tok, err = h.Token(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "first", tok, "cached")
+
+	tok, err = h.Renew(t.Context(), "other")
+	require.NoError(t, err)
+	assert.Equal(t, "first", tok, "a different stale token leaves the cache")
+
+	tok, err = h.Renew(t.Context(), "first")
+	require.NoError(t, err)
+	assert.Equal(t, "second", tok)
 }

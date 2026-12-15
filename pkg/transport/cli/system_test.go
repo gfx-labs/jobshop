@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -27,10 +26,7 @@ pools:
 	c := controltest.StartWith(t, root)
 	c.Pass(1)
 
-	var buf bytes.Buffer
-	old := stdout
-	stdout = &buf
-	t.Cleanup(func() { stdout = old })
+	buf := captureStdout(t)
 
 	require.Equal(t, 0, Main([]string{"--socket", root.AdminSocket(), "system", "status"}, nil))
 	var st rpc.SystemStatus

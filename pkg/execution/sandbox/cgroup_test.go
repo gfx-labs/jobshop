@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gfx-labs/jobshop/pkg/testutil"
+
 	"github.com/gfx-labs/acphost/pkg/cgroup"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,7 +20,7 @@ import (
 // written to the leaf, and controllers are enabled on both levels.
 func TestSetupCgroupAt(t *testing.T) {
 	own := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(own, "cgroup.procs"), []byte("42\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(own, "cgroup.procs"), "42\n")
 	info := cgroup.DelegatedInfo{Path: own, Writable: true, Controllers: []string{"cpu", "io", "memory", "pids"}}
 	cg := SetupAt(info, 7)
 	require.NoError(t, cg.Err)
@@ -42,7 +44,7 @@ func TestSetupCgroupAt(t *testing.T) {
 	// before anything is enabled: the leaf lists no controllers, the
 	// parent's are what count.
 	fresh := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(fresh, "cgroup.controllers"), []byte("cpu io memory pids\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(fresh, "cgroup.controllers"), "cpu io memory pids\n")
 	require.NoError(t, os.Mkdir(filepath.Join(fresh, "controller"), 0o755))
 	sub := SetupAt(cgroup.DelegatedInfo{Path: filepath.Join(fresh, "controller"), Writable: true}, 9)
 	require.NoError(t, sub.Err)
@@ -71,7 +73,7 @@ func TestShareDir(t *testing.T) {
 	d := t.TempDir()
 	sub := filepath.Join(d, "a")
 	require.NoError(t, os.MkdirAll(sub, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(sub, "f"), []byte("x"), 0o600))
+	testutil.WriteText(t, filepath.Join(sub, "f"), "x")
 	gid := os.Getegid()
 	require.NoError(t, ShareDir(d, gid, true))
 	st, err := os.Stat(sub)
@@ -84,7 +86,7 @@ func TestShareDir(t *testing.T) {
 
 func TestReadCgroupStats(t *testing.T) {
 	d := t.TempDir()
-	write := func(f, s string) { require.NoError(t, os.WriteFile(filepath.Join(d, f), []byte(s), 0o600)) }
+	write := func(f, s string) { testutil.WriteText(t, filepath.Join(d, f), s) }
 	write("memory.current", "1234\n")
 	write("cpu.stat", "usage_usec 99\nuser_usec 50\n")
 	write("memory.events", strings.Join([]string{"low 0", "high 3", "max 2", "oom 1", "oom_kill 1"}, "\n"))
@@ -124,7 +126,7 @@ func TestMoveHosts(t *testing.T) {
 	hosts := filepath.Join(own, "sessions", "hosts")
 	require.NoError(t, os.MkdirAll(hosts, 0o755))
 	require.NoError(t, os.Mkdir(filepath.Join(own, "controller"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(own, "controller", "cgroup.procs"), []byte("7\n11\n12\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(own, "controller", "cgroup.procs"), "7\n11\n12\n")
 	MoveHosts(Delegation{Sessions: filepath.Join(own, "sessions"), Hosts: hosts}, 7)
 	// A plain file keeps the last write; cgroupfs moves one pid per write.
 	b, err := os.ReadFile(filepath.Join(hosts, "cgroup.procs"))
