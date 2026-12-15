@@ -1,15 +1,22 @@
 package session
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -223,4 +230,134 @@ func (c *Client) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (a
 // WaitForTerminalExit is refused: terminals are not offered.
 func (c *Client) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
 	return acp.WaitForTerminalExitResponse{}, errUnsupported
+}
+
+// connectWait is how long Connect polls a host that is not listening yet.
+const connectWait = 15 * time.Second
+
+// Connect dials the host in dir and returns its connection, reader and
+// welcome. It polls while a new host starts and stops early when the host
+// recorded a failed spawn or exited.
+func Connect(ctx context.Context, dir string) (net.Conn, *bufio.Reader, host.Welcome, error) {
+	deadline := time.Now().Add(connectWait)
+	// A new host listens within milliseconds: poll quickly at first, then
+	// back off to the old 100ms.
+	wait := 5 * time.Millisecond
+	for {
+		nc, br, wel, err := host.Connect(ctx, dir)
+		if err == nil {
+			return nc, br, wel, nil
+		}
+		// The host wrote exit.json with spawn_failed and is gone:
+		// retrying until the deadline would only hide why (acphost#100).
+		var se *host.SpawnError
+		if errors.As(err, &se) {
+			return nil, nil, wel, fmt.Errorf("connect to host: %w", err)
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return nil, nil, wel, fmt.Errorf("connect to host: %w", err)
+		}
+		if ex, exited := host.ReadExit(dir); exited && !HostAlive(dir) {
+			return nil, nil, wel, fmt.Errorf("host exited: %s", ex.Reason)
+		}
+		time.Sleep(wait)
+		wait = min(2*wait, 100*time.Millisecond)
+	}
+}
+
+// Attach starts ACP after installing the host connection logger.
+func Attach(client *Client, nc net.Conn, rd io.Reader, log *slog.Logger) *acp.ClientSideConnection {
+	gate := rpc.NewGate(rd)
+	conn := acp.NewClientSideConnection(client, nc, gate)
+	// The ACP library logs without our ctx: name the session here.
+	conn.SetLogger(rpc.QuietLogger(log))
+	gate.Open()
+	return conn
+}
+
+// WatchConnection ties the runner context to the connection, not a single turn.
+func WatchConnection(parent context.Context, nc net.Conn, conn *acp.ClientSideConnection) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	// Stopping the controller closes the connection rather than cancelling
+	// requests: a cancelled request makes the SDK send session/cancel, which
+	// would end a turn that should keep running in the host.
+	stopClose := context.AfterFunc(ctx, func() { _ = nc.Close() })
+	go func() {
+		select {
+		case <-conn.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	return ctx, func() { stopClose(); cancel() }
+}
+
+// Initialize reuses an adopted host's handshake instead of initializing twice.
+func Initialize(ctx context.Context, conn *acp.ClientSideConnection, cached json.RawMessage) (acp.InitializeResponse, error) {
+	if cached != nil {
+		var init acp.InitializeResponse
+		err := json.Unmarshal(cached, &init)
+		return init, err
+	}
+	init, err := conn.Initialize(ctx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientInfo:      &acp.Implementation{Name: "jobshop", Version: "1"},
+	})
+	if err != nil {
+		return init, fmt.Errorf("initialize: %w", err)
+	}
+	return init, nil
+}
+
+// Advertised lists the config option ids in an ACP configOptions list and
+// their current values.
+func Advertised(opts []acp.SessionConfigOption) ([]string, map[string]string) {
+	ids := []string{}
+	cur := map[string]string{}
+	for _, o := range opts {
+		switch {
+		case o.Select != nil:
+			ids = append(ids, string(o.Select.Id))
+			cur[string(o.Select.Id)] = string(o.Select.CurrentValue)
+		case o.Boolean != nil:
+			ids = append(ids, string(o.Boolean.Id))
+			cur[string(o.Boolean.Id)] = fmt.Sprint(o.Boolean.CurrentValue)
+		}
+	}
+	slices.Sort(ids)
+	return ids, cur
+}
+
+// SetOption retries a refused option once and reports the agent's message.
+func SetOption(ctx context.Context, conn *acp.ClientSideConnection, sid acp.SessionId, id, v string, log *slog.Logger) (acp.SetSessionConfigOptionResponse, error) {
+	var err error
+	req := acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+		SessionId: sid, ConfigId: acp.SessionConfigId(id), Value: acp.SessionConfigValueId(v),
+	}}
+	var res acp.SetSessionConfigOptionResponse
+	for attempt := range 2 {
+		res, err = conn.SetSessionConfigOption(ctx, req)
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		log.WarnContext(ctx, "set config option failed", "option", id, "value", v, "attempt", attempt+1, "err", err)
+	}
+	if err != nil {
+		return res, fmt.Errorf("set %s=%s: %s", id, v, agentMessage(err))
+	}
+	return res, nil
+}
+
+// agentMessage is an ACP error's message and data, for the session's
+// close comment.
+func agentMessage(err error) string {
+	var re *acp.RequestError
+	if errors.As(err, &re) {
+		if re.Data != nil {
+			return strings.TrimSpace(fmt.Sprint(re.Message, " ", re.Data))
+		}
+		return re.Message
+	}
+	return err.Error()
 }

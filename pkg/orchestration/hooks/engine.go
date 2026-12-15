@@ -1,3 +1,5 @@
+// Package hooks owns durable automation execution, action planning and legacy hook transports.
+// Its host retains admission policy, graph application, and command isolation.
 package hooks
 
 import (
@@ -7,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -240,4 +244,138 @@ func (c *Engine) hookFailure(ctx context.Context, col store.Collection, rec stor
 	_, saveErr := c.saveHook(ctx, col, rec, in, "failed")
 	c.log.ErrorContext(ctx, "automation hook failed", "invocation", rec.Key, "run", in.Run, "trigger", in.Trigger, "err", in.Error, "record_error", saveErr)
 	c.host.HookFailed(ctx, rec.Key, in)
+}
+
+type listTickets func(context.Context, store.Filter) ([]domain.Ticket, error)
+
+// EnqueueRuns offers due callbacks in run order, reading children in batches.
+func EnqueueRuns(ctx context.Context, list listTickets, put func(context.Context, string, Invocation) error) error {
+	runs, err := list(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunRunning, Limit: store.NoLimit})
+	if err != nil {
+		return err
+	}
+	for batch := range slices.Chunk(runs, 32) {
+		if err := enqueueRunHookBatch(ctx, batch, list, put); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func enqueueRunHookBatch(ctx context.Context, runs []domain.Ticket, list listTickets, put func(context.Context, string, Invocation) error) error {
+	type candidate struct {
+		run    domain.Ticket
+		fields domain.RunFields
+	}
+	var candidates []candidate
+	var ids []string
+	var decodeErr error
+	for _, run := range runs {
+		f, err := domain.DecodeFields[domain.RunFields](run)
+		if err != nil {
+			decodeErr = err
+			break // still offer callbacks that came before the malformed row
+		}
+		if f.Automation != nil && run.Status != domain.StatusClosed {
+			candidates = append(candidates, candidate{run, f})
+			ids = append(ids, run.ID)
+		}
+	}
+	byRun := map[string][]domain.Ticket{}
+	var batchErr error
+	if len(ids) > 1 {
+		var children []domain.Ticket
+		children, batchErr = list(ctx, store.Filter{ParentIDs: ids, Order: store.OrderIndex, Limit: store.NoLimit})
+		for _, child := range children {
+			byRun[child.ParentID] = append(byRun[child.ParentID], child)
+		}
+	}
+	for _, item := range candidates {
+		run, f := item.run, item.fields
+		children := byRun[run.ID]
+		if len(ids) == 1 || batchErr != nil {
+			// Preserve the point-read fallback and its failure boundary.
+			var err error
+			children, err = list(ctx, store.Filter{ParentID: run.ID, Order: store.OrderIndex, Limit: store.NoLimit})
+			if err != nil {
+				return err
+			}
+		}
+		// The hook read set still validates the snapshot at admission and commit.
+		// Callback order and journal keys are determined by RunDue as before.
+		key, in, due, err := RunDue(run, f, children, domain.MetaString(run.Meta, "automation", "invocation"))
+		if err != nil {
+			return err
+		}
+		if due {
+			if err := put(ctx, key, in); err != nil {
+				return err
+			}
+		}
+	}
+	return decodeErr
+}
+
+// drainBudget is how many invocations one worker run processes before it
+// reschedules itself, so a long queue cannot hold the worker forever.
+const drainBudget = 64
+
+// Worker runs the bounded callback drain: enqueue what runs are waiting
+// for, process invocations one at a time, enqueue again (an applied batch
+// can make the next one due), until nothing is left. At most one drain
+// runs; a Kick during one makes it go round again. The host supplies the
+// goroutine home and the two steps; the worker holds no host lock itself.
+type Worker struct {
+	// Go starts f tracked by the host, so shutdown waits for it.
+	Go func(f func())
+	// Context is the host's lifetime context. A nil or ended one makes
+	// Kick a no-op.
+	Context func() context.Context
+	// Enqueue records the invocations that are due.
+	Enqueue func(ctx context.Context) error
+	// Process runs one durable invocation (Engine.Process).
+	Process func(ctx context.Context) (bool, error)
+	Log     *slog.Logger
+
+	running, pending atomic.Bool
+}
+
+// Kick asks for a drain. It returns at once.
+func (w *Worker) Kick() {
+	ctx := w.Context()
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	w.pending.Store(true)
+	if !w.running.CompareAndSwap(false, true) {
+		return
+	}
+	w.Go(func() {
+		w.pending.Store(false)
+		defer func() {
+			w.running.Store(false)
+			if w.pending.Swap(false) {
+				w.Kick()
+			}
+		}()
+		if err := w.Enqueue(ctx); err != nil {
+			w.Log.ErrorContext(ctx, "enqueue workflow hooks", "err", err)
+			return
+		}
+		for range drainBudget {
+			processed, err := w.Process(ctx)
+			if err != nil {
+				w.Log.ErrorContext(ctx, "process hook", "err", err)
+				return
+			}
+			if !processed {
+				return
+			}
+			if err := w.Enqueue(ctx); err != nil {
+				return
+			}
+		}
+		// Continue draining when the bounded pass exhausted its budget.
+		w.pending.Store(true)
+	})
 }

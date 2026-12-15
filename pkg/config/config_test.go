@@ -1,12 +1,17 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/ids"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // MustParseConfig loads a valid YAML fixture for config and config_test.
@@ -459,4 +464,218 @@ triggers:
 			assert.Contains(t, err.Error(), tc.err, name)
 		}
 	}
+}
+
+const disabledPack = `
+#Pack: {
+    path: "."
+    prefix: ""
+    vars: {pool_on: *true | bool, wf_on: *true | bool, tr_on: *true | bool}
+    let V = vars
+    pools: dev: {enabled: V.pool_on, agent: "a", dir: "/w"}
+    workflows: flow: {enabled: V.wf_on, steps: [{id: "one", pool: "dev", title: "t", prompt: "p"}]}
+    triggers: kick: {enabled: V.tr_on, when: cron: "0 * * * *", run: {workflow: "flow", key: "k"}}
+}
+`
+
+func loadDisabled(t *testing.T, vars, extra string) (*Config, error) {
+	t.Helper()
+	return loadPack(t, t.TempDir(), disabledPack+"\npacks: p: #Pack & {vars: "+vars+"}\n", extra)
+}
+
+func TestPackEnabled(t *testing.T) {
+	c, err := loadDisabled(t, "{}", "")
+	require.NoError(t, err)
+	assert.Contains(t, c.Pools, "dev")
+	assert.Contains(t, c.Workflows, "flow")
+	assert.Contains(t, c.Triggers, "kick")
+	assert.Empty(t, c.Disabled)
+
+	c, err = loadDisabled(t, "{pool_on: false, wf_on: false, tr_on: false}", "")
+	require.NoError(t, err)
+	assert.Empty(t, c.Pools)
+	assert.Empty(t, c.Workflows)
+	assert.Empty(t, c.Triggers)
+	assert.Equal(t, Disabled{Pools: []string{"dev"}, Workflows: []string{"flow"}, Triggers: []string{"kick"}}, c.Disabled)
+
+	_, err = loadDisabled(t, "{tr_on: false}", "workflows:\n  flow:\n    enabled: false\n")
+	require.NoError(t, err)
+}
+
+func TestPackDisabledRefs(t *testing.T) {
+	_, err := loadDisabled(t, "{wf_on: false}", "")
+	require.ErrorContains(t, err, "trigger kick: run: workflow flow is disabled")
+	_, err = loadDisabled(t, "{pool_on: false, tr_on: false}", "")
+	require.ErrorContains(t, err, "workflow flow: step one: pool dev is disabled")
+	_, err = loadDisabled(t, "{pool_on: false, wf_on: false, tr_on: false}", "hooks:\n  - {on: claim, command: x, pools: [dev]}\n")
+	require.ErrorContains(t, err, "hooks[0]: pool dev is disabled")
+}
+
+func TestPackDisabledValidated(t *testing.T) {
+	_, err := loadDisabled(t, "{pool_on: false, wf_on: false, tr_on: false}", "pools:\n  dev:\n    agent: nosuch\n")
+	require.ErrorContains(t, err, "nosuch")
+}
+
+// TestPoolLabels (JOB-81): a pool's labels load, a host adds to a pack
+// pool's instead of replacing them, and a packs entry gives its pools
+// instance:<name> and pack:<pack> from its prefix.
+func TestPoolLabels(t *testing.T) {
+	c := loadFixture(t, ghInstance+"\n"+gizmoInstance,
+		"pools:\n  gz-dev: {labels: [review, sonnet]}\n  own: {agent: a, dir: /tmp, labels: [solo]}\n")
+	assert.Equal(t, []string{"instance:gh", "pack:gh"}, c.Pools["dev"].Labels, "no prefix: instance is the pack")
+	assert.Equal(t, []string{"instance:gz", "pack:gh", "review", "sonnet"}, c.Pools["gz-dev"].Labels, "host adds to the pack's")
+	assert.Equal(t, []string{"instance:gz", "pack:gh"}, c.Pools["gz-plan"].Labels)
+	assert.Equal(t, []string{"solo"}, c.Pools["own"].Labels, "a host pool is in no instance")
+}
+
+// TestPoolLabelsInvalid: labels must be strings with no whitespace or
+// comma, and are not silently coerced.
+func TestPoolLabelsInvalid(t *testing.T) {
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"not a string": {"[1]", "labels"},
+		"a map":        {"[{a: b}]", "labels"},
+		"empty":        {`[""]`, "must not be empty"},
+		"space":        {`["a b"]`, "whitespace"},
+		"comma":        {`["a,b"]`, "comma"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadService(t, t.TempDir(), hostBase+"pools:\n  p: {agent: a, dir: /tmp, labels: "+tc.yaml+"}\n")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+// TestPoolHasLabels (JOB-81): every wanted label must be on the pool, and
+// k=v matches the label k:v.
+func TestPoolHasLabels(t *testing.T) {
+	t.Parallel()
+	p := Pool{Labels: []string{"instance:sap", "pack:github", "review"}}
+	for _, tc := range []struct {
+		want []string
+		ok   bool
+	}{
+		{[]string{"review"}, true},
+		{[]string{"instance=sap"}, true},
+		{[]string{"instance:sap"}, true},
+		{[]string{"instance=sap", "review"}, true},
+		{[]string{"instance=other"}, false},
+		{[]string{"review", "sonnet"}, false},
+		{[]string{"inst"}, false},
+	} {
+		assert.Equal(t, tc.ok, p.HasLabels(tc.want), "%v", tc.want)
+	}
+	assert.False(t, Pool{}.HasLabels([]string{"review"}))
+}
+
+// TestIDSpec: the global ids block, a per-project override, and bad
+// specs rejected at load (JOB-57).
+func TestIDSpec(t *testing.T) {
+	c := MustParseConfig(t, `default_project: js
+ids: {generator: ulid}
+projects:
+  js: {}
+  hq: {ids: {generator: words, words: 2, separator: _}}
+`)
+	assert.Equal(t, ids.Spec{Generator: ids.ULID}, c.IDSpec("js"))
+	assert.Equal(t, ids.Spec{Generator: ids.Words, Words: 2, Separator: "_"}, c.IDSpec("hq"))
+	assert.Equal(t, ids.Spec{Generator: ids.ULID}, c.IDSpec("other"))
+
+	c = MustParseConfig(t, "projects:\n  js: {}\n")
+	assert.Equal(t, ids.Spec{Generator: ids.Sonyflake}, c.IDSpec("js"), "default")
+
+	_, err := Parse([]byte("ids: {generator: nope}\n"))
+	require.ErrorContains(t, err, "unknown generator")
+	_, err = Parse([]byte("projects:\n  js: {ids: {generator: seq, words: 3}}\n"))
+	require.ErrorContains(t, err, "project js")
+}
+
+func TestStoreConfig(t *testing.T) {
+	c, err := Parse(nil)
+	require.NoError(t, err)
+	assert.Equal(t, StoreSQLite, c.Store.DriverName())
+
+	c = MustParseConfig(t, "store:\n  driver: postgres\n  dsn_file: pg.dsn\n")
+	assert.Equal(t, StorePostgres, c.Store.DriverName())
+	dir := t.TempDir()
+	testutil.WriteText(t, filepath.Join(dir, "pg.dsn"), "postgres://u@h/db\n")
+	dsn, err := c.Store.DSN(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, "postgres://u@h/db", dsn)
+
+	for _, bad := range []string{
+		"store:\n  driver: postgres\n",
+		"store:\n  driver: mysql\n",
+		"store:\n  dsn_file: pg.dsn\n",
+	} {
+		_, err := Parse([]byte(bad))
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestFindRoot(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(dir, FileName), nil, 0o600)
+	deep := filepath.Join(dir, "a", "b")
+	require.NoError(t, os.MkdirAll(deep, 0o700))
+
+	r, err := FindRoot("", deep)
+	require.NoError(t, err)
+	assert.Equal(t, dir, r.Dir)
+	assert.Equal(t, filepath.Join(dir, "sessions", "x"), r.SessionDir("x"))
+
+	r, err = FindRoot(dir, "/")
+	require.NoError(t, err)
+	assert.Equal(t, dir, r.Dir)
+
+	_, err = FindRoot(deep, "/")
+	assert.Error(t, err, "explicit root without jobshop.yaml is rejected")
+	// Agents run tests inside a Jobshop root, so the temp dir may have a
+	// jobshop.yaml above it; only expect ErrNoRoot when it does not.
+	empty := t.TempDir()
+	if above, err := FindRoot("", empty); err == nil {
+		assert.NotEqual(t, empty, above.Dir)
+	} else {
+		assert.ErrorIs(t, err, ErrNoRoot)
+	}
+}
+
+// SESSION_DIR is expanded by the controller, not the CUE evaluator.
+func TestSessionDirArg(t *testing.T) {
+	c := mustLoadPack(t, t.TempDir(), `
+agents: j: {command: "jcode", args: ["acp", "--socket", "${SESSION_DIR}/jcode.sock"]}
+pools: dev: {agent: "j", repo: "/w", prompt: "x"}
+`, "")
+	assert.Equal(t, []string{"acp", "--socket", "${SESSION_DIR}/jcode.sock"}, c.Agents["j"].Args)
+}
+
+const trigPool = "pools:\n  dev:\n    agent: a\n    project: js\n    dir: /tmp\n"
+
+// TestTriggerBodyFile: a pack trigger's body_file is read relative to the
+// pack and var-substituted; a host one is relative to jobshop.yaml and
+// literal; config sources name the file (#382).
+func TestTriggerBodyFile(t *testing.T) {
+	dir := t.TempDir()
+	WriteFiles(t, dir, map[string]string{"p/bodies/t1.md": "repo {{.repo}}\n", "host.md": "host ${repo}\n"})
+	c := mustLoadPack(t, dir, `packs: x: {
+ path: "p"
+ vars: repo: "o/r"
+ pools: dev: {agent: "a", project: "js", dir: "/tmp"}
+ triggers: t1: {when: {pool: "dev", ready_below: 1}, ticket: {pool: "dev", title: "hi", body_file: "bodies/t1.md"}}
+}`, "triggers:\n  t2:\n    when: {pool: x-dev, ready_below: 1}\n    ticket:\n      pool: x-dev\n      title: hi\n      body_file: host.md\n")
+	assert.Equal(t, "repo o/r\n", c.Triggers["x-t1"].Ticket.Body)
+	assert.Equal(t, "host ${repo}\n", c.Triggers["t2"].Ticket.Body)
+	assert.Equal(t, []string{filepath.Join(dir, "p", "bodies", "t1.md")}, c.Sources["triggers.x-t1.ticket.body"])
+	assert.Equal(t, []string{filepath.Join(dir, "host.md")}, c.Sources["triggers.t2.ticket.body"])
+}
+
+func TestTriggerBodyFileBoth(t *testing.T) {
+	dir := t.TempDir()
+	WriteFiles(t, dir, map[string]string{
+		"b.md": "x",
+		FileName: hostBase + trigPool +
+			"triggers:\n  t:\n    when: {pool: dev, ready_below: 1}\n    ticket:\n      pool: dev\n      title: hi\n      body: inline\n      body_file: b.md\n",
+	})
+	_, err := LoadFile(filepath.Join(dir, FileName))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "set body or body_file, not both")
 }

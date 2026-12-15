@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/alecthomas/kong"
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+	"github.com/goccy/go-yaml"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
@@ -236,4 +239,106 @@ func versionInfo(v, c string, bi *debug.BuildInfo) (string, string) {
 		}
 	}
 	return v, c
+}
+
+type configResolveCmd struct {
+	File    string   `help:"Config file. Default: the root's jobshop.yaml." type:"path"`
+	Format  string   `help:"Output format." enum:"json,yaml" default:"json"`
+	Replace []string `help:"OLD=NEW: read packs from a different checkout." placeholder:"OLD=NEW"`
+}
+
+func (c configResolveCmd) Run(g *Globals) error {
+	file := c.File
+	if file == "" {
+		r, err := g.root()
+		if err != nil {
+			return err
+		}
+		file = r.Config()
+	}
+	rewrite, err := pathRewrite(c.Replace)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadFileWith(file, rewrite)
+	if err != nil {
+		return err
+	}
+	// Composition metadata is not part of runtime behavior.
+	cfg.Pack = ""
+	b, err := yaml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	var resolved map[string]any
+	if err := yaml.Unmarshal(b, &resolved); err != nil {
+		return err
+	}
+	delete(resolved, "pack")
+	if c.Format == "yaml" {
+		b, err := yaml.Marshal(resolved)
+		if err != nil {
+			return err
+		}
+		_, err = stdout.Write(b)
+		return err
+	}
+	if c.Format != "json" {
+		return fmt.Errorf("unsupported config output format %q", c.Format)
+	}
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(resolved)
+}
+
+type systemCmd struct {
+	Status systemStatusCmd `cmd:"" help:"Print the controller's supervisor pass timings as JSON: last_tick, tick_seconds, steps (seconds per step), p95_seconds and samples over the last 60 passes. Any session or the admin socket may read it."`
+}
+
+type systemStatusCmd struct{}
+
+func (systemStatusCmd) Run(g *Globals) error {
+	return g.call(rpc.MethodSystemStatus, struct{}{}, nil)
+}
+
+// startTelemetry builds a long-running command's logger and tracer from
+// the telemetry section of r's config. A missing config file exports
+// nothing, so a command that does not otherwise need the config still runs.
+// When only a pack fails, the last good config supplies the section.
+func startTelemetry(ctx context.Context, r config.Root, name string, f LogFlags) (*telemetry.Process, error) {
+	base, err := f.logger()
+	if err != nil {
+		return nil, err
+	}
+	var tc config.Telemetry
+	if _, err := os.Stat(r.Config()); err == nil {
+		// A failing pack does not change host settings such as telemetry, and
+		// the controller serves the last good snapshot then (#227): do not
+		// stop serve before it gets there (#1128). The pack error is dropped
+		// here, the controller reports it.
+		cfg, err := config.LoadOrLastGood(r)
+		if cfg == nil {
+			return nil, err
+		}
+		tc = cfg.Telemetry
+	}
+	bi, _ := debug.ReadBuildInfo()
+	v, cm := versionInfo(version, commit, bi)
+	// One resource for traces, logs and metrics (JOB-106).
+	res, err := telemetry.NewResource(ctx, telemetry.Identity{
+		Instance:   tc.Instance,
+		Root:       r.Dir,
+		Version:    v,
+		Commit:     cm,
+		Attributes: tc.ResourceAttrs(os.Getenv),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return telemetry.Start(ctx, name, telemetry.Export{
+		TracesURL: tc.TracesURL(),
+		LogsURL:   tc.LogsURL(),
+		Headers:   tc.Headers(os.Getenv),
+		Resource:  res,
+	}, base.Handler())
 }

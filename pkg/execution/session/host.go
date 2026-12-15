@@ -11,15 +11,22 @@ package session
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/acphost/pkg/proc"
+
+	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 )
 
 // HostStopWait is how long StopDetached waits for a host after SIGTERM
@@ -136,4 +143,152 @@ func sessionProcs(dir string) []int {
 		}
 	}
 	return out
+}
+
+// Placement is where a new session host starts.
+type Placement = sandbox.HostPlacement
+
+// StartDetached starts the session host for dir as this binary re-exec'd
+// in its own session (acphost.StartDetached, #904), with env as its
+// environment. It returns once the agent started; a setup failure is a
+// *host.SpawnError, and host.Permanent sees through it.
+//
+// The host goes in the sessions slice or cgroup, so its load counts
+// against the sessions cap and not the controller's share (JOB-91), and
+// with systemd outside the controller's unit (#992). A placement that
+// cannot be used leaves the host in the controller's cgroup, as before,
+// and logs it.
+func StartDetached(id, dir string, env []string, p Placement, log *slog.Logger) (*proc.Detached, error) {
+	switch {
+	case p.Systemd:
+		d, err := host.StartDetached(dir, env, host.InScope(p.Slice))
+		var se *host.SpawnError
+		if err == nil || errors.As(err, &se) {
+			// A SpawnError is the agent's setup, not the scope: a start
+			// without the scope would fail the same way.
+			return d, err
+		}
+		// The scope could not be started (no manager, or this process is
+		// outside its manager's tree).
+		log.Warn("session host stays in the controller cgroup", "session", id, "slice", p.Slice, "err", err)
+	case p.Cgroup != "":
+		d, err := host.StartDetached(dir, env, host.InCgroup(p.Cgroup))
+		var pe *fs.PathError
+		if err == nil || !errors.As(err, &pe) || pe.Path != p.Cgroup {
+			return d, err
+		}
+		// InCgroup fails the start when the cgroup cannot be opened.
+		log.Warn("session host stays in the controller cgroup", "session", id, "err", err)
+	}
+	return host.StartDetached(dir, env)
+}
+
+// Background jobs (JOB-70). An agent that starts a long command in the
+// background and then releases its ticket looks idle to the controller,
+// and ending the session (scale down, idle timeout) kills the command
+// with the host's process tree. Before ending an idle session the
+// runner checks the agent for such jobs and keeps the session while
+// they run, for at most one lease.
+
+// helperComms are sandbox and network helpers that sit between the
+// agent pid and the agent; they are not jobs.
+var helperComms = map[string]bool{"bwrap": true, "pasta": true, "passt": true, "pasta.avx2": true}
+
+// BackgroundJobs lists the command lines of agentPid's descendants that
+// are not the agent itself: processes whose executable differs from
+// agentPid's and is not a sandbox helper or the host binary. Between
+// turns an agent runs no tools, so anything left is a job it started
+// and did not wait for. Nil when agentPid is unknown or /proc is
+// unreadable.
+func BackgroundJobs(agentPid int, hostExe string) []string {
+	if agentPid <= 0 {
+		return nil
+	}
+	children := childMap()
+	self := exeOf(agentPid)
+	var out []string
+	stack := []int{agentPid}
+	for len(stack) > 0 {
+		p := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, c := range children[p] {
+			stack = append(stack, c)
+			if isAgentProc(c, self, hostExe) {
+				continue
+			}
+			out = append(out, cmdlineOf(c))
+		}
+	}
+	return out
+}
+
+// isAgentProc reports whether pid is part of the agent rather than a job:
+// the agent's own executable (a wrapper and its child), the host binary
+// (sandbox init) or a sandbox helper.
+func isAgentProc(pid int, agentExe, hostExe string) bool {
+	exe := exeOf(pid)
+	if exe != "" && (exe == agentExe || (hostExe != "" && filepath.Base(exe) == filepath.Base(hostExe))) {
+		return true
+	}
+	return helperComms[commOf(pid)]
+}
+
+// childMap reads every process's parent from /proc.
+func childMap() map[int][]int {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	m := map[int][]int{}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if pp := ppidOf(pid); pp > 0 {
+			m[pp] = append(m[pp], pid)
+		}
+	}
+	return m
+}
+
+func ppidOf(pid int) int {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	// The command name is in parentheses and may hold spaces.
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return 0
+	}
+	f := strings.Fields(s[i+1:])
+	if len(f) < 2 {
+		return 0
+	}
+	pp, _ := strconv.Atoi(f[1])
+	return pp
+}
+
+func exeOf(pid int) string {
+	p, _ := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	return strings.TrimSuffix(p, " (deleted)")
+}
+
+func commOf(pid int) string {
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
+	return strings.TrimSpace(string(b))
+}
+
+func cmdlineOf(pid int) string {
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	s := strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	if s == "" {
+		s = commOf(pid)
+	}
+	return strconv.Itoa(pid) + " " + s
 }
