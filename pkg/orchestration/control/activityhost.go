@@ -64,23 +64,24 @@ func (h activityHost) Changed(now time.Time) {
 	}
 }
 
-// activityClients is the controller as activity.Clients: the identity
-// that covers a repo or team picks the token.
-type activityClients struct{ c *Controller }
+// Activity and browse share team selection, but only activity may fall
+// back to the host's GitHub login.
+type trackerClients struct{ c *Controller }
 
-func (a activityClients) Config() *config.Config { return a.c.config() }
-func (a activityClients) Now() time.Time         { return a.c.now() }
+func (h trackerClients) Config() *config.Config { return h.c.config() }
+func (h trackerClients) Now() time.Time         { return h.c.now() }
+func (h trackerClients) Linear(team string) (*linear.Client, error) {
+	return h.c.linearForTeam(h.Config(), team)
+}
+
+type activityClients struct{ trackerClients }
 
 func (a activityClients) GitHub(repo string) *github.Client {
-	return a.c.githubOrHost(a.c.config(), "", repo)
+	return a.c.githubOrHost(a.Config(), "", repo)
 }
 
 func (a activityClients) GitHubSelf(ctx context.Context, repo string) string {
-	return a.c.githubSelf(ctx, repo)
-}
-
-func (a activityClients) Linear(team string) (*linear.Client, error) {
-	return a.c.linearForTeam(a.c.config(), team)
+	return a.c.threadEngine().Self(ctx, repo)
 }
 
 // activitySource is the configured activity source: the test fake, else
@@ -89,37 +90,27 @@ func (c *Controller) activitySource() activity.Source {
 	if c.activitySrc != nil {
 		return c.activitySrc
 	}
-	return c.liveActivity()
+	clients := activityClients{trackerClients{c}}
+	return &liveActivity{activity.Live{C: clients}}
 }
 
 // liveActivity is the activity feed readers plus the PR reads revert
 // detection needs (#272), which are not part of the feed.
-type liveActivity struct {
-	activity.Live
-	c *Controller
-}
-
-func (c *Controller) liveActivity() *liveActivity {
-	return &liveActivity{Live: activity.Live{C: activityClients{c}}, c: c}
-}
+type liveActivity struct{ activity.Live }
 
 // PullRequest and CommitPulls read as the repo's identity through
 // github.Client (JOB-159).
 func (l *liveActivity) PullRequest(ctx context.Context, repo string, n int) (github.Pull, error) {
-	return l.client(repo).PullRequest(ctx, repo, n)
+	return l.C.GitHub(repo).PullRequest(ctx, repo, n)
 }
 
 func (l *liveActivity) CommitPulls(ctx context.Context, repo, sha string) ([]int, error) {
-	return l.client(repo).CommitPulls(ctx, repo, sha)
+	return l.C.GitHub(repo).CommitPulls(ctx, repo, sha)
 }
 
 // ListPulls lists the repo's recent PRs for the existing PR check (JOB-219).
 func (l *liveActivity) ListPulls(ctx context.Context, repo string) ([]github.PullSummary, error) {
-	return l.client(repo).ListPulls(ctx, repo)
-}
-
-func (l *liveActivity) client(repo string) *github.Client {
-	return l.c.githubOrHost(l.c.config(), "", repo)
+	return l.C.GitHub(repo).ListPulls(ctx, repo)
 }
 
 // truncate bounds feed text to what the feed stores.

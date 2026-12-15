@@ -16,7 +16,7 @@ import (
 // first use so controllers built without Run get one too.
 func (c *Controller) shipper() *ship.Shipper {
 	c.shipOnce.Do(func() {
-		c.ship = ship.New(shipHost{c}, c.log, c.metrics)
+		c.ship = ship.New(shipHost{journalHost{c}}, c.log, c.metrics)
 	})
 	return c.ship
 }
@@ -24,19 +24,21 @@ func (c *Controller) shipper() *ship.Shipper {
 // pumpJournal ships journals until the controller stops.
 func (c *Controller) pumpJournal() { c.shipper().Run(c.ctx) }
 
-// shipHost is the controller as ship.Host.
-type shipHost struct{ c *Controller }
+// journalHost provides the reads shared by shipping and compression.
+type journalHost struct{ c *Controller }
 
-func (h shipHost) Config() *config.Config                 { return h.c.config() }
-func (h shipHost) Now() time.Time                         { return h.c.now() }
-func (h shipHost) After(d time.Duration) <-chan time.Time { return h.c.after(d) }
-func (h shipHost) SessionDir(id string) string            { return h.c.root.SessionDir(id) }
-func (h shipHost) Redactor(session string) *redact.Redactor {
-	return h.c.redactor(sessionEnv(h.c.root.SessionDir(session)))
+func (h journalHost) Now() time.Time              { return h.c.now() }
+func (h journalHost) SessionDir(id string) string { return h.c.root.SessionDir(id) }
+func (h journalHost) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
+	return h.c.store.List(ctx, f)
 }
 
-func (h shipHost) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	return h.c.store.List(ctx, f)
+type shipHost struct{ journalHost }
+
+func (h shipHost) Config() *config.Config                 { return h.c.config() }
+func (h shipHost) After(d time.Duration) <-chan time.Time { return h.c.after(d) }
+func (h shipHost) Redactor(session string) *redact.Redactor {
+	return h.c.redactor(sessionEnv(h.SessionDir(session)))
 }
 
 func (h shipHost) SaveCursor(ctx context.Context, session string, seq int64) error {

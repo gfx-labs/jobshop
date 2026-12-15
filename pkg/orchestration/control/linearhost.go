@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -31,7 +30,7 @@ import (
 // linearSvc is the Linear service, made on first use so controllers built
 // without Run get one too.
 func (c *Controller) linearSvc() *linearsvc.Service {
-	c.linOnce.Do(func() { c.linSvc = linearsvc.New(linearHost{c}) })
+	c.linOnce.Do(func() { c.linSvc = linearsvc.New(linearHost{engineHost{c}}) })
 	return c.linSvc
 }
 
@@ -109,10 +108,8 @@ func (c *Controller) linearAnswers(ctx context.Context, th threads.Thread, cs []
 }
 
 // linearHost is the controller as linearsvc.Host.
-type linearHost struct{ c *Controller }
+type linearHost struct{ engineHost }
 
-func (h linearHost) Config() *config.Config   { return h.c.config() }
-func (h linearHost) Now() time.Time           { return h.c.now() }
 func (h linearHost) Context() context.Context { return h.c.ctx }
 func (h linearHost) Go(fn func())             { h.c.wg.Go(fn) }
 func (h linearHost) CanMint() bool            { return h.c.minter != nil }
@@ -168,10 +165,6 @@ func (h linearHost) IsEscalation(t domain.Ticket) bool {
 	return metaString(t.Meta, runMetaPack, "escalation") != ""
 }
 
-func (h linearHost) SetMeta(ctx context.Context, id, pack string, v any) error {
-	return h.c.setMetaPack(ctx, id, pack, v)
-}
-
 func (h linearHost) Comment(ctx context.Context, id, text string) error {
 	_, err := store.AddComment(ctx, h.c.store, "controller", id, text)
 	return err
@@ -184,10 +177,6 @@ func (h linearHost) AnswerQuestion(ctx context.Context, id, text, from string) e
 	return err
 }
 
-func (h linearHost) GitHubIssueOpen(ctx context.Context, cfg *config.Config, d linear.GitHubDep) (bool, error) {
-	return h.c.githubIssueOpen(ctx, cfg, d)
-}
-
 func (h linearHost) IngestSecret(e config.IngestEndpoint) (ingest.Secret, error) {
 	return ingest.SecretFor(h.c.root, h.c.config())(e)
 }
@@ -195,8 +184,6 @@ func (h linearHost) IngestSecret(e config.IngestEndpoint) (ingest.Secret, error)
 func (h linearHost) Spool(ctx context.Context) (*ingest.Spool, error) { return h.c.queue().Spool(ctx) }
 
 func (h linearHost) WakeDrain() { h.c.queue().WakeDrain() }
-
-func (h linearHost) Log() *slog.Logger { return h.c.log }
 
 // RunTriggers is the pass the tick runs, so a finding fires now. It takes
 // the tick lock like any pass.
@@ -213,8 +200,9 @@ func (h linearHost) PollThread(ctx context.Context, issue string) {
 	h.c.pollSubscriptionThread(ctx, threads.Thread{Linear: issue})
 }
 
-// setMetaPack replaces meta[pack] on id, conditional on the revision read.
-func (c *Controller) setMetaPack(ctx context.Context, id, pack string, v any) error {
+// SetMeta replaces meta[pack] on id, conditional on the revision read.
+func (h linearHost) SetMeta(ctx context.Context, id, pack string, v any) error {
+	c := h.c
 	for attempt := 0; ; attempt++ {
 		t, err := c.store.Get(ctx, id)
 		if err != nil {
@@ -262,9 +250,10 @@ func (k storeKeys) Finish(ctx context.Context, key, result string) (string, erro
 	return w.Result, nil
 }
 
-// githubIssueOpen reads a GitHub issue's state as the identity covering
+// GitHubIssueOpen reads a GitHub issue's state as the identity covering
 // its repo. Tests replace it with c.ghIssueOpen.
-func (c *Controller) githubIssueOpen(ctx context.Context, cfg *config.Config, d linear.GitHubDep) (bool, error) {
+func (h linearHost) GitHubIssueOpen(ctx context.Context, cfg *config.Config, d linear.GitHubDep) (bool, error) {
+	c := h.c
 	if c.ghIssueOpen != nil {
 		return c.ghIssueOpen(ctx, d)
 	}

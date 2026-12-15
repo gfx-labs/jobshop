@@ -2,12 +2,9 @@ package control
 
 import (
 	"context"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // compressor is the journal compression sweeper (#631,
@@ -15,7 +12,7 @@ import (
 // without Run get one too.
 func (c *Controller) compressor() *compress.Sweeper {
 	c.compressOnce.Do(func() {
-		c.compress = compress.New(compressHost{c}, c.log)
+		c.compress = compress.New(compressHost{journalHost{c}}, c.log)
 	})
 	return c.compress
 }
@@ -26,13 +23,7 @@ func (c *Controller) maybeCompressJournals(_ context.Context, passCfg *config.Co
 }
 
 // compressHost is the controller as compress.Host.
-type compressHost struct{ c *Controller }
+type compressHost struct{ journalHost }
 
-func (h compressHost) Now() time.Time              { return h.c.now() }
-func (h compressHost) SessionDir(id string) string { return h.c.root.SessionDir(id) }
-func (h compressHost) Go(f func())                 { h.c.wg.Go(f) }
-func (h compressHost) Context() context.Context    { return h.c.ctx }
-
-func (h compressHost) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	return h.c.store.List(ctx, f)
-}
+func (h compressHost) Go(f func())              { h.c.wg.Go(f) }
+func (h compressHost) Context() context.Context { return h.c.ctx }
