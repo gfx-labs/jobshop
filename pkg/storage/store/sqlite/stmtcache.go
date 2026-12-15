@@ -160,7 +160,7 @@ func (t cachedTx) QueryRowContext(ctx context.Context, q string, args ...any) *s
 }
 
 // bind returns the queries over d through the cache.
-func (c *stmtCache) bind(d sqldb.DBTX) sqldb.Querier {
+func (c *stmtCache) bind(d sqldb.DBTX) *sqldb.Queries {
 	switch v := d.(type) {
 	case *sql.DB:
 		return sqldb.New(cachedDB{DB: v, c: c})

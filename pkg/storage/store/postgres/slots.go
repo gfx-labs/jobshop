@@ -15,7 +15,7 @@ import (
 // Provider-owned slots (#407). See store.Slot.
 
 // setProviders replaces the provider resource names.
-func setProviders(ctx context.Context, q sqldb.Querier, names []string) error {
+func setProviders(ctx context.Context, q *sqldb.Queries, names []string) error {
 	if err := q.DeleteResourceProviders(ctx); err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func checkSlot(pool, id string) error {
 	return nil
 }
 
-func (s *Store) getSlot(ctx context.Context, q sqldb.Querier, pool, id string) (sqldb.ResourceSlot, error) {
+func (s *Store) getSlot(ctx context.Context, q *sqldb.Queries, pool, id string) (sqldb.ResourceSlot, error) {
 	r, err := q.GetSlot(ctx, sqldb.GetSlotParams{Pool: pool, ID: id})
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("%w: slot %s/%s", domain.ErrNotFound, pool, id)
@@ -72,7 +72,7 @@ func (s *Store) getSlot(ctx context.Context, q sqldb.Querier, pool, id string) (
 	return r, err
 }
 
-func (s *Store) writeSlot(ctx context.Context, q sqldb.Querier, r sqldb.ResourceSlot) error {
+func (s *Store) writeSlot(ctx context.Context, q *sqldb.Queries, r sqldb.ResourceSlot) error {
 	return q.UpdateSlot(ctx, sqldb.UpdateSlotParams{
 		State: r.State, Env: r.Env, Ticket: r.Ticket, Fence: r.Fence, Removing: r.Removing,
 		UpdatedAt: ns(s.now()), Pool: r.Pool, ID: r.ID,
@@ -92,7 +92,7 @@ func (s *Store) addSlot(ctx context.Context, pool, id string, env map[string]str
 	if err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
@@ -123,7 +123,7 @@ func (s *Store) removeSlot(ctx context.Context, pool, id string) (out domain.Slo
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -147,7 +147,7 @@ func (s *Store) slotUnhealthy(ctx context.Context, actor, pool, id, reason strin
 	if err := checkSlot(pool, id); err != nil {
 		return out, "", err
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -191,7 +191,7 @@ func (s *Store) slotHealthFailed(ctx context.Context, pool, id string) (out doma
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -227,7 +227,7 @@ func (s *Store) slots(ctx context.Context, pool string) ([]domain.Slot, error) {
 // release, lease expiry, dead holder); reading the ticket here covers
 // all of them without a hook in each.
 func (s *Store) ReleaseSlots(ctx context.Context) (out []domain.Slot, err error) {
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		out = nil // tx may rerun this after a lost write race
 		if err := q.MarkSlotsReleasing(ctx, ns(s.now())); err != nil {
 			return err
@@ -251,7 +251,7 @@ func (s *Store) slotReset(ctx context.Context, pool, id string, ok bool) (out do
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -298,7 +298,7 @@ func (s *Store) slotDemand(ctx context.Context, pool string, slots []domain.Slot
 // takeSlots holds one ready slot of each provider resource t needs, in
 // the claim transaction. No ready slot is a conflict: another claimer
 // took the last one, and the transaction rolls back.
-func (s *Store) takeSlots(ctx context.Context, q sqldb.Querier, t domain.Ticket) error {
+func (s *Store) takeSlots(ctx context.Context, q *sqldb.Queries, t domain.Ticket) error {
 	names, err := q.TicketProviderResources(ctx, t.ID)
 	if err != nil {
 		return err

@@ -33,10 +33,6 @@ type packError struct{ err error }
 func (e packError) Error() string   { return e.err.Error() }
 func (e packError) Unwrap() []error { return []error{e.err, ErrPack} }
 
-// Marked wraps err as ErrPack for a caller that validates pack content
-// itself, such as hook programs.
-func Marked(err error) error { return packErr(err) }
-
 // NamePattern is the charset of names a pack declares and of instance names.
 // A prefix stays within it so a prefixed name is still a valid name.
 var NamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
