@@ -6,13 +6,14 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
+
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 const resolutionDelivered = "delivered"
@@ -100,59 +101,16 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 	if len(claimed) == 0 {
 		return nil
 	}
-	var elements []string
-	var msgCtx []string
-	var generated []string
-	presentation := &rpc.PromptPresentation{Version: 1}
-	for _, m := range claimed {
-		f, _ := domain.DecodeFields[domain.MessageFields](m)
-		attached, content, err := conversation.PromptAttachments(r.c.attachmentDir(r.id), r.c.root.SessionDir(r.id), m, f.Attachments)
-		if err != nil {
-			return err
-		}
-		r.promptAttachments = append(r.promptAttachments, content...)
-		if f.Context != "" {
-			msgCtx = append(msgCtx, f.Context)
-		}
-		if m.Title == "" && m.Body == "" && attached == "" {
-			continue // context only
-		}
-		// The envelope text is the title, the body on the next line and the
-		// attachment lines, as the plain-text form had them.
-		text := m.Title
-		if m.Body != "" {
-			text += "\n" + m.Body
-		}
-		text += attached
-		elements = append(elements, conversation.MessageElement(f.From, m.ID, text))
-		// Desk shows the original text, never the envelope.
-		original := strings.TrimSpace(strings.Join([]string{m.Title, m.Body}, "\n") + attached)
-		if f.From == "controller" {
-			generated = append(generated, original)
-		} else {
-			presentation.Messages = append(presentation.Messages, rpc.PromptMessage{ID: m.ID, From: f.From, Text: original})
-		}
+	batch, err := sessionrun.Messages(claimed, r.c.attachmentDir(r.id), r.c.root.SessionDir(r.id))
+	if err != nil {
+		return err
 	}
 	// Chat sessions claim no tickets, so the pool prompt would never reach
 	// them; it leads their first message turn (again after a respawn).
 	poolPrompt := r.c.config().Pools[r.pool].Chat() && r.delivered.IsZero()
-	parts := r.useSend(r.c.assemble(ctx, r.turnSpec(turnMessage, nil, poolPrompt), PromptPart{Source: "messages", Text: conversation.Envelope(elements)}))
-	text := joinParts(parts)
-	var background []PromptPart
-	for _, part := range parts {
-		if part.Source != "messages" {
-			background = append(background, part)
-		}
-	}
-	presentation.Context = strings.TrimSpace(joinParts(background) + "\n\n" + strings.Join(msgCtx, "\n\n") + "\n\n" + strings.Join(generated, "\n\n"))
-	r.promptPresentation = presentation
-	if len(msgCtx) > 0 {
-		// A message with context is background for the model: the pool
-		// prompt, rules and the context go in one block the conversation
-		// view does not show, and only the message text stays visible.
-		text = joinParts(parts[len(parts)-1:])
-		r.setContext(joinParts(append(parts[:len(parts)-1:len(parts)-1], PromptPart{Text: strings.Join(msgCtx, "\n\n")})))
-	}
+	parts := r.useSend(r.c.assemble(ctx, r.turnSpec(turnMessage, nil, poolPrompt), batch.Body))
+	text, modelContext := batch.Render(parts)
+	r.context, r.promptAttachments, r.promptPresentation = modelContext, batch.Attachments, batch.Presentation
 	r.log.InfoContext(ctx, "delivering messages", "messages", ids(claimed))
 	// A message turn can be interrupted too (a chat user sending a
 	// correction); the interrupting message is then delivered at once.
