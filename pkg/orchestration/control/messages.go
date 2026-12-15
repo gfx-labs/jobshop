@@ -109,7 +109,7 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 	poolPrompt := r.c.config().Pools[r.pool].Chat() && r.delivered.IsZero()
 	parts := r.useSend(r.c.assemble(ctx, r.turnSpec(turnMessage, nil, poolPrompt), batch.Body))
 	prompt := batch.Render(parts)
-	r.log.InfoContext(ctx, "delivering messages", "messages", ids(claimed))
+	r.log.InfoContext(ctx, "delivering messages", "messages", sessionrun.TicketIDs(claimed))
 	// A message turn can be interrupted too (a chat user sending a
 	// correction); the interrupting message is then delivered at once.
 	interrupted, err := r.interruptible(ctx, conn, prompt)

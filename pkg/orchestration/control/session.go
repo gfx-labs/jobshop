@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,13 +42,11 @@ const (
 	defaultIdle       = 5 * time.Minute
 	defaultChatIdle   = time.Hour
 	defaultTurn       = 2 * time.Hour
-	unclosedDeferral  = 10 * time.Minute
 	resolutionIdle    = "idle"
 	resolutionCrashed = "crashed"
 	// resolutionStuck ends a session whose turns keep leaving tickets unclosed
 	// (e.g. a host whose tools all fail), so a fresh host replaces it.
-	resolutionStuck = "stuck"
-	maxUnclosed     = 2
+	resolutionStuck = sessionrun.Stuck
 )
 
 // One goroutine drives a runner. A controller restart builds another for
@@ -90,7 +87,7 @@ type runner struct {
 	// Only the runner goroutine accesses the ACP conversation.
 	conversation sessionrun.Conversation
 	jobsSince    time.Time // reset the grace period for background jobs
-	unclosed     int       // reset; ticket history still bounds repeated releases
+	unclosed     sessionrun.Unclosed
 
 	// Per-turn state resets on restart.
 	turnTicket string
@@ -778,10 +775,7 @@ func (r *runner) workTicket(ctx context.Context, conn *acp.ClientSideConnection,
 		}
 	}
 	r.afterTurn(ctx, conn, t.ID)
-	if r.unclosed >= maxUnclosed {
-		return sessionrun.End{Resolution: resolutionStuck, Reason: fmt.Sprintf("%d turns in a row ended without closing or releasing; %s", r.unclosed, r.turnEndReason())}
-	}
-	return nil
+	return r.unclosed.CheckStuck(r.lastStop, r.traffic.Said)
 }
 
 func (r *runner) project() string {
@@ -850,109 +844,32 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, promp
 	return nil
 }
 
-// afterTurn makes sure a ticket does not stay claimed by a session that has
-// stopped working on it. One reminder, then release with a deferral so a
-// confused agent cannot spin on the same ticket.
+// afterTurn records the turn and commits any outstanding claim releases.
 func (r *runner) afterTurn(ctx context.Context, conn *acp.ClientSideConnection, ticketID string) {
 	r.indexJournal(ctx, ticketID)
-	held, err := r.promptable(ctx)
-	if err != nil {
-		return
-	}
-	if len(held) == 0 {
-		r.unclosed = 0
-		return
-	}
+	var remind func(sessionrun.Prompt) error
 	if ticketID != "" {
-		if err := r.turn(ctx, conn, sessionrun.Prompt{Text: sessionrun.UnclosedReminder(ids(held))}); err != nil {
-			return
-		}
-		if held, err = r.promptable(ctx); err != nil {
-			return
-		}
+		remind = func(p sessionrun.Prompt) error { return r.turn(ctx, conn, p) }
 	}
-	for _, t := range held {
+	for _, t := range r.unclosed.Check(ctx, r.c.store.List, r.id, r.c.now, remind) {
 		cl := store.Claim{TicketID: t.ID, Holder: r.id, Fence: t.Fence}
-		until := r.c.now().Add(unclosedDeferral)
-		// Agents end turns to wait (a harness that backgrounds a long CI
-		// watch, #241); the first such release of a ticket is a deferral,
-		// not a failed attempt. A repeat counts, so a ticket no agent
-		// finishes still reaches its retry limit.
-		repeat := r.releasedUnclosedBefore(ctx, t.ID)
-		// A step left unclosed during a host outage is not a failed
-		// attempt either (JOB-194).
-		if _, outage := r.c.outageHold(t); outage {
-			repeat = false
+		now := r.c.now()
+		history, err := store.History(ctx, r.c.store, t.ID)
+		if err != nil {
+			history = nil
 		}
-		release := until
-		if repeat {
-			release = time.Time{}
-		}
-		if _, err := r.c.store.Release(ctx, "", cl.TicketID, &cl, store.Outcome{Reason: unclosedReason, Until: release}); err != nil {
+		_, outage := r.c.outageHold(t)
+		outcome, deferAfter := sessionrun.UnclosedRelease(now, history, outage)
+		if _, err := r.c.store.Release(ctx, "", t.ID, &cl, outcome); err != nil {
 			continue
 		}
-		r.unclosed++
-		if repeat {
-			_, _ = r.c.store.Update(ctx, "controller", t.ID, store.Update{DeferUntil: &until})
+		r.unclosed.Released()
+		if !deferAfter.IsZero() {
+			_, _ = r.c.store.Update(ctx, "controller", t.ID, store.Update{DeferUntil: &deferAfter})
 		}
-		r.log.WarnContext(ctx, "released unclosed ticket", "ticket", t.ID, "failure", repeat)
+		r.log.WarnContext(ctx, "released unclosed ticket", "ticket", t.ID, "failure", !deferAfter.IsZero())
 		r.c.stepEvent(ctx, r.c.config(), t)
 	}
-}
-
-// promptable lists the in-progress tickets the session holds, except
-// those deferred into the future (#664): ClaimNext never prompts the
-// session with one, so a turn cannot be expected to close it. Without
-// this, a ticket claimed for the session by id while a turn was ending
-// got the unclosed reminder and the agent closed it.
-func (r *runner) promptable(ctx context.Context) ([]domain.Ticket, error) {
-	held, err := r.c.store.List(ctx, store.Filter{Holder: r.id, Status: domain.StatusInProgress})
-	if err != nil {
-		return nil, err
-	}
-	now := r.c.now()
-	return slices.DeleteFunc(held, func(t domain.Ticket) bool { return t.DeferUntil.After(now) }), nil
-}
-
-const unclosedReason = "agent turn ended without closing or releasing"
-
-// turnEndReason describes how the last turn ended, for the stuck reason.
-func (r *runner) turnEndReason() string {
-	said := strings.Join(strings.Fields(r.traffic.Said()), " ")
-	if n := len(said); n > 200 {
-		said = "..." + said[n-200:]
-	}
-	stop := r.lastStop
-	if stop == "" {
-		stop = "unknown"
-	}
-	if said == "" {
-		return "last turn stop_reason " + stop
-	}
-	return fmt.Sprintf("last turn stop_reason %s, agent said: %q", stop, said)
-}
-
-// releasedUnclosedBefore reports whether the controller already released
-// id for an unclosed turn.
-func (r *runner) releasedUnclosedBefore(ctx context.Context, id string) bool {
-	hist, err := store.History(ctx, r.c.store, id)
-	if err != nil {
-		return false
-	}
-	for _, h := range hist {
-		if h.Op == "release" && strings.Contains(string(h.Diff), unclosedReason) {
-			return true
-		}
-	}
-	return false
-}
-
-func ids(ts []domain.Ticket) string {
-	s := make([]string, len(ts))
-	for i, t := range ts {
-		s[i] = t.ID
-	}
-	return strings.Join(s, ", ")
 }
 
 func (r *runner) ticketPrompt(t domain.Ticket, comments []domain.Comment) string {
