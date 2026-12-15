@@ -1,4 +1,4 @@
-package control
+package hooks
 
 import (
 	"errors"
@@ -9,13 +9,12 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 )
 
-// checkHookResources checks the resource keys of a start_step against the
+// checkResources checks the resource keys of a start_step against the
 // configured resources, as ResolveResources does for a workflow step, and
 // drops duplicates.
-func checkHookResources(cfg *config.Config, keys []string) ([]string, error) {
+func checkResources(cfg *config.Config, keys []string) ([]string, error) {
 	var out []string
 	for _, key := range keys {
 		if err := cfg.CheckResourceKey(key); err != nil {
@@ -28,13 +27,13 @@ func checkHookResources(cfg *config.Config, keys []string) ([]string, error) {
 	return out, nil
 }
 
-// hookPlacement resolves a start_step placement like resolvePlacement does
-// for a workflow step: pools through the callback's reference scope,
+// resolvePlacement resolves a start_step placement like a static step
+// does: pools through the callback's reference scope,
 // required keys added to each option, options ordered by weight (highest
 // first, ties in call order). Every pool must be in the run's project, so
 // the ticket can move between them.
-func hookPlacement(cfg *config.Config, in hooks.Invocation, a *domain.RunAutomation, project string, p *automation.ActionPlacement) (*domain.StepPlacement, error) {
-	required, err := checkHookResources(cfg, p.Required)
+func resolvePlacement(cfg *config.Config, in Invocation, a *domain.RunAutomation, project string, p *automation.ActionPlacement) (*domain.StepPlacement, error) {
+	required, err := checkResources(cfg, p.Required)
 	if err != nil {
 		return nil, fmt.Errorf("placement required: %w", err)
 	}
@@ -47,14 +46,14 @@ func hookPlacement(cfg *config.Config, in hooks.Invocation, a *domain.RunAutomat
 		sp.PreferMS = d.Milliseconds()
 	}
 	for i, o := range p.Options {
-		pool, err := hookReference(cfg, in, a, "pool", o.Pool)
+		pool, err := resolveReference(cfg, in, a, "pool", o.Pool)
 		if err != nil {
 			return nil, fmt.Errorf("placement option %d: %w", i, err)
 		}
 		if cfg.Pools[pool].Project != project {
 			return nil, fmt.Errorf("placement option %d: pool %s is outside run project %s", i, pool, project)
 		}
-		resources, err := checkHookResources(cfg, o.Resources)
+		resources, err := checkResources(cfg, o.Resources)
 		if err != nil {
 			return nil, fmt.Errorf("placement option %d: %w", i, err)
 		}

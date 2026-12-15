@@ -97,13 +97,13 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 		ReadSet: map[string]int64{run.ID: run.Revision}, Entry: fields.Automation.OnStart, Digest: fields.Automation.Digest,
 		Actions: []automation.Action{{Kind: "start_step", ID: "work", Pool: "dev", Prompt: "work"}},
 	}
-	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, accepted.hooks[in.Entry], nil)
+	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, nil)
 	require.NoError(t, err)
 	in.Plan = &planned
 
 	unscoped := *fields.Automation
 	unscoped.Scope = nil
-	assert.ErrorContains(t, checkPlannedTargets(accepted.cfg, in, &unscoped), "accepted reference scope", "a scoped pin without its scope fails closed")
+	assert.ErrorContains(t, accepted.runtime.CheckPlan(t.Context(), c.store, in, &unscoped), "accepted reference scope", "a scoped pin without its scope fails closed")
 
 	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+workflow+"}\n")
 	write("two/pack.cue", "package two\n#Pack: {path: \"two\", prefix: \"\"\n"+pool+"}\n")
@@ -143,7 +143,7 @@ packs: one: onepack.#Pack`)
 		Actions: []automation.Action{{Kind: "finish_run", Outcome: "done"}},
 	}
 	in.ReadSet = map[string]int64{run.ID: run.Revision}
-	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, accepted.hooks[in.Entry], nil)
+	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, nil)
 	require.NoError(t, err, "the recorded scope admits a finish")
 	in.Plan = &planned
 
@@ -156,7 +156,7 @@ packs: one: onepack.#Pack`)
 
 	_, err = hookHost{c}.AdmitHook(t.Context(), accepted.runtime, in)
 	assert.ErrorContains(t, err, "accepted reference scope", "execute")
-	_, err = c.planHookActions(t.Context(), accepted, "plan", in, accepted.hooks[in.Entry], nil)
+	_, err = c.planHookActions(t.Context(), accepted, "plan", in, nil)
 	assert.ErrorContains(t, err, "accepted reference scope", "commit")
 	assert.ErrorContains(t, c.applyPlannedHook(t.Context(), "plan", in), "accepted reference scope", "prepared apply")
 	_, err = c.resumeHook(t.Context(), "test", run, fields)
@@ -202,7 +202,7 @@ workflows: {
 	}
 	plans, err := c.prepareHookRuns(t.Context(), accepted, in)
 	require.NoError(t, err)
-	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, accepted.hooks[in.Entry], plans)
+	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, plans)
 	require.NoError(t, err)
 	in.Plan = &planned
 
