@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	gh "github.com/google/go-github/v88/github"
 )
 
 // REST reads of one PR and revert detection (JOB-159). Pull is the REST
@@ -159,28 +162,18 @@ func (c *Client) ListPulls(ctx context.Context, repo string) ([]PullSummary, err
 		if err != nil {
 			return nil, err
 		}
-		var rows []struct {
-			Number    int    `json:"number"`
-			Title     string `json:"title"`
-			Body      string `json:"body"`
-			HTMLURL   string `json:"html_url"`
-			State     string `json:"state"`
-			MergedAt  string `json:"merged_at"`
-			UpdatedAt string `json:"updated_at"`
-			Head      struct {
-				Ref string `json:"ref"`
-			} `json:"head"`
-			User struct {
-				Login string `json:"login"`
-			} `json:"user"`
-		}
+		var rows []gh.PullRequest
 		if err := json.Unmarshal(resp.Body, &rows); err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
+			var updated string
+			if r.UpdatedAt != nil {
+				updated = r.UpdatedAt.Format(time.RFC3339Nano)
+			}
 			out = append(out, PullSummary{
-				Number: r.Number, Title: r.Title, Body: r.Body, URL: r.HTMLURL, Head: r.Head.Ref,
-				Open: r.State == "open", Merged: r.MergedAt != "", Author: r.User.Login, Updated: r.UpdatedAt,
+				Number: r.GetNumber(), Title: r.GetTitle(), Body: r.GetBody(), URL: r.GetHTMLURL(), Head: r.GetHead().GetRef(),
+				Open: r.GetState() == "open", Merged: r.MergedAt != nil, Author: r.GetUser().GetLogin(), Updated: updated,
 			})
 		}
 		if len(rows) < 100 {
