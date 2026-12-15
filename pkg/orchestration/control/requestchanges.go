@@ -128,7 +128,7 @@ func (c *Controller) closeRequestChanges(ctx context.Context, cfg *config.Config
 	}
 	if target, err = c.store.Get(ctx, target.ID); err == nil {
 		c.escalatePool(ctx, cfg, &target, "changes requested by "+id)
-		c.record(ctx, domain.LearningCorrection, target, knowledge.ReviewFindingPrefix+c.stepName(ctx, target)+": "+findings, "")
+		c.record(ctx, domain.LearningCorrection, target, knowledge.ReviewFindingPrefix+knowledge.StepName(ctx, c.store, target)+": "+findings, "")
 	}
 	c.log.InfoContext(ctx, "changes requested", "step", id, "reopened", target.ID, "run", t.ParentID)
 	return t, nil

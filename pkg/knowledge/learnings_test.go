@@ -159,3 +159,13 @@ func TestRecall(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, hits, 1)
 }
+
+func TestCitedLearnings(t *testing.T) {
+	t.Parallel()
+	got := knowledge.CitedLearnings([]string{
+		"Curate: fix prompt\nLearnings 12, #14 and 15 show the wrong base.",
+		"learning ids 21 22; also learning: 30",
+		"no ids here, learning about 2 things",
+	})
+	assert.Equal(t, map[int64]bool{12: true, 14: true, 15: true, 21: true, 22: true, 30: true}, got)
+}
