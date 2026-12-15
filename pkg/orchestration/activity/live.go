@@ -44,6 +44,7 @@ func (l *Live) PullRequest(ctx context.Context, repo string, n int) (github.Pull
 	return l.C.GitHub(repo).PullRequest(ctx, repo, n)
 }
 
+// CommitPulls lists pull requests associated with a commit.
 func (l *Live) CommitPulls(ctx context.Context, repo, sha string) ([]int, error) {
 	return l.C.GitHub(repo).CommitPulls(ctx, repo, sha)
 }

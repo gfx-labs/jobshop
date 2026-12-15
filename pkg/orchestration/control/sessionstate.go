@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
+
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -140,9 +142,9 @@ func (c *Controller) scanSessions(ctx context.Context) {
 // threshold.
 func (c *Controller) slowScan() time.Duration {
 	if c.probe != nil {
-		return c.probe.slow
+		return c.probe.Threshold
 	}
-	return slowTickAfter
+	return tickprobe.DefaultThreshold
 }
 
 // scanMark returns a func that adds the time since its last call to *d, on

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
+
 	acp "github.com/coder/acp-go-sdk"
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"go.opentelemetry.io/otel/attribute"
@@ -255,7 +257,7 @@ type Controller struct {
 	statusMu sync.Mutex
 	// probe gathers the evidence for a slow tick (JOB-212); nil in tests
 	// that build a Controller by hand.
-	probe     *tickProbe
+	probe     *tickprobe.Probe
 	status    rpc.SystemStatus
 	tickSteps map[string]float64
 	// tickTrigger is the slowest trigger of this tick's run_triggers step
@@ -423,11 +425,12 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 		return err
 	}
 	defer func() { _ = st.Close() }()
-	probe := newTickProbe(opt.SlowTick, "", nil)
-	if ss, ok := st.(*sqlite.Store); ok {
-		probe.dbPath, probe.pool = root.DB(), ss.PoolWaits
-		probe.writers = ss.WriterCalls
+	var dbPath string
+	ss, ok := st.(*sqlite.Store)
+	if ok {
+		dbPath = root.DB()
 	}
+	probe := tickprobe.New(opt.SlowTick, dbPath, ss)
 	// Calls over store.SlowCall add a span under the step that made them
 	// (JOB-105).
 	st = store.Traced(st)
@@ -557,7 +560,7 @@ func (c *Controller) serve() error {
 	c.wg.Go(func() { c.queue().RunPass(c.ctx, c.ingestPass) })
 	c.wg.Go(func() { c.shipper().Run(c.ctx) })
 	c.wg.Go(c.pumpHousekeeping)
-	c.wg.Go(func() { c.probe.monitor(c.ctx) })
+	c.wg.Go(func() { c.probe.Monitor(c.ctx) })
 	c.start(admin, scope{admin: true, actor: "admin"})
 	if err = c.serveMetrics(); err == nil {
 		err = c.linearSvc().Serve()
