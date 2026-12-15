@@ -1,16 +1,22 @@
 package control
 
 import (
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
+	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type watchResult struct {
@@ -153,4 +159,234 @@ packs: {p: ppack.#Pack, q: qpack.#Pack}
 `), 0o600))
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "q2", c.config().Pools["qa"].Prompt)
+}
+
+func TestConfigWatchCUEPackages(t *testing.T) {
+	t.Parallel()
+	c, clk, dir, res := watchController(t)
+	packDir := filepath.Join(dir, "cue")
+	require.NoError(t, os.Mkdir(packDir, 0o755))
+	require.NoError(t, os.CopyFS(packDir, os.DirFS("../../config/testdata/cue-starlark-example")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "jobshop.yaml"), []byte("pack: cue/pack.cue\nreload: {watch: true, debounce: 2s}\n"), 0o600))
+	require.NoError(t, fireDebounce(t, clk, res).err)
+	require.Contains(t, c.config().Pools, "demo-dev")
+
+	prompt := filepath.Join(packDir, "packs/demo/prompt.md")
+	require.NoError(t, os.WriteFile(prompt, []byte("Edited native pack prompt."), 0o600))
+	require.NoError(t, fireDebounce(t, clk, res).err)
+	assert.Equal(t, "Edited native pack prompt.", c.config().Pools["demo-dev"].Prompt)
+
+	// New package members must reload even though they were absent at load.
+	sibling := filepath.Join(packDir, "resources.cue")
+	require.NoError(t, os.WriteFile(sibling, []byte("package city\nresources: browser: max: 2\n"), 0o600))
+	require.NoError(t, fireDebounce(t, clk, res).err)
+	assert.Equal(t, 2, c.config().ResourceCaps()["browser"])
+
+	imported := filepath.Join(packDir, "packs/demo/constraint.cue")
+	require.NoError(t, os.WriteFile(imported, []byte("package demo\n#Pack: vars: repo: int\n"), 0o600))
+	require.ErrorContains(t, fireDebounce(t, clk, res).err, "constraint.cue")
+	assert.Equal(t, "Edited native pack prompt.", c.config().Pools["demo-dev"].Prompt)
+	require.NoError(t, os.Remove(imported))
+	require.NoError(t, fireDebounce(t, clk, res).err)
+}
+
+// A reload tells event subscribers, so Desk re-reads desk.embeds at once
+// (JOB-151). A rejected config changes nothing and says nothing.
+func TestReloadPublishesStateForDesk(t *testing.T) {
+	c, _, dir := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  a: {command: x}\n# %[1]s\n")
+	m, err := telemetry.NewMetrics()
+	require.NoError(t, err)
+	c.metrics = m
+	c.poolQuarantined = map[string]string{}
+	c.configSwapped = make(chan struct{}, 1)
+	c.events = newHub(8)
+	sub, _ := c.events.add()
+
+	write := func(body string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\nagents:\n  a: {command: x}\n"+body), 0o600))
+	}
+	write("desk:\n  embeds:\n    - {id: a, label: A, url: \"https://a.example/\"}\n")
+	require.NoError(t, c.reload())
+	select {
+	case ev := <-sub.ch:
+		assert.Equal(t, rpc.EventKindState, ev.Kind)
+	default:
+		t.Fatal("no state event after a reload")
+	}
+	require.Len(t, c.config().Desk.Embeds, 1)
+
+	write("desk:\n  embeds:\n    - {id: a, label: A, url: \"javascript:alert(1)\"}\n")
+	require.Error(t, c.reload())
+	select {
+	case ev := <-sub.ch:
+		t.Fatalf("event %q after a rejected reload", ev.Kind)
+	default:
+	}
+	assert.Equal(t, "https://a.example/", c.config().Desk.Embeds[0].URL, "the old config stays")
+}
+
+// TestConfigWatchRedactRules (#578): a redact.rules change in the watched
+// config takes effect without a restart, in redaction and in the CLI's
+// secret.scan; a bad rule keeps the last good scanner.
+func TestConfigWatchRedactRules(t *testing.T) {
+	t.Parallel()
+	c, clk, dir, res := watchController(t)
+	tok := "acme" + "_" + strings.Repeat("Zq8", 10) + "x9"
+	scan := func() []rpc.SecretFinding {
+		t.Helper()
+		r, err := c.secretScan(context.Background(), scope{}, rpc.SecretScanParams{Texts: []rpc.SecretText{{From: "body", Text: "x " + tok}}})
+		require.NoError(t, err)
+		return r.(rpc.SecretScanResult).Findings
+	}
+	require.Empty(t, scan())
+	assert.Contains(t, c.redactor(nil).Text("x "+tok), tok)
+
+	cfgFile := filepath.Join(dir, "jobshop.yaml")
+	base := "pack: pack.cue\nreload: {watch: true, debounce: 2s}\n"
+	rule := "redact:\n  rules:\n    - {id: acme-token, regex: '\\bacme_[A-Za-z0-9]{32}\\b', keywords: [acme_]}\n"
+	require.NoError(t, os.WriteFile(cfgFile, []byte(base+rule), 0o600))
+	require.NoError(t, fireDebounce(t, clk, res).err)
+	got := scan()
+	require.Len(t, got, 1)
+	assert.Equal(t, "acme-token", got[0].Rule)
+	assert.Equal(t, "body", got[0].From)
+	assert.NotContains(t, c.redactor(nil).Text("x "+tok), tok)
+
+	bad := "redact:\n  rules:\n    - {id: acme-token, regex: '(', keywords: [acme_]}\n"
+	require.NoError(t, os.WriteFile(cfgFile, []byte(base+bad), 0o600))
+	require.Error(t, fireDebounce(t, clk, res).err)
+	assert.Len(t, scan(), 1, "the last good scanner stays")
+}
+
+// passRoots are the functions that run a supervisor pass or part of one
+// under tickMu: tick, and the Controller methods the trigger engine calls
+// back into during a pass or an event job (JOB-104, JOB-145). The engine's
+// own code is checked by TestPassConfigInEngine in pkg/orchestration/triggers.
+var passRoots = []string{
+	"tick", "fireTriggerEvent", "fireFinding", "signalPoolQuarantined", "signalResourceWait",
+	"signalIngest", "signalLinearIssues", "waitsOnQuestion", "editsHold", "runTriggers",
+}
+
+// passLoads may read the live config: tick loads it once per pass.
+var passLoads = map[string]bool{"tick": true}
+
+// liveReads are the Controller members that read the live config. Pass
+// code takes the pass's cfg instead, so a reload mid-pass cannot mix two
+// configs in one pass.
+var liveReads = map[string]bool{"config": true, "live": true, "leaseDur": true, "scanner": true, "redactor": true}
+
+// TestPassReadsConfigOnce walks the calls from the pass roots through
+// Controller methods and package functions, and fails on any that reads
+// the live config (JOB-104). Calls through other receivers (a runner's
+// r.c) and goroutines the pass starts (go, wg.Go) are not followed: they
+// run beside the pass, not in it.
+func TestPassReadsConfigOnce(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	// calls maps a Controller method or package func to the names it
+	// reaches through c.<name> or a plain call; reads are its live reads.
+	calls := map[string][]string{}
+	reads := map[string][]string{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		af, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range af.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			name, recv := fd.Name.Name, ""
+			if fd.Recv != nil {
+				if !isController(fd.Recv.List[0].Type) || len(fd.Recv.List[0].Names) == 0 {
+					continue
+				}
+				recv = fd.Recv.List[0].Names[0].Name
+			} else {
+				name = "func " + name
+			}
+			var cs []string
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.GoStmt:
+					return false
+				case *ast.CallExpr:
+					if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Go" {
+						return false
+					}
+					if id, ok := x.Fun.(*ast.Ident); ok {
+						cs = append(cs, "func "+id.Name)
+					}
+				case *ast.SelectorExpr:
+					if id, ok := x.X.(*ast.Ident); ok && recv != "" && id.Name == recv {
+						if liveReads[x.Sel.Name] {
+							reads[name] = append(reads[name], fset.Position(x.Pos()).String())
+						} else {
+							cs = append(cs, x.Sel.Name)
+						}
+					}
+				}
+				return true
+			})
+			calls[name] = cs
+		}
+	}
+	for _, r := range passRoots {
+		if _, ok := calls[r]; !ok {
+			t.Fatalf("pass root %s not found", r)
+		}
+	}
+	from := map[string]string{}
+	q := slices.Clone(passRoots)
+	for _, r := range passRoots {
+		from[r] = ""
+	}
+	for len(q) > 0 {
+		n := q[0]
+		q = q[1:]
+		for _, m := range calls[n] {
+			if _, ok := calls[m]; !ok {
+				continue
+			}
+			if _, ok := from[m]; ok {
+				continue
+			}
+			from[m] = n
+			q = append(q, m)
+		}
+	}
+	var bad []string
+	for name := range from {
+		if passLoads[name] {
+			continue
+		}
+		for _, at := range reads[name] {
+			path := []string{name}
+			for p := from[name]; p != ""; p = from[p] {
+				path = append(path, p)
+			}
+			slices.Reverse(path)
+			bad = append(bad, at+": "+strings.Join(path, " -> "))
+		}
+	}
+	slices.Sort(bad)
+	for _, b := range bad {
+		t.Errorf("pass code reads the live config; take the pass cfg instead: %s", b)
+	}
+}
+
+func isController(e ast.Expr) bool {
+	if s, ok := e.(*ast.StarExpr); ok {
+		e = s.X
+	}
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "Controller"
 }

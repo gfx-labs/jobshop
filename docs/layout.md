@@ -43,7 +43,7 @@ flowchart TD
 | Chat escalation, attention and questions | [conversation](../pkg/conversation) |
 | Learnings and memory edits | [knowledge](../pkg/knowledge) |
 | GitHub, Linear and credentials | [integrations](../pkg/integrations) |
-| Desk frontend | [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) and [Desk design](desk-design.md) |
+| Desk frontend | [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) |
 
 ## Build and inspect
 

@@ -149,20 +149,17 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if keyReady != nil {
 			plan, startKeys[name] = scaleplan.ForKeys(desired, keyReady, sessionsByRepo(sessions))
 		}
-		for _, id := range plan.Cordon {
-			if err := c.setCordon(ctx, "controller", id, &domain.Cordon{Reason: domain.CordonScale, By: "controller", At: now}); err != nil {
-				c.log.WarnContext(ctx, "scale: cordon", "session", id, "err", err)
-				continue
+		apply := func(op string, ids []string, cd *domain.Cordon) {
+			for _, id := range ids {
+				if err := c.setCordon(ctx, "controller", id, cd); err != nil {
+					c.log.WarnContext(ctx, "scale: "+op, "session", id, "err", err)
+					continue
+				}
+				c.scaleEvent(ctx, name, op, id, desired)
 			}
-			c.scaleEvent(ctx, name, "cordon", id, desired)
 		}
-		for _, id := range plan.Uncordon {
-			if err := c.setCordon(ctx, "controller", id, nil); err != nil {
-				c.log.WarnContext(ctx, "scale: uncordon", "session", id, "err", err)
-				continue
-			}
-			c.scaleEvent(ctx, name, "uncordon", id, desired)
-		}
+		apply("cordon", plan.Cordon, &domain.Cordon{Reason: domain.CordonScale, By: "controller", At: now})
+		apply("uncordon", plan.Uncordon, nil)
 		// Backoff (rate limit), a crash-loop pause, a host outage and spawn
 		// quarantine block scale up only: they never cordon.
 		if plan.Start > 0 && !backingOff[name] && !c.poolPaused(name) && !c.poolOutaged(name) {
@@ -289,18 +286,21 @@ func (c *Controller) desired(name string, p config.Pool, demand, open int, now t
 	if _, seen := c.scaleHist[name]; !seen {
 		c.scaleHist[name] = []scaleplan.Sample{{At: now, N: min(open, p.MaxSessions)}}
 	}
-	var d int
-	target, manual := c.scaleTargets[name]
-	switch {
-	case c.drained[drainAll] || c.drained[name]:
-		d = 0
-	case manual:
-		d = min(max(target, 0), p.MaxSessions)
-	default:
+	d, fixed := c.scaleOverrideLocked(name, p)
+	if !fixed {
 		d, c.scaleHist[name] = scaleplan.Desired(p, demand, now, c.scaleHist[name])
 	}
 	c.scaleViews[name] = poolScaleView{desired: d}
 	return d
+}
+
+// A drain or manual target overrides both automatic scaling and the idle floor.
+func (c *Controller) scaleOverrideLocked(pool string, p config.Pool) (int, bool) {
+	if c.drained[drainAll] || c.drained[pool] {
+		return 0, true
+	}
+	t, ok := c.scaleTargets[pool]
+	return min(max(t, 0), p.MaxSessions), ok
 }
 
 func (c *Controller) poolScale(name string) poolScaleView {
@@ -318,11 +318,8 @@ func (c *Controller) warmFloor(pool string) int {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.drained[drainAll] || c.drained[pool] {
-		return 0
-	}
-	if t, ok := c.scaleTargets[pool]; ok {
-		return min(max(t, 0), p.MaxSessions)
+	if target, fixed := c.scaleOverrideLocked(pool, p); fixed {
+		return target
 	}
 	return p.MinSessions
 }
@@ -351,11 +348,7 @@ func (c *Controller) keepWarm(ctx context.Context, pool string) bool {
 // so a concurrent fields write by the runner is not lost.
 func (c *Controller) setCordon(ctx context.Context, actor, id string, cd *domain.Cordon) error {
 	for range 5 {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		f, err := domain.DecodeFields[domain.SessionFields](t)
+		t, f, err := c.loadSession(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -381,23 +374,15 @@ func (c *Controller) wakeRunner(id string) {
 	c.mu.Lock()
 	r := c.runners[id]
 	c.mu.Unlock()
-	if r == nil {
-		return
-	}
-	select {
-	case r.restartWake <- struct{}{}:
-	default:
+	if r != nil {
+		signalRunner(r.restartWake)
 	}
 }
 
 // sessionCordon reads a session's cordon from the store; nil when in
 // rotation or unreadable.
 func (c *Controller) sessionCordon(ctx context.Context, id string) *domain.Cordon {
-	t, err := c.store.Get(ctx, id)
-	if err != nil {
-		return nil
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
+	_, f, err := c.loadSession(ctx, id)
 	if err != nil {
 		return nil
 	}
@@ -452,15 +437,9 @@ func (c *Controller) sessionCordonRPC(ctx context.Context, sc scope, p rpc.Sessi
 	if err := c.requireGrant(sc, "session-cordon", "session cordon"); err != nil {
 		return nil, err
 	}
-	t, err := c.store.Get(ctx, p.ID)
+	t, err := c.openSessionTicket(ctx, p.ID)
 	if err != nil {
 		return nil, err
-	}
-	if t.Kind != domain.KindSession {
-		return nil, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
-	}
-	if t.Status == domain.StatusClosed {
-		return nil, fmt.Errorf("%w: session %s", domain.ErrClosed, p.ID)
 	}
 	var cd *domain.Cordon
 	op := "uncordon"

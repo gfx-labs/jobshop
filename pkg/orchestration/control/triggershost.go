@@ -48,7 +48,7 @@ const (
 // triggerEngine is the trigger and scan engine, made on first use so
 // controllers built in tests without Run get one too.
 func (c *Controller) triggerEngine() *triggers.Engine {
-	c.trigOnce.Do(func() { c.trig = triggers.New(triggerHost{c}) })
+	c.trigOnce.Do(func() { c.trig = triggers.New(triggerHost{engineHost{c}}) })
 	return c.trig
 }
 
@@ -63,11 +63,15 @@ func (c *Controller) runTriggers(ctx context.Context, cfg *config.Config) {
 	}
 }
 
-// triggerHost is the controller as triggers.Host.
-type triggerHost struct{ c *Controller }
+// Only these capabilities are common to triggers, Linear and threads.
+type engineHost struct{ c *Controller }
 
-func (h triggerHost) Config() *config.Config   { return h.c.config() }
-func (h triggerHost) Now() time.Time           { return h.c.now() }
+func (h engineHost) Config() *config.Config { return h.c.config() }
+func (h engineHost) Now() time.Time         { return h.c.now() }
+func (h engineHost) Log() *slog.Logger      { return h.c.log }
+
+type triggerHost struct{ engineHost }
+
 func (h triggerHost) Started() time.Time       { return h.c.started }
 func (h triggerHost) Store() store.Store       { return h.c.store }
 func (h triggerHost) Background() bool         { return h.c.backgroundChecks }
@@ -79,8 +83,6 @@ func (h triggerHost) KickHooks()               { h.c.kickHooks() }
 func (h triggerHost) TriggerTook(ctx context.Context, name string, took time.Duration) {
 	h.c.metrics.RecordTrigger(ctx, name, took)
 }
-
-func (h triggerHost) Log() *slog.Logger { return h.c.log }
 
 func (h triggerHost) Hooks() triggers.Callbacks { return h.c.hooks() }
 

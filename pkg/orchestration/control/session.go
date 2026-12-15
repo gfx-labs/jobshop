@@ -213,9 +213,6 @@ func (r *runner) promptMeta() map[string]any {
 	if r.effort != "" {
 		m[journal.MetaEffort] = r.effort
 	}
-	if len(m) == 0 {
-		return nil
-	}
 	return m
 }
 
@@ -229,18 +226,16 @@ func (r *runner) setTurnRules(names []string) {
 	r.mu.Unlock()
 }
 
-// newConversation starts a new ACP session in place of one the agent could
-// not reload, and queues a summary of the old one from the host journal.
-func (r *runner) newConversation(ctx context.Context, conn *acp.ClientSideConnection, cwd string, fields *domain.SessionFields) error {
+// newConversation starts an empty ACP session, either the first or a replacement.
+func (r *runner) newConversation(ctx context.Context, conn *acp.ClientSideConnection, cwd string, fields *domain.SessionFields) (acp.NewSessionResponse, error) {
 	// The agent holds none of the old conversation: resend everything.
 	r.resetInjected()
 	fields.Injected = nil
 	ns, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	if err != nil {
-		return fmt.Errorf("session/new: %w", err)
+		return ns, fmt.Errorf("session/new: %w", err)
 	}
-	summary, source := r.summarize(ctx)
-	return r.adoptConversation(ctx, fields, ns.SessionId, ns.ConfigOptions, summary, source)
+	return ns, nil
 }
 
 // adoptConversation makes the new ACP session id the session's conversation
@@ -255,10 +250,7 @@ func (r *runner) adoptConversation(ctx context.Context, fields *domain.SessionFi
 	r.mu.Unlock()
 	r.log.WarnContext(ctx, "started a new conversation", "old", fields.ACPSession, "new", id,
 		"path", "new+summary", "summary_bytes", len(summary), "summary_source", source)
-	fields.ACPSession = string(id)
-	noteAdvertised(fields, opts)
-	r.setACPID(fields.ACPSession)
-	if err := r.saveFields(*fields); err != nil {
+	if err := r.saveFields(fields, id, opts); err != nil {
 		return err
 	}
 	// Stored with the new ACP id: a controller restart before the next
@@ -301,16 +293,17 @@ func (r *runner) setACPID(id string) {
 // replaceConversation opens a new conversation, seeded with the journal
 // summary, in place of one the agent rejected mid-session.
 func (r *runner) replaceConversation(ctx context.Context, conn *acp.ClientSideConnection) error {
-	t, err := r.c.store.Get(ctx, r.id)
-	if err != nil {
-		return err
-	}
-	fields, err := domain.DecodeFields[domain.SessionFields](t)
+	t, fields, err := r.c.loadSession(ctx, r.id)
 	if err != nil {
 		return err
 	}
 	r.resetInjected()
-	return r.newConversation(ctx, conn, r.c.sessionCwd(t), &fields)
+	ns, err := r.newConversation(ctx, conn, r.c.sessionCwd(t), &fields)
+	if err != nil {
+		return err
+	}
+	summary, source := r.summarize(ctx)
+	return r.adoptConversation(ctx, &fields, ns.SessionId, ns.ConfigOptions, summary, source)
 }
 
 // clipSummary keeps s within n bytes: its header line and its newest
@@ -469,7 +462,11 @@ func (r *runner) backoff() time.Time {
 	return r.backoffUntil
 }
 
-func (c *Controller) startRunner(t domain.Ticket) {
+// startRunner drives a session only if its agent is configured here.
+func (c *Controller) startRunner(cfg *config.Config, t domain.Ticket, f domain.SessionFields) {
+	if _, ok := cfg.Agents[f.Agent]; !ok {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.runners[t.ID]; ok {
@@ -481,26 +478,19 @@ func (c *Controller) startRunner(t domain.Ticket) {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &runner{
 		c: c, id: t.ID, pool: t.Pool, dir: c.root.SessionDir(t.ID),
+		projectName: t.Project, traceParent: f.TraceParent, agent: f.Agent, repo: f.Repo,
+		injected: f.Injected, systemDue: f.SystemDue, seedDue: f.SeedDue, resumed: f.RecoveryDue,
 		log: c.log, ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), turnEnd: make(chan struct{}, 1),
 		restartWake: make(chan struct{}, 1), restartNow: make(chan struct{}, 1),
 		cancelNow: make(chan struct{}, 1),
 	}
-	if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil {
-		r.traceParent = f.TraceParent
-		r.agent = f.Agent
-		r.repo = f.Repo
-		r.injected = f.Injected
-		r.systemDue = f.SystemDue
-		if f.BackoffUntil != nil && f.BackoffUntil.After(c.now()) {
-			r.backoffUntil = *f.BackoffUntil
-		}
-		if f.Delivered != nil {
-			r.delivered = *f.Delivered
-		}
-		r.seedDue, r.resumed = f.SeedDue, f.RecoveryDue
+	if f.BackoffUntil != nil && f.BackoffUntil.After(c.now()) {
+		r.backoffUntil = *f.BackoffUntil
 	}
-	r.projectName = t.Project
+	if f.Delivered != nil {
+		r.delivered = *f.Delivered
+	}
 	c.runners[t.ID] = r
 	c.wg.Go(func() {
 		defer close(r.done)
@@ -508,15 +498,11 @@ func (c *Controller) startRunner(t domain.Ticket) {
 	})
 }
 
-// liveRunners returns the ids of sessions with a running driver.
-func (c *Controller) liveRunners() []string {
+// Snapshot the drivers before checking backoffs or heartbeating claims.
+func (c *Controller) liveRunners() map[string]*runner {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ids := make([]string, 0, len(c.runners))
-	for id := range c.runners {
-		ids = append(ids, id)
-	}
-	return ids
+	return maps.Clone(c.runners)
 }
 
 // stopRunner ends a session's driver, agent and host, and waits for them.
@@ -757,16 +743,11 @@ func (r *runner) session() error {
 	r.setACPID(fields.ACPSession)
 	switch {
 	case fields.ACPSession == "":
-		r.resetInjected()
-		fields.Injected = nil
-		ns, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+		ns, err := r.newConversation(ctx, conn, cwd, &fields)
 		if err != nil {
-			return fmt.Errorf("session/new: %w", err)
+			return err
 		}
-		fields.ACPSession = string(ns.SessionId)
-		noteAdvertised(&fields, ns.ConfigOptions)
-		r.setACPID(fields.ACPSession)
-		if err := r.saveFields(fields); err != nil {
+		if err := r.saveFields(&fields, ns.SessionId, ns.ConfigOptions); err != nil {
 			return err
 		}
 	case fresh:
@@ -829,15 +810,8 @@ func (r *runner) staleEnv(t domain.Ticket, f domain.SessionFields) bool {
 
 // currentEnvStale is staleEnv for the session as stored now.
 func (r *runner) currentEnvStale() bool {
-	t, err := r.c.store.Get(r.ctx, r.id)
-	if err != nil {
-		return false
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
-	if err != nil {
-		return false
-	}
-	return r.staleEnv(t, f)
+	t, f, err := r.c.loadSession(r.ctx, r.id)
+	return err == nil && r.staleEnv(t, f)
 }
 
 // idle: the session holds no in_progress ticket.
@@ -880,15 +854,17 @@ func (r *runner) requestRestart(now bool) {
 	r.mu.Lock()
 	r.restartPending = true
 	r.mu.Unlock()
-	select {
-	case r.restartWake <- struct{}{}:
-	default:
-	}
+	signalRunner(r.restartWake)
 	if now {
-		select {
-		case r.restartNow <- struct{}{}:
-		default:
-		}
+		signalRunner(r.restartNow)
+	}
+}
+
+// A pending wake already makes the runner check for new work or a restart.
+func signalRunner(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
 	}
 }
 
@@ -918,9 +894,7 @@ func (r *runner) clearRestart() {
 func (r *runner) restart(nc net.Conn) error {
 	r.log.InfoContext(r.ctx, "restarting host on request", "host_pid", session.HostPid(r.dir))
 	r.lifecycle("restart_requested")
-	_ = nc.Close()
-	r.c.stopHost(r.dir)
-	return errRefresh
+	return r.respawn(nc)
 }
 
 func (r *runner) crashCount() int {
@@ -951,6 +925,10 @@ func (r *runner) worktreeMissing() bool {
 
 func (r *runner) refresh(nc net.Conn) error {
 	r.log.InfoContext(r.ctx, "refreshing host env", "host_pid", session.HostPid(r.dir))
+	return r.respawn(nc)
+}
+
+func (r *runner) respawn(nc net.Conn) error {
 	_ = nc.Close()
 	r.c.stopHost(r.dir)
 	return errRefresh
@@ -976,31 +954,28 @@ func (r *runner) dropped(conn *acp.ClientSideConnection) error {
 	}
 }
 
-func (r *runner) saveFields(f domain.SessionFields) error {
+// saveFields installs the new conversation and its advertised options.
+func (r *runner) saveFields(fields *domain.SessionFields, id acp.SessionId, opts []acp.SessionConfigOption) error {
+	fields.ACPSession = string(id)
+	noteAdvertised(fields, opts)
+	r.setACPID(fields.ACPSession)
 	// The runner's copy has a stale journal cursor; keep the stored one,
 	// which only the shipper moves (#530). Prestart, ReadOnly and
 	// Suspended belong to the controller's attention chats (#606). The
 	// ticket count and the park (JOB-189) are the runner's and the
 	// supervisor's, written as they happen.
 	return r.c.updateSessionFields(context.WithoutCancel(r.ctx), r.id, func(cur *domain.SessionFields) {
-		shipped := cur.ShippedSeq
-		prestart, readOnly, suspended, ended := cur.Prestart, cur.ReadOnly, cur.Suspended, cur.Ended
-		named, archived, name := cur.Named, cur.Archived, cur.DisplayName
-		tickets, claimed, parked, resumed := cur.Tickets, cur.Claimed, cur.Parked, cur.Resumed
-		injected := cur.Injected
+		next := *fields
+		next.ShippedSeq = max(cur.ShippedSeq, next.ShippedSeq)
+		next.Prestart, next.ReadOnly, next.Suspended, next.Ended = cur.Prestart, cur.ReadOnly, cur.Suspended, cur.Ended
+		next.Named, next.Archived, next.DisplayName = cur.Named, cur.Archived, cur.DisplayName
+		next.Tickets, next.Claimed, next.Parked, next.Resumed = cur.Tickets, cur.Claimed, cur.Parked, cur.Resumed
 		// Runner-owned and written as they change (JOB-196): the copy the
 		// caller holds is older.
-		backoff, delivered, claimAt := cur.BackoffUntil, cur.Delivered, cur.LastClaim
-		seedDue, recoveryDue, systemDue := cur.SeedDue, cur.RecoveryDue, cur.SystemDue
-		*cur = f
-		cur.ShippedSeq = max(shipped, f.ShippedSeq)
-		cur.Prestart, cur.ReadOnly, cur.Suspended, cur.Ended = prestart, readOnly, suspended, ended
-		cur.Named, cur.Archived, cur.DisplayName = named, archived, name
-		cur.Tickets, cur.Claimed, cur.Parked, cur.Resumed = tickets, claimed, parked, resumed
-		// The prompt record is written by saveInjected as turns go out.
-		cur.Injected = injected
-		cur.BackoffUntil, cur.Delivered, cur.LastClaim = backoff, delivered, claimAt
-		cur.SeedDue, cur.RecoveryDue, cur.SystemDue = seedDue, recoveryDue, systemDue
+		next.Injected = cur.Injected
+		next.BackoffUntil, next.Delivered, next.LastClaim = cur.BackoffUntil, cur.Delivered, cur.LastClaim
+		next.SeedDue, next.RecoveryDue, next.SystemDue = cur.SeedDue, cur.RecoveryDue, cur.SystemDue
+		*cur = next
 	})
 }
 
@@ -1029,9 +1004,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 			r.log.WarnContext(ctx, "session worktree missing, respawning host",
 				"caller", "runner.worktreeMissing", "host_pid", session.HostPid(r.dir))
 			r.lifecycle("worktree_missing")
-			_ = nc.Close()
-			r.c.stopHost(r.dir)
-			return errRefresh
+			return r.respawn(nc)
 		}
 		// Config options (#304) change only between turns: jcode refuses
 		// a change while a prompt runs. A reload or `session config`
@@ -1212,50 +1185,43 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 		text = recoveryNote + "\n\n" + text
 		addContext(recoveryNote)
 	}
-	if seed := r.takeSeed(ctx); seed != "" {
-		// No extra turn: the summary rides on the next prompt.
-		text = seed + "\n\n" + host.SummaryEnd + "\n\n" + text
-		addContext(seed)
+	// No extra turn: the summary rides on the next prompt or retry.
+	addSeed := func() {
+		if seed := r.takeSeed(ctx); seed != "" {
+			text = seed + "\n\n" + host.SummaryEnd + "\n\n" + text
+			addContext(seed)
+		}
 	}
+	addSeed()
 	// A rate limit is not a crash: keep the session and its claims (the
 	// supervisor keeps heartbeating) and retry the same prompt later.
 	wait := r.c.opt.Backoff
 	var res acp.PromptResponse
 	var err error
-	// Counted once per turn, after rate-limit retries; a shutdown is not a
-	// turn outcome.
-	defer func() {
-		if ctx.Err() != nil {
-			return
-		}
-		reason := string(res.StopReason)
-		if err != nil {
-			reason = "error"
-		}
-		r.c.metrics.Turns.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(
-			telemetry.AttrPool.String(r.pool), telemetry.AttrStopReason.String(reason)))
-	}()
 	r.mu.Lock()
 	r.lastStop = ""
 	r.mu.Unlock()
 	r.traffic.Reset()
 	r.turning.Store(true)
-	defer r.turning.Store(false)
+	var reason string
+	defer func() {
+		r.turning.Store(false)
+		// Count once after retries. A shutdown is not a turn outcome.
+		if ctx.Err() == nil {
+			r.c.metrics.Turns.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(
+				telemetry.AttrPool.String(r.pool), telemetry.AttrStopReason.String(reason)))
+		}
+	}()
 	turned := r.recordTurnStart(ctx)
 	defer func() {
-		stop := string(res.StopReason)
+		reason = string(res.StopReason)
 		if err != nil {
-			stop = "error"
+			reason = "error"
 		}
-		r.recordTurnEnd(ctx, turned, stop)
-	}()
-	defer func() {
 		r.mu.Lock()
-		r.lastStop = string(res.StopReason)
-		if err != nil {
-			r.lastStop = "error"
-		}
+		r.lastStop = reason
 		r.mu.Unlock()
+		r.recordTurnEnd(ctx, turned, reason)
 	}()
 	if c := r.takeContext(); c != "" {
 		text = strings.TrimSpace(rpc.ContextOpen + "\n" + c + "\n" + rpc.ContextClose + "\n\n" + text)
@@ -1267,9 +1233,6 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 		presentation = &rpc.PromptPresentation{Version: 1, Context: text}
 	}
 	meta := r.promptMeta()
-	if meta == nil {
-		meta = map[string]any{}
-	}
 	meta[rpc.MetaPresentation] = presentation
 	replaced := false
 	for {
@@ -1291,10 +1254,7 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 				}
 				return err
 			}
-			if seed := r.takeSeed(ctx); seed != "" {
-				text = seed + "\n\n" + host.SummaryEnd + "\n\n" + text
-				addContext(seed)
-			}
+			addSeed()
 			continue
 		}
 		if err != nil && ctx.Err() == nil && session.AgentBusy(err) && busyRetries < 3 {
@@ -1832,6 +1792,16 @@ func (c *Controller) claimNext(cfg *config.Config, pool, repo string, req store.
 	return req
 }
 
+// loadSession reads the ticket and fields at the same revision.
+func (c *Controller) loadSession(ctx context.Context, id string) (domain.Ticket, domain.SessionFields, error) {
+	t, err := c.store.Get(ctx, id)
+	if err != nil {
+		return t, domain.SessionFields{}, err
+	}
+	f, err := domain.DecodeFields[domain.SessionFields](t)
+	return t, f, err
+}
+
 // sessionRepo is a session's pool repo key (SessionFields.Repo), ""
 // when it has none or is not a session.
 func (c *Controller) sessionRepo(ctx context.Context, id string) string {
@@ -1935,15 +1905,9 @@ func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease ti
 	var held map[string]bool
 	if listErr == nil {
 		held = holdersOf(inProgress)
-		if held == nil {
-			held = map[string]bool{}
-		}
-		live := map[string]bool{}
-		for _, id := range c.liveRunners() {
-			live[id] = true
-		}
+		live := c.liveRunners()
 		for _, t := range inProgress {
-			if !live[t.Holder] {
+			if _, ok := live[t.Holder]; !ok {
 				continue
 			}
 			cl := store.Claim{TicketID: t.ID, Holder: t.Holder, Fence: t.Fence}
@@ -2020,14 +1984,8 @@ func (c *Controller) recordGauges(ctx context.Context, cfg *config.Config, held 
 
 // backingOffPools returns pools with a session waiting out a rate limit.
 func (c *Controller) backingOffPools() map[string]bool {
-	c.mu.Lock()
-	rs := make([]*runner, 0, len(c.runners))
-	for _, r := range c.runners {
-		rs = append(rs, r)
-	}
-	c.mu.Unlock()
 	out := map[string]bool{}
-	for _, r := range rs {
+	for _, r := range c.liveRunners() {
 		if !r.backoff().IsZero() {
 			out[r.pool] = true
 		}
@@ -2116,12 +2074,8 @@ func (c *Controller) newSession(ctx context.Context, cfg *config.Config, actor, 
 
 // drive starts the driver for a session whose agent is configured.
 func (c *Controller) drive(cfg *config.Config, t domain.Ticket) {
-	f, err := domain.DecodeFields[domain.SessionFields](t)
-	if err != nil {
-		return
-	}
-	if _, ok := cfg.Agents[f.Agent]; ok {
-		c.startRunner(t)
+	if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil {
+		c.startRunner(cfg, t, f)
 	}
 }
 

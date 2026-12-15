@@ -114,8 +114,7 @@ func TestDerivedEscalationHeld(t *testing.T) {
 // about closes without an answer.
 func TestDerivedQuestionWithdrawn(t *testing.T) {
 	admin := runRoot(t)
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "work"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Project: "js", Title: "work"})
 	var rep rpc.ReportResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReport, rpc.ReportParams{ID: task.ID, State: rpc.ReportWaiting, Note: "waiting", Question: "which key?"}, &rep))
 	require.NotNil(t, rep.Question)

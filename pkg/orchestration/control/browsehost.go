@@ -5,12 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
-	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/browse"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -27,25 +24,18 @@ const grantBrowse = "browse"
 
 // browseService is the browse service, made on first use.
 func (c *Controller) browseService() *browse.Service {
-	c.browseOnce.Do(func() { c.browse = browse.New(browseHost{c}, c.log) })
+	c.browseOnce.Do(func() { c.browse = browse.New(browseHost{trackerClients{c}}, c.log) })
 	return c.browse
 }
 
 // browseHost is the controller as browse.Host.
-type browseHost struct{ c *Controller }
-
-func (h browseHost) Config() *config.Config { return h.c.config() }
-func (h browseHost) Now() time.Time         { return h.c.now() }
-
-func (h browseHost) Linear(team string) (*linear.Client, error) {
-	return h.c.linearForTeam(h.c.config(), team)
-}
+type browseHost struct{ trackerClients }
 
 // GitHub is the covering identity's client. A repo that no identity covers
 // is an error, not the host's gh login: Desk shows the repos the service
 // identity may read, and nothing the host happens to be logged in to.
 func (h browseHost) GitHub(repo string) (*github.Client, error) {
-	return h.c.githubForRepo(h.c.config(), "", repo)
+	return h.c.githubForRepo(h.Config(), "", repo)
 }
 
 func (c *Controller) browseScope(_ context.Context, sc scope, _ struct{}) (any, error) {

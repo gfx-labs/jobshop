@@ -31,11 +31,7 @@ func TestPoolInterrupt(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	show := func(id string) domain.Ticket {
-		var got rpc.ShowResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-		return got.Ticket
-	}
+	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	send := func(to string) (domain.Ticket, error) {
 		f, err := json.Marshal(domain.MessageFields{To: to, Interrupt: true})
 		require.NoError(t, err)
@@ -46,8 +42,7 @@ func TestPoolInterrupt(t *testing.T) {
 
 	// A blocked turn keeps running with an interrupt message waiting.
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
-	var work domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &work))
+	work := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil

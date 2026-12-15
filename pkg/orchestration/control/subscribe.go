@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -32,17 +31,14 @@ import (
 // threadEngine is the thread engine, made on first use so controllers
 // built without Run get one too.
 func (c *Controller) threadEngine() *threads.Engine {
-	c.threadsOnce.Do(func() { c.threadsEng = threads.New(threadsHost{c}) })
+	c.threadsOnce.Do(func() { c.threadsEng = threads.New(threadsHost{engineHost{c}}) })
 	return c.threadsEng
 }
 
 // threadsHost is the controller as threads.Host.
-type threadsHost struct{ c *Controller }
+type threadsHost struct{ engineHost }
 
-func (h threadsHost) Config() *config.Config { return h.c.config() }
-func (h threadsHost) Now() time.Time         { return h.c.now() }
-func (h threadsHost) Log() *slog.Logger      { return h.c.log }
-func (h threadsHost) Store() store.Store     { return h.c.store }
+func (h threadsHost) Store() store.Store { return h.c.store }
 
 func (h threadsHost) LinearDo(ctx context.Context, name string, fn func(context.Context, *linear.Client) error) error {
 	return h.c.linearSvc().Do(ctx, name, fn)
@@ -58,11 +54,6 @@ func (c *Controller) threadSrc() threads.Source {
 		return c.subSource
 	}
 	return c.threadEngine().DefaultSource()
-}
-
-// githubSelf is the login of the GitHub identity covering repo (#402).
-func (c *Controller) githubSelf(ctx context.Context, repo string) string {
-	return c.threadEngine().Self(ctx, repo)
 }
 
 // pollSubscriptions runs one pass: register new threads, fetch new
@@ -142,7 +133,7 @@ func (c *Controller) deliverThread(ctx context.Context, th threads.Thread, cs []
 // the session that last held it is still open, assigns it there so the
 // same conversation continues.
 func (c *Controller) resumeFollower(ctx context.Context, t domain.Ticket, th threads.Thread) error {
-	last := c.lastHolder(ctx, t.ID)
+	last := store.LastClaimant(ctx, c.store, t.ID)
 	if _, err := store.Reopen(ctx, c.store, "controller", t.ID); err != nil {
 		return err
 	}
@@ -157,11 +148,6 @@ func (c *Controller) resumeFollower(ctx context.Context, t domain.Ticket, th thr
 		c.log.WarnContext(ctx, "subscriptions: assign", "ticket", t.ID, "session", last, "err", err)
 	}
 	return nil
-}
-
-// lastHolder is the session that last claimed id.
-func (c *Controller) lastHolder(ctx context.Context, id string) string {
-	return store.LastClaimant(ctx, c.store, id)
 }
 
 // subscribe adds a thread to a ticket's meta.subscribe (session or admin).

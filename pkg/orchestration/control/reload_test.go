@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,17 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/gfx-labs/acphost/pkg/proc"
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-
-	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // writePoolConfig rewrites the root's config with one fake-agent pool.
@@ -144,8 +143,7 @@ func TestReloadInvalid(t *testing.T) {
 	require.NoError(t, os.WriteFile(root.Config(), []byte("bogus_key: 1\n"), 0o600))
 	reload <- struct{}{} // like SIGHUP; the error is only logged
 
-	var a domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
+	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitClosed(t, root, admin, a.ID)
 	prompts, err := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
@@ -156,8 +154,7 @@ func TestReloadInvalid(t *testing.T) {
 	reload <- struct{}{}
 	// The loop takes the next send only after the first reload finished.
 	reload <- struct{}{}
-	var b domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
+	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	waitClosed(t, root, admin, b.ID)
 	prompts, err = os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
@@ -231,8 +228,7 @@ func TestEnvRefreshLive(t *testing.T) {
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
-	var a domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
+	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitClosed(t, root, admin, a.ID)
 	sess := openSessions(t, admin)
 	require.Len(t, sess, 1)
@@ -252,8 +248,7 @@ func TestEnvRefreshLive(t *testing.T) {
 		pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 		return err == nil && string(pid) != string(pid1) && hostRunning(sdir) && hasEnv("DEPLOY=two")
 	}, "idle host respawned with the new env")
-	var b domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
+	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	waitClosed(t, root, admin, b.ID) // a prompt to an unloaded conversation would fail
 	now := openSessions(t, admin)
 	require.Len(t, now, 1)
@@ -263,8 +258,7 @@ func TestEnvRefreshLive(t *testing.T) {
 	pid2, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
-	var c domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "c", Pool: "dev"}, &c))
+	c := createTicket(t, admin, rpc.CreateParams{Title: "c", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil
@@ -325,8 +319,7 @@ func TestEnvRefreshStopsDaemon(t *testing.T) {
 	writeEnv("one")
 	stop := start()
 	admin := dial(t, root.AdminSocket())
-	var a domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
+	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitClosed(t, root, admin, a.ID)
 	passEventually(t, root.Dir, func() bool { return daemons()["one"] != 0 }, "condition not met after supervisor passes")
 	old := daemons()["one"]
@@ -341,9 +334,192 @@ func TestEnvRefreshStopsDaemon(t *testing.T) {
 	admin = dial(t, root.AdminSocket())
 	passEventually(t, root.Dir, func() bool { return daemons()["two"] != 0 }, "agent respawned with the new env")
 	passEventually(t, root.Dir, func() bool { return !alive(old) }, "old daemon stopped")
-	var b domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
+	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	waitClosed(t, root, admin, b.ID)
 	assert.Equal(t, sess[0].ID, openSessions(t, admin)[0].ID, "same session")
 	assert.True(t, alive(daemons()["two"]), "new daemon left running")
+}
+
+// reloadPassYAML has a manual-only pool and the given triggers. The
+// tickets the triggers file wait in it; nothing claims them.
+const reloadPassYAML = `projects:
+  js: {}
+agents:
+  fake:
+    command: %q
+    args: [fake-agent]
+pools:
+  dev:
+    project: js
+    agent: fake
+    max_sessions: 0
+    dir: %q
+triggers:
+%s`
+
+// holdLog blocks the controller goroutine that logs msg until release is
+// closed, after telling held. A supervisor pass logs under tickMu, so
+// blocking one of its records holds the pass where it is. Since JOB-103
+// nothing in a pass runs a command or network call to hold it in.
+type holdLog struct {
+	slog.Handler
+	msg     string
+	held    chan<- struct{}
+	release <-chan struct{}
+}
+
+func (h holdLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		select {
+		case h.held <- struct{}{}:
+			<-h.release
+		default:
+		}
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h holdLog) WithAttrs(a []slog.Attr) slog.Handler {
+	return holdLog{h.Handler.WithAttrs(a), h.msg, h.held, h.release}
+}
+
+func (h holdLog) WithGroup(g string) slog.Handler {
+	return holdLog{h.Handler.WithGroup(g), h.msg, h.held, h.release}
+}
+
+// TestReloadDuringPass (JOB-104): a reload while a supervisor pass is
+// held open returns at once, the held pass finishes on the config it
+// started with, and the next pass uses the new one. The pass is held in
+// the log record of a-hold firing; a ticket labeled go lets the triggers
+// fire.
+func TestReloadDuringPass(t *testing.T) {
+	held := make(chan struct{})
+	release := make(chan struct{})
+	log := slog.New(holdLog{testLog(t).Handler(), "trigger fired", held, release})
+	root, start := poolRootOpt(t, "1m", control.Options{Log: log})
+	write := func(triggers string) {
+		t.Helper()
+		cfg := fmt.Sprintf(reloadPassYAML, os.Args[0], root.Dir, triggers)
+		require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	}
+	// Triggers run in name order: a-hold fires first and its log record
+	// holds the pass, then b-old files its ticket in the same pass.
+	write(`  a-hold:
+    when: {label: go, open_above: 0}
+    ticket: {title: hold, pool: dev}
+  b-old:
+    when: {label: go, open_above: 0}
+    ticket: {title: from-old, pool: dev}
+`)
+	stop := start()
+	defer stop()
+	admin := dial(t, root.AdminSocket())
+	titles := func() []string {
+		t.Helper()
+		var ts []domain.Ticket
+		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindTask}, &ts))
+		var out []string
+		for _, tk := range ts {
+			if tk.Title != "gate" && tk.Title != "hold" {
+				out = append(out, tk.Title)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	pass(t, root.Dir, 1)
+	require.Empty(t, titles(), "no gate: nothing fires")
+
+	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "gate", Labels: []string{"go"}}, nil))
+	v, ok := passChans.Load(root.Dir)
+	require.True(t, ok)
+	done := make(chan struct{})
+	select {
+	case v.(chan chan struct{}) <- done:
+	case <-time.After(dialWait):
+		t.Fatal("controller took no pass")
+	}
+	select {
+	case <-held:
+	case <-time.After(dialWait):
+		t.Fatal("the pass never fired a-hold")
+	}
+
+	write(`  b-new:
+    when: {label: go, open_above: 0}
+    ticket: {title: from-new, pool: dev}
+`)
+	// Before JOB-104 reload waited for the pass: this call would time out.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, admin.Call(ctx, rpc.MethodReload, struct{}{}, nil), "reload returns while the pass is held")
+	require.Empty(t, titles(), "the held pass has not reached b-old yet")
+
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(dialWait):
+		t.Fatal("held pass did not finish")
+	}
+	require.Equal(t, []string{"from-old"}, titles(), "the held pass ran on the config it started with")
+
+	pass(t, root.Dir, 1)
+	require.Equal(t, []string{"from-new", "from-old"}, titles(), "the next pass uses the new config")
+}
+
+// TestStartWithBadPack: a live pack using a var this binary does not set
+// keeps the controller up on the last good config, listed in attention,
+// until a reload succeeds (#227).
+func TestStartWithBadPack(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp("", "js")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	write := func(name, s string) {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte(s), 0o600))
+	}
+	host := "pack: pack.cue\nprojects: {js: {}}\nagents: {a: {command: x}}\n"
+	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "hi"}}`)
+	write(config.FileName, host)
+	root := config.Root{Dir: dir}
+
+	// First start saves the last good config.
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
+	dial(t, root.AdminSocket())
+	cancel()
+	require.NoError(t, <-done)
+	_, err = os.Stat(root.LastGood())
+	require.NoError(t, err)
+
+	// The pack now needs a var this binary does not set.
+	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: pack_newvar}}`)
+	ctx, cancel = context.WithCancel(t.Context())
+	done = make(chan error, 1)
+	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
+	admin := dial(t, root.AdminSocket())
+
+	var show rpc.ConfigShowResult
+	require.NoError(t, admin.Call(ctx, rpc.MethodConfigShow, struct{}{}, &show))
+	assert.Contains(t, show.Config["pools"], "dev", "serves the last good pools")
+	var att rpc.AttentionResult
+	require.NoError(t, admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
+	require.Len(t, att.Items, 1)
+	assert.Equal(t, rpc.AttentionConfig, att.Items[0].Kind)
+	assert.Contains(t, att.Items[0].Title, `reference "pack_newvar" not found`)
+
+	// Fixed pack: a reload clears the item.
+	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "hi"}}`)
+	require.NoError(t, admin.Call(ctx, rpc.MethodReload, struct{}{}, nil))
+	require.NoError(t, admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
+	assert.Empty(t, att.Items)
+
+	// Host config errors still fail fast.
+	write(config.FileName, host+"bogus: 1\n")
+	err = control.Run(t.Context(), config.Root{Dir: dir}, control.Options{Tick: time.Hour})
+	require.Error(t, err)
 }
