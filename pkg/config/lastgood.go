@@ -94,6 +94,18 @@ func parseLastGood(b []byte) (*Config, error) {
 		}
 		metadata = snapshot.Metadata
 	}
+	// Prior binaries saved an empty packs selector even after merging it.
+	definitions, err := pack.DecodeMap(b)
+	if err != nil {
+		return nil, err
+	}
+	if refs, ok := definitions["packs"].([]any); ok && len(refs) == 0 {
+		delete(definitions, "packs")
+		b, err = yaml.Marshal(definitions)
+		if err != nil {
+			return nil, err
+		}
+	}
 	c, err := Parse(b)
 	if err != nil {
 		return nil, err

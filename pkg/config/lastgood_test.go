@@ -164,8 +164,26 @@ packs: second: #Pack
 
 func TestLastGoodLegacyWithoutHooks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), LastGoodName)
-	require.NoError(t, os.WriteFile(path, []byte(hostBase+"pools:\n  dev: {agent: a, dir: /w}\n"), 0o600))
-	c, err := LoadLastGood(path)
+	legacy := []byte(hostBase + "pools:\n  dev: {agent: a, dir: /w, prompt: \"first line\\nsecond line\\n\"}\npacks: []\n")
+	var definitions map[string]any
+	require.NoError(t, yaml.Unmarshal(legacy, &definitions))
+	snapshot, err := yaml.Marshal(lastGoodSnapshot{
+		Config:   definitions,
+		Metadata: &lastGoodMetadata{Version: 1, Instances: []pack.Instance{}},
+	})
 	require.NoError(t, err)
-	assert.Contains(t, c.Pools, "dev")
+	for name, data := range map[string][]byte{"flat": legacy, "envelope": snapshot} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			c, err := LoadLastGood(path)
+			require.NoError(t, err)
+			assert.Equal(t, "first line\nsecond line\n", c.Pools["dev"].Prompt)
+		})
+	}
+	definitions["packs"] = []any{map[string]any{"path": "missing"}}
+	unresolved, err := yaml.Marshal(definitions)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, unresolved, 0o600))
+	_, err = LoadLastGood(path)
+	require.ErrorContains(t, err, "packs")
 }
