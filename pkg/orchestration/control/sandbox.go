@@ -3,9 +3,7 @@ package control
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 
-	"github.com/gfx-labs/acphost/pkg/cgroup"
 	"github.com/gfx-labs/acphost/pkg/sandbox"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -84,12 +82,7 @@ func (c *Controller) sessionSandbox(ctx context.Context, sc scope, p rpc.Session
 	res.Slot = f.Slot
 	res.User, res.Cgroup = spec.User, spec.Cgroup
 	if res.Cgroup != nil {
-		if res.Cgroup.Driver == cgroup.DriverSystemd {
-			// The live scope, if any: its name holds the holder's pid.
-			res.CgroupPath = c.sessionCgroupDir(c.config(), t.ID)
-		} else {
-			res.CgroupPath = filepath.Join(res.Cgroup.Parent, t.ID)
-		}
+		res.CgroupPath = execsandbox.SessionCgroupDir(c.root, t.ID, res.Cgroup.Driver, res.Cgroup.Parent)
 	}
 	if spec.Sandbox != nil {
 		argv, err := sandbox.Args(*spec.Sandbox, spec.Command, spec.Args, spec.Dir)

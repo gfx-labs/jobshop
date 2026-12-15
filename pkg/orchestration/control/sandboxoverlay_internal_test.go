@@ -13,7 +13,6 @@ import (
 	"github.com/gfx-labs/acphost/pkg/userns"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	isolation "github.com/gfx-labs/jobshop/pkg/execution/sandbox"
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,8 +186,9 @@ pools:
   limited: {agent: fake, dir: %[1]q, isolation: {limits: {memory: 1G}}}
   mapped: {agent: fake, dir: %[1]q, isolation: {user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: ["0"]}}}
 `)
-	c.cgroupOnce.Do(func() {})
-	c.cgroup = isolation.Delegation{Err: os.ErrPermission}
+	c.cgroups = isolation.Cgroups{Log: c.log, Setup: func() isolation.Delegation {
+		return isolation.Delegation{Err: os.ErrPermission}
+	}}
 
 	var s host.Spec
 	require.NoError(t, c.applyIsolation(&s, "plain"))
@@ -223,11 +223,12 @@ pools:
 limits:
   cgroup_driver: systemd
 `)
-	c.cgroupOnce.Do(func() {})
-	c.cgroup = isolation.Delegation{Err: os.ErrPermission}
+	c.cgroups.Setup = func() isolation.Delegation {
+		t.Fatal("systemd must not touch the delegated cgroup")
+		return isolation.Delegation{}
+	}
 	cfg := c.config()
-	assert.False(t, wantsCgroup(cfg), "no delegated cgroup set up")
-	assert.Empty(t, c.hostsCgroup())
+	c.cgroups.Start(cfg)
 
 	var s host.Spec
 	require.NoError(t, c.applyIsolation(&s, "limited"), "no delegation needed")
@@ -244,34 +245,11 @@ limits:
 	assert.Empty(t, c.isolationKey("plain"))
 
 	cfg.Limits.Cgroup = &config.HostCgroup{}
-	hc, err := c.poolCgroup(cfg, "plain")
-	require.NoError(t, err)
-	assert.Equal(t, &cgroup.Cgroup{Driver: cgroup.DriverSystemd, Parent: config.DefaultSessionsSlice}, hc)
+	c.cgroups.Tune(cfg.Limits)
+	require.NoError(t, c.applyIsolation(&s, "plain"))
+	assert.Equal(t, &cgroup.Cgroup{Driver: cgroup.DriverSystemd, Parent: config.DefaultSessionsSlice}, s.Cgroup)
 
 	spec, ok := c.preflightSpec(cfg, "limited")
 	require.True(t, ok)
 	assert.Equal(t, cgroup.DriverSystemd, spec.Cgroup.Driver, "preflight runs the systemd checks")
-}
-
-// TestHostPlacement (#992): with systemd a session host starts in a scope
-// in the sessions slice (InScope), with cgroupfs in the hosts cgroup
-// (InCgroup) or the controller's.
-func TestHostPlacement(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		limits string
-		setup  isolation.Delegation
-		want   session.Placement
-	}{
-		{"systemd default slice", "limits:\n  cgroup_driver: systemd\n", isolation.Delegation{}, session.Placement{Systemd: true, Slice: config.DefaultSessionsSlice}},
-		{"systemd slice", "limits:\n  cgroup_driver: systemd\n  sessions_slice: x.slice\n  cgroup: {}\n", isolation.Delegation{Hosts: "/h"}, session.Placement{Systemd: true, Slice: "x.slice"}},
-		{"cgroupfs split", "limits:\n  cgroup: {}\n", isolation.Delegation{Hosts: "/h"}, session.Placement{Cgroup: "/h"}},
-		{"cgroupfs no split", "", isolation.Delegation{Hosts: "/h"}, session.Placement{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, _, _ := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  fake: {command: /bin/false}\npools:\n  plain: {agent: fake, dir: %[1]q}\n"+tc.limits)
-			c.cgroupOnce.Do(func() { c.cgroup = tc.setup })
-			assert.Equal(t, tc.want, c.hostPlacement())
-		})
-	}
 }

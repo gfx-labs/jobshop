@@ -23,5 +23,5 @@ func (c *Controller) stopHost(dir string) {
 // startDetachedHost starts the session host for dir where the config
 // places it (JOB-91, #992), see session.StartDetached.
 func (c *Controller) startDetachedHost(id, dir string) (*proc.Detached, error) {
-	return session.StartDetached(id, dir, hostInheritedEnv(), c.hostPlacement(), c.log)
+	return session.StartDetached(id, dir, hostInheritedEnv(), c.cgroups.HostPlacement(c.config().Limits), c.log)
 }

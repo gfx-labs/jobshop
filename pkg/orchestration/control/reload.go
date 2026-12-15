@@ -154,7 +154,7 @@ func (c *Controller) applyReload(ctx context.Context, by string, files []string,
 				c.ensurePoolEscalation(ctx, pool, failed[pool])
 			}
 			// New weights and cap take effect now; hosts moved on first use.
-			c.tuneCgroup(cfg)
+			c.cgroups.Tune(cfg.Limits)
 			msg := "config reloaded"
 			if by != "" {
 				msg += " (" + by + ")"

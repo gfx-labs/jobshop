@@ -7,19 +7,12 @@ import (
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/acphost/pkg/proc"
+
+	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 )
 
-// Placement is where a new session host starts. With the systemd driver
-// (#992) that is a transient scope in the sessions slice
-// (acphost.InScope): the manager owns it, so the host and an agent
-// without a pool scope are outside the controller's unit and a restart
-// finds the unit empty. With cgroupfs it is the hosts cgroup
-// (acphost.InCgroup), or nothing: the host stays in the controller's.
-type Placement struct {
-	Systemd bool   // start in a scope in Slice
-	Slice   string // the sessions slice, with systemd
-	Cgroup  string // the hosts cgroup dir, with cgroupfs
-}
+// Placement is where a new session host starts.
+type Placement = sandbox.HostPlacement
 
 // StartDetached starts the session host for dir as this binary re-exec'd
 // in its own session (acphost.StartDetached, #904), with env as its

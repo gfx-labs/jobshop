@@ -312,8 +312,9 @@ func TestDetachedHostSpawnStop(t *testing.T) {
 func TestDetachedHostCgroupFallback(t *testing.T) {
 	t.Parallel()
 	c, logs := rulesController(t, rulesBase+"limits:\n  cgroup: {}\n")
-	c.cgroupOnce.Do(func() { c.cgroup = sandbox.Delegation{Hosts: filepath.Join(t.TempDir(), "missing")} })
-	require.NotEmpty(t, c.hostsCgroup())
+	c.cgroups = sandbox.Cgroups{Log: c.log, Setup: func() sandbox.Delegation {
+		return sandbox.Delegation{Hosts: filepath.Join(t.TempDir(), "missing")}
+	}}
 	dir := detachedHostDir(t)
 	d, err := c.startDetachedHost("js-s1", dir)
 	require.NoError(t, err)

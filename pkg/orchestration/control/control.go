@@ -192,13 +192,7 @@ type Controller struct {
 	// localMemory serializes local memory writes and restores (#592), so
 	// a write's before text is the file it replaced.
 	localMemory knowledge.LocalMemory
-	// cgroup is the delegated sessions cgroup for isolation limits (#388),
-	// set up once on first need.
-	cgroupOnce sync.Once
-	cgroup     sandbox.Delegation
-	// hostsMoved is set once live hosts were moved out of the controller's
-	// cgroup into the sessions cgroup (JOB-91).
-	hostsMoved atomic.Bool
+	cgroups     sandbox.Cgroups
 	// slotMu makes picking a per-session id and creating the session one
 	// step (#540).
 	slotMu sync.Mutex
@@ -338,11 +332,12 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 
 	c := &Controller{
 		root: root, live: live, store: st, opt: opt, log: log, metrics: m, incidents: incidents,
-		tracer: opt.Tracer,
-		probe:  probe,
-		super:  newSupervisor(),
-		minter: identity.NewMinter(),
-		events: ev,
+		tracer:  opt.Tracer,
+		cgroups: sandbox.Cgroups{Setup: sandbox.Setup, Log: log},
+		probe:   probe,
+		super:   newSupervisor(),
+		minter:  identity.NewMinter(),
+		events:  ev,
 	}
 	c.hooks().Remember(lc.runtime)
 	// The stream starts at the current end of history; older rows are
@@ -365,12 +360,7 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 		c.saveLastGood(lc.cfg)
 	}
 	c.loadScale()
-	if wantsCgroup(cfg) {
-		// Before any session spawns, so the controller is in its leaf
-		// cgroup when it enables controllers for sessions (#388).
-		c.ensureCgroup()
-		c.tuneCgroup(cfg)
-	}
+	c.cgroups.Start(cfg)
 	defer c.cancel()
 	return c.serve()
 }

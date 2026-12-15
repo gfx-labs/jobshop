@@ -63,7 +63,7 @@ func (c *Controller) runIsolatedCmd(ctx context.Context, ic isolatedCmd) (proc.E
 			Cfg: ic.cfg, Pool: ic.pool, Own: ic.own, Name: ic.name,
 			TmpDir: filepath.Join(c.root.Dir, "tmp"),
 			Exe:    c.hostExe,
-			Cgroup: c.poolCgroup,
+			Cgroup: c.cgroups.Pool,
 		})
 		if cleanup != nil {
 			defer cleanup()

@@ -36,8 +36,8 @@ func UserFor(u config.IsolationUser) (*userns.User, error) {
 }
 
 // CommandSetup is what IsolateSpec needs to give a controller command
-// its pool's sandbox, user and cgroup. The callbacks keep the controller
-// state (binary path, delegated cgroup) on the controller's side.
+// its pool's sandbox, user and cgroup. The callbacks resolve the binary
+// path and pool cgroup only when the command needs them.
 type CommandSetup struct {
 	// Cfg is the config the pool's isolation comes from.
 	Cfg  *config.Config

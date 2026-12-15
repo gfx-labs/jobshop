@@ -1,18 +1,19 @@
 package sandbox
 
 import (
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/gfx-labs/jobshop/pkg/testutil"
 
 	"github.com/gfx-labs/acphost/pkg/cgroup"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // TestSetupCgroupAt runs the setup on a plain directory standing in for
@@ -94,24 +95,50 @@ func TestReadCgroupStats(t *testing.T) {
 	assert.Equal(t, Stats{}, ReadStats(filepath.Join(d, "missing")))
 }
 
-// TestTuneCgroupAt: the controller outweighs sessions and sessions carry
-// the cap (JOB-91).
-func TestTuneCgroupAt(t *testing.T) {
+func limitedPoolConfig() *config.Config {
+	return &config.Config{Pools: map[string]config.Pool{
+		"limited": {Isolation: &config.Isolation{Limits: &config.CgroupLimits{Pids: 8}}},
+	}}
+}
+
+// A reload changes weights and lifts the cap, but must not move new
+// controller children as if they were surviving session hosts (JOB-91).
+func TestCgroupReload(t *testing.T) {
 	own := t.TempDir()
-	for _, d := range []string{"controller", "sessions"} {
-		require.NoError(t, os.Mkdir(filepath.Join(own, d), 0o755))
-	}
+	g := Cgroups{Log: slog.New(slog.DiscardHandler), Setup: func() Delegation {
+		d := SetupAt(cgroup.DelegatedInfo{Path: own, Writable: true, Controllers: []string{"cpu", "memory", "pids"}}, os.Getpid())
+		require.NoError(t, d.Err)
+		return d
+	}}
 	read := func(rel string) string {
 		b, err := os.ReadFile(filepath.Join(own, rel))
 		require.NoError(t, err)
 		return string(b)
 	}
-	require.NoError(t, TuneAt(own, config.HostCgroup{SessionsCPU: "5"}))
+	cfg := limitedPoolConfig()
+	g.Start(cfg)
+	assert.NoFileExists(t, filepath.Join(own, "sessions/cpu.max"))
+	assert.Equal(t, HostPlacement{}, g.HostPlacement(cfg.Limits))
+	leaf := filepath.Join(own, "controller/cgroup.procs")
+	// A plain file keeps the last write. The controller pid must be skipped.
+	pid := os.Getpid()
+	testutil.WriteText(t, leaf, fmt.Sprintf("%d\n%d\n%d\n", pid+1, pid+2, pid))
+	cfg.Limits.Cgroup = &config.HostCgroup{SessionsCPU: "5"}
+	g.Tune(cfg.Limits)
+	assert.Equal(t, fmt.Sprint(pid+2), read("sessions/hosts/cgroup.procs"))
+	assert.Equal(t, HostPlacement{Cgroup: filepath.Join(own, "sessions/hosts")}, g.HostPlacement(cfg.Limits))
+	hc, err := g.Pool(cfg, "limited")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(own, "sessions"), hc.Parent)
 	assert.Equal(t, "1000", read("controller/cpu.weight"))
 	assert.Equal(t, "100", read("sessions/cpu.weight"))
 	assert.Equal(t, "500000 100000", read("sessions/cpu.max"))
 
-	require.NoError(t, TuneAt(own, config.HostCgroup{SessionsCPUWeight: 50, ControllerCPUWeight: 9000}))
+	testutil.WriteText(t, leaf, fmt.Sprint(pid+3))
+	cfg.Limits.Cgroup = &config.HostCgroup{SessionsCPUWeight: 50, ControllerCPUWeight: 9000}
+	g.Tune(cfg.Limits)
+	assert.Equal(t, fmt.Sprint(pid+2), read("sessions/hosts/cgroup.procs"))
+	assert.Equal(t, fmt.Sprint(pid+3), read("controller/cgroup.procs"))
 	assert.Equal(t, "9000", read("controller/cpu.weight"))
 	assert.Equal(t, "50", read("sessions/cpu.weight"))
 	assert.Equal(t, "max", read("sessions/cpu.max"), "an unset cap lifts the old one on reload")
@@ -119,17 +146,44 @@ func TestTuneCgroupAt(t *testing.T) {
 	assert.Error(t, TuneAt(t.TempDir(), config.HostCgroup{}), "missing children are reported")
 }
 
-// TestMoveHosts: hosts left in the controller's cgroup move to hosts,
-// the controller stays (JOB-91).
-func TestMoveHosts(t *testing.T) {
-	own := t.TempDir()
-	hosts := filepath.Join(own, "sessions", "hosts")
-	require.NoError(t, os.MkdirAll(hosts, 0o755))
-	require.NoError(t, os.Mkdir(filepath.Join(own, "controller"), 0o755))
-	testutil.WriteText(t, filepath.Join(own, "controller", "cgroup.procs"), "7\n11\n12\n")
-	MoveHosts(Delegation{Sessions: filepath.Join(own, "sessions"), Hosts: hosts}, 7)
-	// A plain file keeps the last write; cgroupfs moves one pid per write.
-	b, err := os.ReadFile(filepath.Join(hosts, "cgroup.procs"))
-	require.NoError(t, err)
-	assert.Equal(t, "12", string(b))
+func TestHostPlacement(t *testing.T) {
+	g := Cgroups{Setup: func() Delegation {
+		t.Fatal("no delegation needed")
+		return Delegation{}
+	}}
+	g.Start(&config.Config{})
+	assert.Equal(t, HostPlacement{}, g.HostPlacement(config.Limits{}))
+	l := config.Limits{CgroupDriver: config.CgroupDriverSystemd}
+	assert.Equal(t, HostPlacement{Systemd: true, Slice: config.DefaultSessionsSlice}, g.HostPlacement(l))
+	l.SessionsSlice, l.Cgroup = "x.slice", &config.HostCgroup{}
+	assert.Equal(t, HostPlacement{Systemd: true, Slice: "x.slice"}, g.HostPlacement(l))
+}
+
+func TestCgroupPoolStats(t *testing.T) {
+	root := config.Root{Dir: t.TempDir()}
+	sessions := t.TempDir()
+	g := Cgroups{Log: slog.New(slog.DiscardHandler), Setup: func() Delegation {
+		return Delegation{Sessions: sessions}
+	}}
+	cfg := limitedPoolConfig()
+	ids := []string{"one", "two", "missing"}
+	_, ok := g.PoolStats(cfg, root, "limited", ids)
+	assert.False(t, ok, "metrics must not set up a delegation")
+	g.Start(cfg)
+	for i, id := range ids[:2] {
+		dir := filepath.Join(sessions, id)
+		require.NoError(t, os.Mkdir(dir, 0o755))
+		testutil.WriteText(t, filepath.Join(dir, "memory.current"), fmt.Sprint(i+1))
+	}
+	sum, ok := g.PoolStats(cfg, root, "limited", ids)
+	require.True(t, ok)
+	assert.Equal(t, Stats{Memory: 3}, sum)
+	cfg.Limits.CgroupDriver = config.CgroupDriverSystemd
+	scope := t.TempDir()
+	require.NoError(t, os.MkdirAll(root.SessionDir("one"), 0o755))
+	testutil.WriteText(t, filepath.Join(root.SessionDir("one"), "isolation.json"), fmt.Sprintf(`{"cgroup":{"dir":%q}}`, scope))
+	testutil.WriteText(t, filepath.Join(scope, "cpu.stat"), "usage_usec 10\n")
+	sum, ok = g.PoolStats(cfg, root, "limited", ids)
+	require.True(t, ok)
+	assert.Equal(t, Stats{CPUUsec: 10}, sum, "use recorded scope, not old cgroupfs paths")
 }

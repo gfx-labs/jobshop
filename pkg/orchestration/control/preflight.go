@@ -49,7 +49,7 @@ func (c *Controller) preflightSpec(cfg *config.Config, pool string) (host.Spec, 
 	// With cgroupfs the parent is the sessions cgroup the controller set
 	// up, and a setup failure is reported at spawn (applyIsolation). With
 	// systemd Preflight checks the slice name and the manager (#944).
-	if hc, err := c.poolCgroup(cfg, pool); err == nil {
+	if hc, err := c.cgroups.Pool(cfg, pool); err == nil {
 		s.Cgroup = hc
 	}
 	return s, s.Sandbox != nil || s.User != nil || s.Cgroup != nil
