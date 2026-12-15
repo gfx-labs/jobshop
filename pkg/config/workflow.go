@@ -226,18 +226,12 @@ func (s Step) Argv() ([]string, error) {
 
 // TimeoutDur is Timeout or the default.
 func (s Step) TimeoutDur() time.Duration {
-	if d, err := time.ParseDuration(s.Timeout); err == nil && d > 0 {
-		return d
-	}
-	return DefaultStepTimeout
+	return Duration(s.Timeout, DefaultStepTimeout)
 }
 
 // RetryAfterDur is RetryAfter or the default.
 func (s Step) RetryAfterDur() time.Duration {
-	if d, err := time.ParseDuration(s.RetryAfter); err == nil && d > 0 {
-		return d
-	}
-	return DefaultStepRetryAfter
+	return Duration(s.RetryAfter, DefaultStepRetryAfter)
 }
 
 // ConcurrencyLimit is Concurrency or the default.

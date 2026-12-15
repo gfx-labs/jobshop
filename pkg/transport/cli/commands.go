@@ -403,7 +403,7 @@ type poolListCmd struct {
 }
 
 func (c poolListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodPoolList, rpc.PoolListParams{Label: c.Label}, nil)
+	return g.call(rpc.MethodPoolList, rpc.PoolListParams(c), nil)
 }
 
 type poolUnquarantineCmd struct {
@@ -411,7 +411,7 @@ type poolUnquarantineCmd struct {
 }
 
 func (c poolUnquarantineCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodPoolUnquarantine, rpc.PoolParams{Pool: c.Pool}, nil)
+	return g.call(rpc.MethodPoolUnquarantine, rpc.PoolParams(c), nil)
 }
 
 type triggerListCmd struct{}
@@ -526,7 +526,7 @@ type ticketTraceCmd struct {
 }
 
 func (c ticketTraceCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodTicketTrace, rpc.TraceParams{ID: c.ID, Depth: c.Depth}, nil)
+	return g.call(rpc.MethodTicketTrace, rpc.TraceParams(c), nil)
 }
 
 type ticketListCmd struct {
@@ -619,7 +619,7 @@ type ticketReopenCmd struct {
 }
 
 func (c ticketReopenCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodTicketReopen, rpc.IDParams{ID: c.ID}, nil)
+	return g.call(rpc.MethodTicketReopen, rpc.IDParams(c), nil)
 }
 
 type ticketUndeferCmd struct {
@@ -627,7 +627,7 @@ type ticketUndeferCmd struct {
 }
 
 func (c ticketUndeferCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodTicketUndefer, rpc.IDParams{ID: c.ID}, nil)
+	return g.call(rpc.MethodTicketUndefer, rpc.IDParams(c), nil)
 }
 
 // decision (#603): resolve a planner proposal (a ticket labeled proposed).
@@ -715,7 +715,7 @@ type heartbeatCmd struct {
 }
 
 func (c heartbeatCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodHeartbeat, rpc.IDParams{ID: c.ID}, nil)
+	return g.call(rpc.MethodHeartbeat, rpc.IDParams(c), nil)
 }
 
 type releaseCmd struct {
@@ -776,7 +776,7 @@ type readyCmd struct {
 }
 
 func (c readyCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodReady, rpc.ReadyParams{Project: c.Project, Pool: c.Pool, Limit: c.Limit}, nil)
+	return g.call(rpc.MethodReady, rpc.ReadyParams(c), nil)
 }
 
 type edgeCmd struct {
@@ -785,19 +785,19 @@ type edgeCmd struct {
 }
 
 type edgeArgs struct {
-	From string `arg:"" help:"Dependent ticket."`
-	To   string `arg:"" help:"Ticket it depends on."`
-	Kind string `default:"blocks" enum:"blocks,waits_for,tracks" help:"Edge kind."`
+	From string          `arg:"" help:"Dependent ticket."`
+	To   string          `arg:"" help:"Ticket it depends on."`
+	Kind domain.EdgeKind `default:"blocks" enum:"blocks,waits_for,tracks" help:"Edge kind."`
 }
 
 func (c edgeArgs) Run(g *Globals) error {
-	return g.call(rpc.MethodEdgeAdd, rpc.EdgeParams{From: c.From, To: c.To, Kind: domain.EdgeKind(c.Kind)}, nil)
+	return g.call(rpc.MethodEdgeAdd, rpc.EdgeParams(c), nil)
 }
 
-type edgeRm struct{ edgeArgs }
+type edgeRm edgeArgs
 
 func (c edgeRm) Run(g *Globals) error {
-	return g.call(rpc.MethodEdgeRemove, rpc.EdgeParams{From: c.From, To: c.To, Kind: domain.EdgeKind(c.Kind)}, nil)
+	return g.call(rpc.MethodEdgeRemove, rpc.EdgeParams(c), nil)
 }
 
 type labelCmd struct {
@@ -811,13 +811,13 @@ type labelArgs struct {
 }
 
 func (c labelArgs) Run(g *Globals) error {
-	return g.call(rpc.MethodLabelAdd, rpc.LabelParams{ID: c.ID, Label: c.Label}, nil)
+	return g.call(rpc.MethodLabelAdd, rpc.LabelParams(c), nil)
 }
 
-type labelRm struct{ labelArgs }
+type labelRm labelArgs
 
 func (c labelRm) Run(g *Globals) error {
-	return g.call(rpc.MethodLabelRemove, rpc.LabelParams{ID: c.ID, Label: c.Label}, nil)
+	return g.call(rpc.MethodLabelRemove, rpc.LabelParams(c), nil)
 }
 
 type sessionCmd struct {
@@ -872,17 +872,13 @@ func (c sessionCordonCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID}, nil)
 }
 
-type sessionUncordonCmd struct {
-	ID string `arg:"" help:"Session id."`
-}
+type sessionUncordonCmd sessionCordonCmd
 
 func (c sessionUncordonCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID, Uncordon: true}, nil)
 }
 
-type sessionDrainCmd struct {
-	ID string `arg:"" help:"Session id."`
-}
+type sessionDrainCmd sessionCordonCmd
 
 func (c sessionDrainCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID, Drain: true}, nil)
@@ -896,7 +892,7 @@ type sessionCloseCmd struct {
 }
 
 func (c sessionCloseCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionClose, rpc.SessionCloseParams{ID: c.ID, Handoff: c.Handoff, Reason: c.Reason, DryRun: c.DryRun}, nil)
+	return g.call(rpc.MethodSessionClose, rpc.SessionCloseParams(c), nil)
 }
 
 // sessionPromptCmd shows pool prompt, prompt rules and ticket as the
@@ -1031,7 +1027,7 @@ type sessionListCmd struct {
 }
 
 func (c sessionListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionList, rpc.SessionListParams{All: c.All, State: c.State, Since: c.Since}, nil)
+	return g.call(rpc.MethodSessionList, rpc.SessionListParams(c), nil)
 }
 
 // sessionRestartCmd: a busy session restarts after its current turn; the
@@ -1042,7 +1038,7 @@ type sessionRestartCmd struct {
 }
 
 func (c sessionRestartCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: c.ID, Now: c.Now}, nil)
+	return g.call(rpc.MethodSessionRestart, rpc.SessionRestartParams(c), nil)
 }
 
 type sessionReapCmd struct {
@@ -1052,9 +1048,7 @@ type sessionReapCmd struct {
 }
 
 func (c sessionReapCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionReap, rpc.SessionReapParams{
-		Closed: c.Closed, OlderThan: c.OlderThan, DryRun: c.DryRun,
-	}, nil)
+	return g.call(rpc.MethodSessionReap, rpc.SessionReapParams(c), nil)
 }
 
 type sessionNewCmd struct {
@@ -1093,7 +1087,7 @@ type reportIncidentsCmd struct {
 }
 
 func (c reportIncidentsCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodReportIncidents, rpc.IncidentsParams{Since: c.Since}, nil)
+	return g.call(rpc.MethodReportIncidents, rpc.IncidentsParams(c), nil)
 }
 
 type reportCIFailuresCmd struct {
@@ -1148,10 +1142,7 @@ type activityCmd struct {
 }
 
 func (c activityCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodActivityList, rpc.ActivityListParams{
-		Since: c.Since, Source: c.Source, Repo: c.Repo, Kind: c.Kind, Actor: c.Actor,
-		Bots: c.Bots, Ticket: c.Ticket, Limit: c.Limit,
-	}, nil)
+	return g.call(rpc.MethodActivityList, rpc.ActivityListParams(c), nil)
 }
 
 type guardCmd struct {
