@@ -23,6 +23,7 @@ func (get TicketSource) LoadRun(ctx context.Context, id string) (domain.Ticket, 
 	return t, f, err
 }
 
+// Run loads run state for wait evaluation.
 func (get TicketSource) Run(ctx context.Context, id string) (RunState, error) {
 	t, f, err := get.LoadRun(ctx, id)
 	if err != nil {
@@ -31,6 +32,7 @@ func (get TicketSource) Run(ctx context.Context, id string) (RunState, error) {
 	return RunState{Closed: t.Status == domain.StatusClosed, State: f.State}, nil
 }
 
+// Question loads question state for wait evaluation.
 func (get TicketSource) Question(ctx context.Context, id string) (QuestionState, error) {
 	t, err := get(ctx, id)
 	if err != nil {

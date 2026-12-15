@@ -65,7 +65,7 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 		}
 	}
 	for _, change := range plan.GitHubChanges() {
-		if err := c.githubWrite(ctx, plan.Ref.Repo, change); err != nil && !(change.AllowMissing && github.IsNotFound(err)) {
+		if err := c.githubWrite(ctx, plan.Ref.Repo, change); err != nil && (!change.AllowMissing || !github.IsNotFound(err)) {
 			return nil, err
 		}
 	}

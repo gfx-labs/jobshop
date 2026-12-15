@@ -16,16 +16,18 @@ const (
 	// CrashReleaseReason marks a release by a crashed session in history,
 	// so crashes per ticket can be counted.
 	CrashReleaseReason = "session crashed"
-	QuarantineLabel    = "quarantined"
-	quarantineCrashes  = 3
-	quarantineFor      = time.Hour
-	PoolMetaPack       = "pool"
-	PoolPause          = 15 * time.Minute
+	// QuarantineLabel excludes a ticket from normal assignment.
+	QuarantineLabel   = "quarantined"
+	quarantineCrashes = 3
+	quarantineFor     = time.Hour
+	PoolMetaPack      = "pool"
+	PoolPause         = 15 * time.Minute
 )
 
 // TicketCrashes tracks crash releases since the last quarantine label change.
 type TicketCrashes []string
 
+// Record folds one history entry into the current crash window.
 func (c *TicketCrashes) Record(op, actor string, diff json.RawMessage) {
 	var d struct {
 		Reason string `json:"reason"`
@@ -40,9 +42,13 @@ func (c *TicketCrashes) Record(op, actor string, diff json.RawMessage) {
 	}
 }
 
-func (c TicketCrashes) Quarantine() bool              { return len(c) >= quarantineCrashes }
+// Quarantine reports whether the crash threshold has been reached.
+func (c TicketCrashes) Quarantine() bool { return len(c) >= quarantineCrashes }
+
+// Until returns the expiry for a new quarantine.
 func (c TicketCrashes) Until(now time.Time) time.Time { return now.Add(quarantineFor) }
 
+// Comment explains the crash history and how to release the ticket.
 func (c TicketCrashes) Comment(id string, until time.Time, reasons map[string]string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Quarantined until %s: released by %d crashed sessions.\n", until.UTC().Format(time.RFC3339), len(c))
@@ -53,6 +59,7 @@ func (c TicketCrashes) Comment(id string, until time.Time, reasons map[string]st
 	return b.String()
 }
 
+// Escalation describes the ticket for a paused pool.
 type Escalation struct {
 	Project, Pool, Title, Body string
 	Meta                       json.RawMessage

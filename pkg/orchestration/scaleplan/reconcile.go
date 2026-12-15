@@ -35,6 +35,7 @@ func (t Target) Recommend(p config.Pool, demand, open int, now time.Time, hist [
 	return Desired(p, demand, now, hist)
 }
 
+// WarmFloor returns the minimum idle capacity for this target.
 func (t Target) WarmFloor(p config.Pool) int {
 	if t.Fixed {
 		return t.Count
@@ -98,6 +99,7 @@ type Grant struct {
 	keys  []string
 }
 
+// Repo returns the assigned repository or an empty string for an unkeyed slot.
 func (g Grant) Repo(i int) string {
 	if i < len(g.keys) {
 		return g.keys[i]
