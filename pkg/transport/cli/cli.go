@@ -115,6 +115,7 @@ type root struct {
 	Recall    recallCmd    `cmd:"" help:"Search past comments, session journals and learnings. Run it on a failure and before asking a human."`
 	Journal   journalCmd   `cmd:"" help:"Search every session's journal with LogsQL on VictoriaLogs (journal.victorialogs), and backfill it."`
 	System    systemCmd    `cmd:"" help:"Controller status: supervisor pass timings (any session)."`
+	Status    statusCmd    `cmd:"" help:"Work summary: targets, runs in flight, blocked tickets, PRs merged in the last 7 days, decisions waiting. Not jobshop system status, which prints supervisor pass timings (admin, or pool grant attention)."`
 	Whoami    whoamiCmd    `cmd:"" help:"Show the caller's scope."`
 	Version   versionCmd   `cmd:"" help:"Print version information."`
 	Help      helpCmd      `cmd:"" help:"Show help for a command, from the same text as --help: jobshop help linear assign."`
