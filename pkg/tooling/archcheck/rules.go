@@ -81,7 +81,7 @@ func rules() []Rule {
 			From: []string{
 				"./pkg/storage/store", "./pkg/storage/store/sqlite", "./pkg/storage/store/postgres", "./pkg/storage/store/storerules",
 				"./pkg/storage/store/writekey", "./pkg/knowledge", "./pkg/knowledge/memory",
-				"./pkg/config", "./pkg/config/cron", "./pkg/ids", "./pkg/pack", "./pkg/pack/cue", "./pkg/pack/tmpl",
+				"./pkg/config", "./pkg/ids", "./pkg/pack", "./pkg/pack/cue", "./pkg/pack/tmpl",
 				"./pkg/integrations/apicall", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/identity",
 				"./pkg/support/clock", "./pkg/support/redact", "./pkg/support/logctx", "./pkg/support/telemetry",
 				"./pkg/execution/automation/...", "./pkg/execution/automation",
@@ -248,9 +248,9 @@ func onlyRules() []Only {
 		},
 		{
 			Name: "independent-leaves",
-			Why:  "These packages are used on their own or by many others: clock, cron, logctx, redact and tmpl by most of the module, knowledge/memory by the CLI and the prompt rule without a database (JOB-170: it imports neither the store nor the learning and edit records in pkg/knowledge), pack/cue as the standalone CUE evaluation, ids and apicall as generator and token mechanics, runbook and flaky as development tools with one caller each. If one imports another package of the module, every consumer takes the cost. Third-party imports are fine.",
+			Why:  "These packages are used on their own or by many others: clock, logctx, redact and tmpl by most of the module, knowledge/memory by the CLI and the prompt rule without a database (JOB-170: it imports neither the store nor the learning and edit records in pkg/knowledge), pack/cue as the standalone CUE evaluation, ids and apicall as generator and token mechanics, runbook and flaky as development tools with one caller each. If one imports another package of the module, every consumer takes the cost. Third-party imports are fine.",
 			From: []string{
-				"./pkg/support/clock", "./pkg/config/cron", "./pkg/support/logctx", "./pkg/support/redact", "./pkg/pack/tmpl",
+				"./pkg/support/clock", "./pkg/support/logctx", "./pkg/support/redact", "./pkg/pack/tmpl",
 				"./pkg/knowledge/memory", "./pkg/pack/cue", "./pkg/ids", "./pkg/integrations/apicall",
 				"./pkg/tooling/runbook", "./pkg/tooling/flaky", "./pkg/tooling/notes",
 			},

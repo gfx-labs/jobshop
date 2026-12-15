@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenkalti/backoff/v5"
+
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"go.opentelemetry.io/otel/metric"
 
@@ -71,7 +73,7 @@ type Shipper struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	started  bool
-	failures int
+	retry    backoff.ExponentialBackOff
 	retryAt  time.Time
 	lastErr  string
 	// lagMu guards lag, so attention does not wait on a slow insert.
@@ -84,7 +86,9 @@ type Shipper struct {
 // New returns a shipper with nothing tracked; the first pass picks up
 // open sessions and those closed in the last day.
 func New(h Host, log *slog.Logger, m *telemetry.Metrics) *Shipper {
-	return &Shipper{host: h, log: log, metrics: m, sessions: map[string]*session{}}
+	sh := &Shipper{host: h, log: log, metrics: m, sessions: map[string]*session{}, retry: backoff.ExponentialBackOff{InitialInterval: 2 * shipEvery, Multiplier: 2, MaxInterval: shipBackoffMax}}
+	sh.retry.Reset()
+	return sh
 }
 
 type session struct {
@@ -349,13 +353,14 @@ func (sh *Shipper) sendBatches(ctx context.Context, cl *journal.Client) (int, er
 			}
 		}
 		if len(parts) == 0 {
-			sh.failures, sh.lastErr = 0, ""
+			sh.retry.Reset()
+			sh.lastErr = ""
 			return total, nil
 		}
 		if err := cl.Insert(ctx, body.Bytes()); err != nil {
-			sh.failures++
+
 			sh.lastErr = err.Error()
-			wait := min(shipEvery<<min(sh.failures, 7), shipBackoffMax)
+			wait := sh.retry.NextBackOff()
 			sh.retryAt = sh.host.Now().Add(wait)
 			for _, p := range parts {
 				sh.metrics.JournalErrors.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(p.s.t.Pool)))

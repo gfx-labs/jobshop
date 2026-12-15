@@ -144,6 +144,7 @@ func fakeLinearOAuth(t *testing.T, ttl time.Duration) (*httptest.Server, *atomic
 	var n atomic.Int32
 	var scope atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != "client_credentials" {
 			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 			return

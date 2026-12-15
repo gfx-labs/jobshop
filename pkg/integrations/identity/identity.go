@@ -7,22 +7,20 @@ package identity
 
 import (
 	"context"
-	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bradleyfalzon/ghinstallation/v2"
+	"github.com/golang-jwt/jwt/v4"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
@@ -98,7 +96,7 @@ func (m *Minter) Token(ctx context.Context, name string, id config.Identity, tar
 		if t, ok := m.cache[key]; ok && now.Add(refreshBefore).Before(t.Expires) {
 			return t, nil
 		}
-		t, err := m.mint(ctx, id, inst, now)
+		t, err := m.mint(ctx, id, inst)
 		if err != nil {
 			return Token{}, fmt.Errorf("identity %s: %w", name, err)
 		}
@@ -239,51 +237,56 @@ func (m *Minter) Login(ctx context.Context, name string, id config.Identity) (st
 	return u.Login, nil
 }
 
-func (m *Minter) mint(ctx context.Context, id config.Identity, inst int64, now time.Time) (Token, error) {
+func (m *Minter) mint(ctx context.Context, id config.Identity, inst int64) (Token, error) {
 	pemBytes, err := config.ReadSecret(ctx, id.PrivateKeyFile)
 	if err != nil {
 		return Token{}, err
 	}
-	key, err := parseKey(pemBytes)
+	tr, err := ghinstallation.New(tokenTransport{m.HTTP}, id.AppID, inst, pemBytes)
 	if err != nil {
 		return Token{}, err
 	}
-	jwt, err := AppJWT(id.AppID, key, now)
+	if id.APIURL != "" {
+		tr.BaseURL = id.APIURL
+	}
+	value, err := tr.Token(ctx)
 	if err != nil {
 		return Token{}, err
 	}
-	base := id.APIURL
-	if base == "" {
-		base = DefaultAPIURL
-	}
-	url := fmt.Sprintf("%s/app/installations/%d/access_tokens", strings.TrimRight(base, "/"), inst)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
-	if err != nil {
-		return Token{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+jwt)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := m.HTTP.Do(req)
-	if err != nil {
-		return Token{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusCreated {
-		return Token{}, &HTTPError{Op: fmt.Sprintf("installation %d token", inst), Code: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body))}
-	}
-	var r struct {
-		Token     string    `json:"token"`
-		ExpiresAt time.Time `json:"expires_at"`
-	}
-	if err := json.Unmarshal(body, &r); err != nil {
-		return Token{}, fmt.Errorf("installation %d token: %w", inst, err)
-	}
-	if r.Token == "" {
+	if value == "" {
 		return Token{}, fmt.Errorf("installation %d token: empty token", inst)
 	}
-	return Token{Token: r.Token, Expires: r.ExpiresAt}, nil
+	expires, _, err := tr.Expiry()
+	if err != nil {
+		return Token{}, err
+	}
+	return Token{Token: value, Expires: expires}, nil
+}
+
+// ghinstallation calls RoundTrip directly. Keep our timeout, response limit and outage classification.
+type tokenTransport struct{ client *http.Client }
+
+func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, &HTTPError{Op: "installation token", Code: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body))}
+	}
+	// A JSON null would leave the library's token pointer nil.
+	if !strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
+		return nil, errors.New("invalid installation token response")
+	}
+	resp.Body = io.NopCloser(strings.NewReader(string(body)))
+	return resp, nil
 }
 
 // DefaultLinearTokenURL is Linear's OAuth token endpoint.
@@ -301,48 +304,28 @@ func (m *Minter) mintLinear(ctx context.Context, id config.Identity, scopes []st
 	if err != nil {
 		return Token{}, err
 	}
-	form := url.Values{
-		"grant_type":    {"client_credentials"},
-		"client_id":     {strings.TrimSpace(string(cid))},
-		"client_secret": {strings.TrimSpace(string(secret))},
-		"scope":         {strings.Join(scopes, ",")},
-	}
 	u := id.TokenURL
 	if u == "" {
 		u = DefaultLinearTokenURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
+	cfg := clientcredentials.Config{
+		ClientID: strings.TrimSpace(string(cid)), ClientSecret: strings.TrimSpace(string(secret)),
+		TokenURL: u, AuthStyle: oauth2.AuthStyleInParams,
+		// Linear uses commas instead of the OAuth space delimiter.
+		Scopes: []string{strings.Join(scopes, ",")},
+	}
+	tok, err := cfg.Token(context.WithValue(ctx, oauth2.HTTPClient, m.HTTP))
 	if err != nil {
-		return Token{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := m.HTTP.Do(req)
-	if err != nil {
-		return Token{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var r struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-		Error       string `json:"error"`
-		Description string `json:"error_description"`
-	}
-	_ = json.Unmarshal(body, &r)
-	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(r.Error + " " + r.Description)
-		if msg == "" {
-			msg = resp.Status
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) {
+			return Token{}, &HTTPError{Op: "linear app token", Code: re.Response.StatusCode, Status: re.Response.Status, Body: strings.TrimSpace(re.ErrorCode + " " + re.ErrorDescription)}
 		}
-		return Token{}, &HTTPError{Op: "linear app token", Code: resp.StatusCode, Status: resp.Status, Body: msg}
+		return Token{}, err
 	}
-	if r.AccessToken == "" {
-		return Token{}, errors.New("linear app token: empty token")
-	}
-	t := Token{Token: r.AccessToken}
-	if r.ExpiresIn > 0 {
-		t.Expires = now.Add(time.Duration(r.ExpiresIn) * time.Second)
+	t := Token{Token: tok.AccessToken}
+	// Anchor the wire lifetime to the minter's clock, not the library's wall clock.
+	if seconds, ok := tok.Extra("expires_in").(float64); ok && seconds > 0 {
+		t.Expires = now.Add(time.Duration(seconds) * time.Second)
 	}
 	return t, nil
 }
@@ -357,50 +340,17 @@ func JWTFor(id config.Identity, now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key, err := parseKey(b)
+	key, err := jwt.ParseRSAPrivateKeyFromPEM(b)
 	if err != nil {
 		return "", err
 	}
 	return AppJWT(id.AppID, key, now)
 }
 
-func parseKey(b []byte) (*rsa.PrivateKey, error) {
-	blk, _ := pem.Decode(b)
-	if blk == nil {
-		return nil, errors.New("private key: no PEM block")
-	}
-	if k, err := x509.ParsePKCS1PrivateKey(blk.Bytes); err == nil {
-		return k, nil
-	}
-	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("private key: %w", err)
-	}
-	rk, ok := k.(*rsa.PrivateKey)
-	if !ok {
-		return nil, errors.New("private key: not RSA")
-	}
-	return rk, nil
-}
-
 // AppJWT signs the RS256 JWT a GitHub App uses to request installation
 // tokens. iat is backdated 60s for clock drift; GitHub caps exp at 10m.
 func AppJWT(appID int64, key *rsa.PrivateKey, now time.Time) (string, error) {
-	enc := base64.RawURLEncoding
-	head := enc.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
-	claims, err := json.Marshal(map[string]any{
-		"iat": now.Add(-60 * time.Second).Unix(),
-		"exp": now.Add(9 * time.Minute).Unix(),
-		"iss": fmt.Sprint(appID),
+	return ghinstallation.NewRSASigner(jwt.SigningMethodRS256, key).Sign(jwt.RegisteredClaims{
+		IssuedAt: jwt.NewNumericDate(now.Add(-time.Minute)), ExpiresAt: jwt.NewNumericDate(now.Add(9 * time.Minute)), Issuer: fmt.Sprint(appID),
 	})
-	if err != nil {
-		return "", err
-	}
-	signing := head + "." + enc.EncodeToString(claims)
-	sum := sha256.Sum256([]byte(signing))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
-	if err != nil {
-		return "", err
-	}
-	return signing + "." + enc.EncodeToString(sig), nil
 }

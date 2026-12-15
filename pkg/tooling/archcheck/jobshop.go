@@ -105,7 +105,6 @@ func owners() []Owner {
 
 		// config
 		{Pkg: "./pkg/config", Target: "stay (service configuration loading and composition)", Family: "config", Child: "-"},
-		{Pkg: "./pkg/config/cron", Target: "stay (parsed by config at load, evaluated by triggers)", Family: "config", Child: "-"},
 
 		// integrations (JOB-169): one client per provider, no shared tracker
 		// interface. apicall stays public because automation and cli sit outside

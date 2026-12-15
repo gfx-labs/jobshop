@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
@@ -87,7 +89,7 @@ type Service struct {
 	cache   map[string]*entry
 	epoch   map[string]int64 // block key -> seq of its last invalidation
 	blocked map[string]block
-	flights map[string]*flight
+	flights singleflight.Group
 }
 
 type entry struct {
@@ -103,18 +105,12 @@ type block struct {
 	msg   string
 }
 
-type flight struct {
-	done   chan struct{}
-	value  any
-	status rpc.BrowseStatus
-}
-
 // New returns a service that reads through h.
 func New(h Host, log *slog.Logger) *Service {
 	return &Service{
 		h: h, log: log,
 		cache: map[string]*entry{}, epoch: map[string]int64{},
-		blocked: map[string]block{}, flights: map[string]*flight{},
+		blocked: map[string]block{},
 	}
 }
 
@@ -203,56 +199,54 @@ func fetch[T any](ctx context.Context, s *Service, key, blockKey string, ttl tim
 		}
 		return zero, st
 	}
-	if f := s.flights[key]; f != nil {
+	type result struct {
+		value  T
+		status rpc.BrowseStatus
+	}
+	// Register before unlocking so a completed read cannot slip between cache lookup and join.
+	ch := s.flights.DoChan(key, func() (any, error) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestLimit)
+		v, err := load(rctx)
+		cancel()
+		var st rpc.BrowseStatus
+		var out T
+		s.mu.Lock()
+		if err == nil {
+			now = s.h.Now()
+			s.seq++
+			s.cache[key] = &entry{value: v, at: now, seq: s.seq, used: now}
+			s.evict(now)
+			delete(s.blocked, blockKey)
+			out, st = v, rpc.BrowseStatus{State: rpc.BrowseFresh, FetchedAt: now}
+		} else {
+			now = s.h.Now()
+			c := classify(err, now)
+			if c.block > 0 {
+				s.blocked[blockKey] = block{until: now.Add(c.block), code: c.code, msg: c.msg}
+			}
+			st = rpc.BrowseStatus{State: rpc.BrowseError, Code: c.code, Message: c.msg}
+			if c.block > 0 {
+				st.RetryAt = now.Add(c.block)
+			}
+			if e = s.cache[key]; e != nil && now.Sub(e.at) < staleMax {
+				out = e.value.(T)
+				st.State, st.FetchedAt = rpc.BrowseStale, e.at
+			}
+			if s.log != nil {
+				s.log.WarnContext(ctx, "browse: provider read", "key", key, "code", c.code, "err", c.msg)
+			}
+		}
 		s.mu.Unlock()
-		select {
-		case <-f.done:
-		case <-ctx.Done():
-			return zero, rpc.BrowseStatus{State: rpc.BrowseError, Code: rpc.BrowseCodeUnavailable, Message: "request cancelled"}
-		}
-		v, _ := f.value.(T)
-		return v, f.status
-	}
-	f := &flight{done: make(chan struct{})}
-	s.flights[key] = f
+		return result{out, st}, nil
+	})
 	s.mu.Unlock()
-
-	rctx, cancel := context.WithTimeout(ctx, requestLimit)
-	v, err := load(rctx)
-	cancel()
-	var st rpc.BrowseStatus
-	var out T
-	s.mu.Lock()
-	if err == nil {
-		now = s.h.Now()
-		s.seq++
-		s.cache[key] = &entry{value: v, at: now, seq: s.seq, used: now}
-		s.evict(now)
-		delete(s.blocked, blockKey)
-		out, st = v, rpc.BrowseStatus{State: rpc.BrowseFresh, FetchedAt: now}
-	} else {
-		now = s.h.Now()
-		c := classify(err, now)
-		if c.block > 0 {
-			s.blocked[blockKey] = block{until: now.Add(c.block), code: c.code, msg: c.msg}
-		}
-		st = rpc.BrowseStatus{State: rpc.BrowseError, Code: c.code, Message: c.msg}
-		if c.block > 0 {
-			st.RetryAt = now.Add(c.block)
-		}
-		if e = s.cache[key]; e != nil && now.Sub(e.at) < staleMax {
-			out = e.value.(T)
-			st.State, st.FetchedAt = rpc.BrowseStale, e.at
-		}
-		if s.log != nil {
-			s.log.WarnContext(ctx, "browse: provider read", "key", key, "code", c.code, "err", c.msg)
-		}
+	select {
+	case <-ctx.Done():
+		return zero, rpc.BrowseStatus{State: rpc.BrowseError, Code: rpc.BrowseCodeUnavailable, Message: "request cancelled"}
+	case r := <-ch:
+		v := r.Val.(result)
+		return v.value, v.status
 	}
-	f.value, f.status = out, st
-	delete(s.flights, key)
-	s.mu.Unlock()
-	close(f.done)
-	return out, st
 }
 
 // evict drops entries past staleMax, then the least recently used while the

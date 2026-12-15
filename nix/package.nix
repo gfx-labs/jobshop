@@ -66,7 +66,7 @@ else
       subPackages = [ "cmd/jobshop" ];
       # Fallback builder only. Update with: nix build .#jobshop 2>&1 | grep got:
       # (without the plugin loaded).
-      vendorHash = "sha256-/zjmoR47cwtrZbFZKIqbnhSehpVpll5NgQSdYIu+QME=";
+      vendorHash = "sha256-EYjAY1WmPyzaRgaO9hLsdcsiA7Snm5Dj5rdKoEQk0ss=";
       env.CGO_ENABLED = "0";
     }
   )
