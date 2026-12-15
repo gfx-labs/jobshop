@@ -27,11 +27,12 @@ import (
 )
 
 // Opt-in profile of scan evaluation on a copy of a real database (#1412).
-// See docs/notes/1412-scan-eval-profile.md. It reads the real clock on
-// purpose and asserts nothing about it.
+// It reads the real clock on purpose and asserts nothing about it.
 const (
-	scanConfigEnv = "JOBSHOP_SCAN_CONFIG"
-	scanTicksEnv  = "JOBSHOP_SCAN_TICKS"
+	scanDBEnv       = "JOBSHOP_SCAN_DB"
+	scanSessionsEnv = "JOBSHOP_SCAN_SESSIONS"
+	scanConfigEnv   = "JOBSHOP_SCAN_CONFIG"
+	scanTicksEnv    = "JOBSHOP_SCAN_TICKS"
 	// scanAfterEnv, a duration such as 0s, replaces every signal's after:
 	// threshold, so a quiet database still yields findings and the profile
 	// shows the per-finding reads.

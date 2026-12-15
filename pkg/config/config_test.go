@@ -426,3 +426,48 @@ func TestLinearAskOnIssue(t *testing.T) {
 	c = MustParseConfig(t, "linear:\n  ask_on_issue: true\n")
 	assert.True(t, c.Linear.AsksOnIssue())
 }
+
+func TestScanConfig(t *testing.T) {
+	t.Parallel()
+	base := `projects: {js: {}}
+agents: {a: {command: x}}
+pools: {plan: {agent: a, dir: /w}}
+workflows:
+  sc:
+    vars: [s]
+    steps: [{id: x, pool: plan, title: t, prompt: p}]
+triggers:
+  st:
+`
+	for name, tc := range map[string]struct{ yaml, err string }{
+		"ok":                {"    when: {scan: [{signal: blocked, after: 1h}, {signal: x, check: 'true'}]}\n    run: {workflow: sc, vars: {s: '{{.subject}}'}}\n", ""},
+		"no after":          {"    when: {scan: [{signal: blocked}]}\n    run: {workflow: sc, vars: {s: x}}\n", "needs after"},
+		"no check":          {"    when: {scan: [{signal: pr_unmerged, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}}\n", "needs a check"},
+		"check":             {"    when: {scan: [{signal: blocked, after: 1h, check: 'true'}]}\n    run: {workflow: sc, vars: {s: x}}\n", "takes no check"},
+		"ticket":            {"    when: {scan: [{signal: blocked, after: 1h}]}\n    ticket: {title: x}\n", "needs run"},
+		"key":               {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}, key: 'pr-{{.subject}}'}\n", ""},
+		"bad key":           {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}, key: '{{.check_output}}'}\n", "key uses"},
+		"key_prefix":        {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}, key_prefix: review}\n", ""},
+		"bad key_prefix":    {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}, key_prefix: 'Review:'}\n", "key_prefix must match"},
+		"key and prefix":    {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}, key: k, key_prefix: review}\n", "not both"},
+		"prefix no finding": {"    when: {cron: '0 6 * * *'}\n    run: {workflow: sc, vars: {s: x}, key_prefix: review}\n", "key_prefix needs when.scan"},
+		"bad var":           {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: '{{.check_output}}'}}\n", "only"},
+		"mixed":             {"    when: {ready_below: 1, scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}}\n", "no other condition"},
+		"max_runs":          {"    when: {cron: '0 6 * * *'}\n    ticket: {title: x}\n    max_runs: 2\n", "max_runs needs"},
+		"max_open":          {"    when: {cron: '0 6 * * *'}\n    ticket: {title: x}\n    max_open: 2\n", "max_open needs"},
+		"max_open < 0":      {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}}\n    max_open: -1\n", "max_open must be"},
+		"max_open ok":       {"    when: {scan: [{signal: blocked, after: 1h}]}\n    run: {workflow: sc, vars: {s: x}}\n    max_open: 8\n", ""},
+		"duplicated":        {"    when: {scan: [{signal: blocked, after: 1h}, {signal: blocked, after: 2h}]}\n    run: {workflow: sc, vars: {s: x}}\n", "twice"},
+		"on":                {"    on: [{github: {event: pull_request}}]\n    fallback: 15m\n    when: {scan: [{signal: x, check: 'gh pr view {{.event.pr}}'}]}\n    run: {workflow: sc, vars: {s: x}}\n", ""},
+		"on bad fallback":   {"    on: [{github: {event: pull_request}}]\n    fallback: soon\n    when: {scan: [{signal: x, check: 'true'}]}\n    run: {workflow: sc, vars: {s: x}}\n", "fallback"},
+		"on bad source":     {"    on: [{}]\n    when: {scan: [{signal: x, check: 'true'}]}\n    run: {workflow: sc, vars: {s: x}}\n", "exactly one"},
+		"on check var":      {"    on: [{github: {event: pull_request}}]\n    when: {scan: [{signal: x, check: 'echo {{.subject}}'}]}\n    run: {workflow: sc, vars: {s: x}}\n", "only"},
+	} {
+		_, err := Parse([]byte(base + tc.yaml))
+		if tc.err == "" {
+			assert.NoError(t, err, name)
+		} else if assert.Error(t, err, name) {
+			assert.Contains(t, err.Error(), tc.err, name)
+		}
+	}
+}

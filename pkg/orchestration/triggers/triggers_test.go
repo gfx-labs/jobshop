@@ -311,3 +311,25 @@ func TestTriggerListParallel(t *testing.T) {
 		assert.Equal(t, "check exited 1", in.Why, in.Name+": ran concurrently with sibling check")
 	}
 }
+
+func TestEventMatch(t *testing.T) {
+	t.Parallel()
+	payload, err := json.Marshal(map[string]any{
+		"action": "completed",
+		"workflow_run": map[string]any{
+			"name": "CI", "path": ".github/workflows/ci.yml", "head_branch": "master",
+			"head_sha": "abc", "conclusion": "success",
+		},
+		"repository": map[string]any{"full_name": "acme/app"},
+	})
+	require.NoError(t, err)
+	ev := EventOf(domain.InboxItem{Source: "github", DeliveryID: "d", Kind: "workflow_run", RepoOrTeam: "acme/app", Payload: payload})
+	assert.Equal(t, "abc", ev["head_sha"])
+	m := config.EventMatch{Event: "workflow_run", Workflow: "ci", Branch: "Master", Conclusion: "success", Repo: "acme/app"}
+	assert.True(t, ev.Matches("github", m), "workflow by file name, case-insensitive")
+	m.Workflow = "CI"
+	assert.True(t, ev.Matches("github", m), "workflow by name")
+	assert.False(t, ev.Matches("linear", m))
+	m.Label = "x"
+	assert.False(t, ev.Matches("github", m))
+}

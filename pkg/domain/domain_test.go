@@ -153,3 +153,30 @@ func TestStepFailureCountsOneAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, isStep)
 }
+
+func TestWaitValidate(t *testing.T) {
+	t.Parallel()
+	for _, conds := range [][]domain.WaitCond{
+		nil,
+		{{Type: "nope"}},
+		{{Type: domain.WaitReview, Repo: "acme/widget", PR: 5}},
+		{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "green"}},
+		{{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob", Workflow: "ci"}},
+		{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Workflow: "ci", Required: true}},
+		{{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob", Check: "go"}},
+		{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Workflow: "ci", Check: "go"}},
+		{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Check: "go["}},
+		{{Type: domain.WaitReply, Thread: "bad"}},
+		{{Type: domain.WaitTag, Repo: "acme/widget"}},
+		{{Type: domain.WaitDeploy, Repo: "acme/widget", SHA: "main"}},
+		{{Type: domain.WaitRun, Run: "js-1", State: "running"}},
+		{{Type: domain.WaitQuestion}},
+		{{Type: domain.WaitLinearState, Thread: "acme/widget#1", State: "Done"}},
+		{{Type: domain.WaitLinearLabel, Thread: "ENG-1"}},
+	} {
+		w := &domain.Wait{Reason: "x", Conds: conds}
+		require.ErrorIs(t, w.Validate(), domain.ErrInvalid, "%+v", conds)
+	}
+	w := &domain.Wait{Conds: []domain.WaitCond{{Type: domain.WaitTime, At: time.Now()}}}
+	require.ErrorIs(t, w.Validate(), domain.ErrInvalid, "reason is required")
+}

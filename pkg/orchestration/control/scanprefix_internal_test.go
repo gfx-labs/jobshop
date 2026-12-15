@@ -387,19 +387,6 @@ func TestEventTriggerCommandFails(t *testing.T) {
 	assert.Len(t, triggerTickets(t, c, "broken"), 1, "no when: never polled")
 }
 
-func TestEventMatch(t *testing.T) {
-	t.Parallel()
-	ev := triggers.EventOf(workflowRun("d", "master", "success", "abc"))
-	assert.Equal(t, "abc", ev["head_sha"])
-	m := config.EventMatch{Event: "workflow_run", Workflow: "ci", Branch: "Master", Conclusion: "success", Repo: "acme/app"}
-	assert.True(t, ev.Matches("github", m), "workflow by file name, case-insensitive")
-	m.Workflow = "CI"
-	assert.True(t, ev.Matches("github", m), "workflow by name")
-	assert.False(t, ev.Matches("linear", m))
-	m.Label = "x"
-	assert.False(t, ev.Matches("github", m))
-}
-
 // lockedBuf is a log sink written from off-tick goroutines.
 type lockedBuf struct {
 	mu sync.Mutex

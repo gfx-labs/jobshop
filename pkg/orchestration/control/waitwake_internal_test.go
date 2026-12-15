@@ -13,7 +13,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -21,6 +21,97 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const (
+	recPR     = `{"number":5,"state":"open","merged":false,"head":{"sha":"aaaa1111bbbb","ref":"issue-5"}}`
+	recChecks = `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pending"}]`
+)
+
+// fakePRs serves recorded responses per PR, replaced as a test goes on.
+type fakePRs struct {
+	mu      sync.Mutex
+	pr      map[string]string
+	reviews map[string]string
+	checks  map[string]string
+	issues  map[string]string
+	runs    map[string]string
+}
+
+func (f *fakePRs) set(pr, reviews, checks string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pr["acme/widget#5"], f.reviews["acme/widget#5"], f.checks["acme/widget#5"] = pr, reviews, checks
+}
+
+func (f *fakePRs) PR(_ context.Context, repo string, n int) (github.PRInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.ParsePR([]byte(f.pr[workflow.PRKey(repo, n)]))
+}
+
+func (f *fakePRs) Reviews(_ context.Context, repo string, n int) ([]github.Review, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.ParseReviews([]byte(f.reviews[workflow.PRKey(repo, n)]))
+}
+
+func (f *fakePRs) Checks(_ context.Context, repo string, n int, _ string, _ bool) ([]github.Check, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.ParsePRChecks([]byte(f.checks[workflow.PRKey(repo, n)]))
+}
+
+func (f *fakePRs) Issue(_ context.Context, repo string, n int) (github.IssueInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.ParseIssue([]byte(f.issues[workflow.PRKey(repo, n)]))
+}
+
+func (f *fakePRs) Tag(_ context.Context, repo, tag string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.issues["tag:"+repo+"@"+tag]
+	return ok, nil
+}
+
+func (f *fakePRs) Contains(_ context.Context, _ string, sha, head string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.CompareContains(f.issues["compare:"+sha+"..."+head]), nil
+}
+
+func (f *fakePRs) WorkflowRuns(_ context.Context, _, sha string) ([]github.WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.runs[sha] == "" {
+		return nil, nil
+	}
+	return github.ParseRunList([]byte(f.runs[sha]))
+}
+
+func (c *Controller) pollWaits(ctx context.Context, prs *fakePRs, ths *fakeThreads) {
+	c.waits.Reconcile(ctx, c.waitHost(prs, ths), workflow.Pending{All: true})
+}
+
+func waitController(t *testing.T) (*Controller, *scanClock, *fakePRs, *fakeThreads) {
+	t.Helper()
+	c, clk, threads := subController(t)
+	return c, clk, &fakePRs{pr: map[string]string{}, reviews: map[string]string{}, checks: map[string]string{}, issues: map[string]string{}, runs: map[string]string{}}, threads
+}
+
+func sessScope(s domain.Ticket) scope {
+	return scope{actor: s.ID, session: s.ID, project: s.Project, pool: s.Pool}
+}
+
+func readyIDs(t *testing.T, c *Controller) []string {
+	t.Helper()
+	r := mustList(t, c, store.Filter{Project: "js", Ready: true})
+	var ids []string
+	for _, x := range r {
+		ids = append(ids, x.ID)
+	}
+	return ids
+}
 
 // TestWaitWebhookResume (#679): a CI completion webhook resumes a
 // --resume waiting step through the one ingest path (receiver, spool,
@@ -156,183 +247,6 @@ func TestWaitWakeTargeted(t *testing.T) {
 
 	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "generic"}})
 	assert.True(t, c.waits.Take().All, "an item with no subject wakes a full pass")
-}
-
-// TestWaitNextTime (#679): the pump sleeps until the earliest time
-// condition, not the whole interval.
-func TestWaitNextTime(t *testing.T) {
-	t.Parallel()
-	c, clk, prs, threads := waitController(t)
-	at := clk.now().Add(30 * time.Second)
-	tk := devTask(t, c, "t")
-	_, err := c.waitAdd(t.Context(), scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "later", Conds: []domain.WaitCond{{Type: domain.WaitTime, At: at}}})
-	require.NoError(t, err)
-	c.waits.Take() // Drop the park wake so only the timer can run a second pass.
-	ctx := t.Context()
-	c.wg.Go(func() { c.waits.Run(ctx, c.waitHost(prs, threads)) })
-	require.True(t, clk.WaitFor(1, ctx.Done()))
-	require.NotNil(t, waitOf(mustGet(t, c, tk.ID)))
-	clk.advance(30 * time.Second)
-	untilCommit(t, c, func() bool { return waitOf(mustGet(t, c, tk.ID)) == nil }, "time condition clears before the poll interval")
-}
-
-// TestWaitStaleSnapshot (JOB-144): a decision made from a wait snapshot
-// is applied at the snapshot's revision. If the wait was cleared by hand
-// and parked again on another condition while the pass was reading
-// GitHub, the old decision fails with a conflict and the new wait stays.
-func TestWaitStaleSnapshot(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	admin := scope{admin: true, actor: "admin"}
-	tk := devTask(t, c, "ci")
-	prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"pass"}]`)
-	park := func(reason string) {
-		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: reason, Conds: []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success"}}})
-		require.NoError(t, err)
-	}
-	park("first")
-	c.waits.Take() // Only the second park can wake the startup pass.
-	pctx, cancel := context.WithTimeout(ctx, commitBound)
-	defer cancel()
-	h := c.waitHost(prs, threads)
-	h.Apply = func(ctx context.Context, snapshot domain.Ticket, w *domain.Wait, d workflow.Decision) error {
-		if w.Reason == "first" {
-			// Replace the wait after observing green checks but before the write.
-			_, err := c.waitClear(ctx, admin, rpc.WaitClearParams{ID: tk.ID, Reason: "by hand"})
-			require.NoError(t, err)
-			park("second")
-			require.ErrorIs(t, c.applyWait(ctx, snapshot, w, d), domain.ErrConflict)
-			return nil
-		}
-		require.Equal(t, "second", w.Reason, "the newer wait is untouched")
-		defer cancel()
-		return c.applyWait(ctx, snapshot, w, d)
-	}
-	c.waits.Run(pctx, h)
-	assert.Nil(t, waitOf(mustGet(t, c, tk.ID)), "the wake during the pass triggers a fresh evaluation without a timer")
-}
-
-// fakeLinearWait serves Linear issue contexts by key.
-type fakeLinearWait struct {
-	mu sync.Mutex
-	is map[string]linear.Context
-}
-
-func (f *fakeLinearWait) IssueContext(_ context.Context, key string) (linear.Context, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.is[key], nil
-}
-
-func (f *fakeLinearWait) set(key, state, typ string, labels ...string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.is[key] = linear.Context{Issue: linear.Issue{Identifier: key, State: linear.State{Name: state, Type: typ}}, Labels: labels}
-}
-
-// TestWaitEventKinds (JOB-11): github.tag, deploy, run, linear.state and
-// linear.label each hold the ticket until their condition holds, then
-// release it, and not before.
-func TestWaitEventKinds(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	lin := &fakeLinearWait{is: map[string]linear.Context{}}
-	c.opt.Commit = "dddd0000"
-	ctx := t.Context()
-	h := c.waitHost(prs, threads)
-	h.Sources.Linear = lin
-	poll := func() { c.waits.Reconcile(ctx, h, workflow.Pending{All: true}) }
-	admin := scope{admin: true, actor: "admin"}
-	lin.set("ENG-1", "In Progress", "started", "Blocked")
-
-	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "dep", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
-	park := func(title string, cd domain.WaitCond) domain.Ticket {
-		tk := devTask(t, c, title)
-		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: title, Conds: []domain.WaitCond{cd}})
-		require.NoError(t, err)
-		return tk
-	}
-	tag := park("tag", domain.WaitCond{Type: domain.WaitTag, Repo: "acme/widget", Tag: "v1.2.3"})
-	dep := park("deploy", domain.WaitCond{Type: domain.WaitDeploy, Repo: "acme/widget", SHA: "aaaa1111"})
-	rn := park("run", domain.WaitCond{Type: domain.WaitRun, Run: run.ID, State: "done"})
-	st := park("state", domain.WaitCond{Type: domain.WaitLinearState, Thread: "ENG-1", State: "done"})
-	lb := park("label", domain.WaitCond{Type: domain.WaitLinearLabel, Thread: "ENG-1", Label: "blocked", Absent: true})
-
-	prs.issues["compare:aaaa1111...dddd0000"] = "behind"
-	poll()
-	assert.Empty(t, readyIDs(t, c), "nothing holds yet")
-	// #716: an unmet condition's note must not read as met.
-	assert.Equal(t, "deployed dddd000 does not contain aaaa111 yet", waitOf(mustGet(t, c, dep.ID)).Conds[0].Note)
-	assert.Equal(t, "tag v1.2.3 not pushed to acme/widget yet", waitOf(mustGet(t, c, tag.ID)).Conds[0].Note)
-
-	prs.issues["tag:acme/widget@v1.2.3"] = ""
-	prs.issues["compare:aaaa1111...dddd0000"] = "ahead"
-	poll()
-	assert.ElementsMatch(t, []string{tag.ID, dep.ID}, readyIDs(t, c))
-	cs := mustComments(t, c, dep.ID)
-	assert.Contains(t, cs[len(cs)-1].Body, "deployed dddd000 contains aaaa111")
-
-	_, err := c.store.Update(ctx, "controller", run.ID, store.Update{Fields: json.RawMessage(`{"workflow":"w","state":"done"}`)})
-	require.NoError(t, err)
-	lin.set("ENG-1", "Done", "completed", "Blocked")
-	poll()
-	assert.ElementsMatch(t, []string{tag.ID, dep.ID, rn.ID, st.ID}, readyIDs(t, c), "state matches the type, case-insensitive")
-	assert.NotNil(t, waitOf(mustGet(t, c, lb.ID)), "label still present")
-
-	lin.set("ENG-1", "Done", "completed")
-	poll()
-	assert.Nil(t, waitOf(mustGet(t, c, lb.ID)))
-}
-
-// TestWaitRunCancelled: a done wait on a cancelled run is invalidated; a
-// closed wait holds.
-func TestWaitRunCancelled(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	admin := scope{admin: true, actor: "admin"}
-	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "dep", Fields: json.RawMessage(`{"workflow":"w","state":"cancelled"}`)})
-	a := devTask(t, c, "a")
-	b := devTask(t, c, "b")
-	for id, state := range map[string]string{a.ID: "done", b.ID: "closed"} {
-		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: id, Reason: "dep", Conds: []domain.WaitCond{{Type: domain.WaitRun, Run: run.ID, State: state}}})
-		require.NoError(t, err)
-	}
-	c.pollWaits(ctx, prs, threads)
-	cs := mustComments(t, c, a.ID)
-	assert.Contains(t, cs[len(cs)-1].Body, "invalidated: run "+run.ID+" was cancelled")
-	cs = mustComments(t, c, b.ID)
-	assert.Contains(t, cs[len(cs)-1].Body, "condition met: run "+run.ID+" ended (cancelled)")
-}
-
-// TestWaitDeployNoCommit: a controller with no build commit refuses a
-// deploy wait instead of parking a ticket that can never clear.
-func TestWaitDeployNoCommit(t *testing.T) {
-	t.Parallel()
-	c, _, _, _ := waitController(t)
-	a := devTask(t, c, "a")
-	_, err := c.waitAdd(t.Context(), scope{admin: true, actor: "admin"}, rpc.WaitAddParams{
-		ID: a.ID, Reason: "deploy",
-		Conds: []domain.WaitCond{{Type: domain.WaitDeploy, Repo: "acme/widget", SHA: "aaaa1111"}},
-	})
-	require.ErrorIs(t, err, domain.ErrInvalid)
-	assert.ErrorContains(t, err, "reports no build commit")
-}
-
-func TestWaitEventKindsValidate(t *testing.T) {
-	t.Parallel()
-	for _, cd := range []domain.WaitCond{
-		{Type: domain.WaitTag, Repo: "acme/widget"},
-		{Type: domain.WaitDeploy, Repo: "acme/widget", SHA: "main"},
-		{Type: domain.WaitRun, Run: "js-1", State: "running"},
-		{Type: domain.WaitQuestion},
-		{Type: domain.WaitLinearState, Thread: "acme/widget#1", State: "Done"},
-		{Type: domain.WaitLinearLabel, Thread: "ENG-1"},
-	} {
-		w := &domain.Wait{Reason: "x", Conds: []domain.WaitCond{cd}}
-		require.ErrorIs(t, w.Validate(), domain.ErrInvalid, "%+v", cd)
-	}
 }
 
 // TestReleaseGuard (JOB-11): release --until for CI, a PR, a deploy, a

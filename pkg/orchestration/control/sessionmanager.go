@@ -116,4 +116,3 @@ func (c *Controller) hostSpec(t domain.Ticket, f domain.SessionFields) (session.
 }
 func (c *Controller) hostExe() (string, error) { return c.sessions().HostExe() }
 func (c *Controller) stopHost(dir string)      { c.sessions().StopHost(dir) }
-func hostInheritedEnv() []string               { return session.InheritedEnv() }

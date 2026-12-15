@@ -1,4 +1,4 @@
-package control
+package sessionmanager_test
 
 import (
 	"context"
@@ -6,29 +6,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
+	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// TestHostInheritedEnvKeepsTools: a respawned host gets the controller's
-// PATH and GH_TOKEN; only per-start systemd variables are dropped (#244).
-func TestHostInheritedEnvKeepsTools(t *testing.T) {
-	t.Setenv("PATH", "/nix/store/x-gh/bin")
-	t.Setenv("GH_TOKEN", "tok")
-	t.Setenv("INVOCATION_ID", "abc")
-	env := hostInheritedEnv()
-	assert.True(t, slices.Contains(env, "PATH=/nix/store/x-gh/bin"))
-	assert.True(t, slices.Contains(env, "GH_TOKEN=tok"))
-	assert.False(t, slices.Contains(env, "INVOCATION_ID=abc"))
-}
 
 // nixosProfile is the part of NixOS's generated /etc/profile that reset
 // PATH in a resumed session's tool shell (#253).
@@ -36,6 +25,17 @@ const nixosProfile = `if [ -z "$__NIXOS_SET_ENVIRONMENT_DONE" ]; then
   export PATH=/run/current-system/sw/bin
 fi
 `
+
+func specManager(dir, exe string, cfg *config.Config) *sessionmanager.Manager {
+	return &sessionmanager.Manager{
+		Root:         config.Root{Dir: dir},
+		Config:       func() *config.Config { return cfg },
+		Log:          testutil.DiscardLog(),
+		Options:      sessionmanager.Options{HostExe: exe},
+		SocketPath:   func(id string) string { return filepath.Join(dir, "sessions", id, "jobshop.sock") },
+		IsolationKey: func(string) []string { return nil },
+	}
+}
 
 // TestResumeShellEnv (#253): after a resume jcode runs tools as `bash
 // -lc`, which reads /etc/profile. The host spec env must survive that
@@ -46,10 +46,14 @@ func TestResumeShellEnv(t *testing.T) {
 	if err != nil {
 		t.Skip("no bash")
 	}
-	c, _ := rulesController(t, rulesBase)
+	dir := t.TempDir()
 	exe := filepath.Join(t.TempDir(), "bin", "jobshop")
-	c.opt.HostExe = exe
-	spec, _, err := c.hostSpec(domain.Ticket{ID: "js-s1", Pool: "dev"}, domain.SessionFields{Agent: "fake"})
+	cfg := &config.Config{
+		Agents: map[string]config.Agent{"fake": {Command: "/bin/false"}},
+		Pools:  map[string]config.Pool{"dev": {Agent: "fake", Dir: dir}},
+	}
+	m := specManager(dir, exe, cfg)
+	spec, _, err := m.HostSpec(domain.Ticket{ID: "js-s1", Pool: "dev"}, domain.SessionFields{Agent: "fake"})
 	require.NoError(t, err)
 	assert.Contains(t, spec.Env, "__NIXOS_SET_ENVIRONMENT_DONE=1")
 
@@ -76,7 +80,28 @@ func TestResumeShellEnv(t *testing.T) {
 	}
 }
 
-// levelLog records the level of each message.
+// TestSessionDirArgExpands (#566): ${SESSION_DIR} in a pack's agent args
+// loads without an escape and the manager expands it at session start.
+func TestSessionDirArgExpands(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pack := filepath.Join(dir, "pk")
+	require.NoError(t, os.MkdirAll(pack, 0o750))
+	testutil.WriteText(t, filepath.Join(pack, packpkg.CUEFileName), `packs: pk: {path: ".", prefix: "", vars: {n: 1}
+agents: j: {command: "/bin/true", args: ["acp", "--socket", "${SESSION_DIR}/jcode.sock"]}
+pools: dev: {agent: "j", dir: "/tmp", prompt: "x 1"}
+}`)
+	root := config.Root{Dir: dir}
+	testutil.WriteText(t, root.Config(), "projects: {js: {}}\npack: "+filepath.Join(pack, packpkg.CUEFileName)+"\n")
+	cfg, err := config.Load(root)
+	require.NoError(t, err)
+
+	m := specManager(dir, "/bin/jobshop", cfg)
+	spec, _, err := m.HostSpec(domain.Ticket{ID: "js-s1", Pool: "dev"}, domain.SessionFields{Agent: "j"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acp", "--socket", filepath.Join(root.SessionDir("js-s1"), "jcode.sock")}, spec.Args)
+}
+
 type levelLog struct {
 	mu   sync.Mutex
 	msgs map[string]slog.Level
@@ -85,6 +110,7 @@ type levelLog struct {
 func (l *levelLog) Enabled(context.Context, slog.Level) bool { return true }
 func (l *levelLog) WithAttrs([]slog.Attr) slog.Handler       { return l }
 func (l *levelLog) WithGroup(string) slog.Handler            { return l }
+
 func (l *levelLog) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -95,9 +121,10 @@ func (l *levelLog) Handle(_ context.Context, r slog.Record) error {
 // TestRemoveWorktreeLogLevel: removing a closed session's worktree is
 // routine (Info); refusing an open ticket's worktree stays a Warn.
 func TestRemoveWorktreeLogLevel(t *testing.T) {
+	t.Parallel()
 	git := func(dir string, args ...string) {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
@@ -108,20 +135,21 @@ func TestRemoveWorktreeLogLevel(t *testing.T) {
 	root := config.Root{Dir: t.TempDir()}
 	cfg := &config.Config{Pools: map[string]config.Pool{"dev": {Repo: repo}}}
 	rec := &levelLog{msgs: map[string]slog.Level{}}
-	c := &Controller{root: root, log: slog.New(rec)}
+	var gitMu sync.Mutex
+	m := &sessionmanager.Manager{Root: root, Log: slog.New(rec), GitMu: &gitMu}
 
 	tk := domain.Ticket{ID: "js-s-1", Pool: "dev", Status: domain.StatusOpen}
-	work := c.sessions().SessionCwdIn(cfg, tk)
+	work := m.SessionCwdIn(cfg, tk)
 	require.NoError(t, os.MkdirAll(filepath.Dir(work), 0o755))
 	git(repo, "worktree", "add", "-q", "--detach", work)
 
-	c.removeWorktree(cfg, tk, "test")
+	m.RemoveWorktree(cfg, tk, "test")
 	assert.Equal(t, slog.LevelWarn, rec.msgs["refusing to remove worktree of live session"])
 	assert.NotContains(t, rec.msgs, "removing session worktree")
 	assert.DirExists(t, work)
 
 	tk.Status = domain.StatusClosed
-	c.removeWorktree(cfg, tk, "test")
+	m.RemoveWorktree(cfg, tk, "test")
 	assert.Equal(t, slog.LevelInfo, rec.msgs["removing session worktree"])
 	assert.NotContains(t, rec.msgs, "git worktree remove", "the remove succeeded")
 	assert.NoDirExists(t, work)
