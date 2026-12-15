@@ -37,7 +37,6 @@ func newHookService(c *Controller) *hooksvc.Service {
 		WakeRun:      func(id string) { c.waits.Subjects(workflow.RunSubject(id)) },
 		RemoveRunDir: c.removeRunDir, RunChanged: c.runChanged,
 	})
-
 }
 
 // Hook starts use the same intake, title and graph construction as explicit starts.
