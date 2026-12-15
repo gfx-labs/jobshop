@@ -520,10 +520,7 @@ func (c ticketShowCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodTicketShow, rpc.IDParams{ID: c.ID}, nil)
 }
 
-type ticketTraceCmd struct {
-	ID    string `arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
-	Depth int    `short:"d" help:"Levels of children to follow (default 5)."`
-}
+type ticketTraceCmd rpc.TraceParams
 
 func (c ticketTraceCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodTicketTrace, rpc.TraceParams(c), nil)
@@ -696,18 +693,15 @@ func (c assignCmd) Run(g *Globals) error {
 }
 
 type claimCmd struct {
-	ID      string `arg:"" optional:"" help:"Ticket id. Omit with --next."`
-	Next    bool   `help:"Claim the next ticket: own in-progress work, then assigned, then the pool queue."`
-	Project string `help:"Project (admin)."`
-	Pool    string `help:"Pool (default: the session's pool)."`
-	Holder  string `help:"Holder (admin only)."`
+	Next            bool `help:"Claim the next ticket: own in-progress work, then assigned, then the pool queue."`
+	rpc.ClaimParams `embed:""`
 }
 
 func (c claimCmd) Run(g *Globals) error {
 	if (c.ID == "") == !c.Next {
 		return errors.New("pass a ticket id or --next")
 	}
-	return g.call(rpc.MethodClaim, rpc.ClaimParams{ID: c.ID, Project: c.Project, Pool: c.Pool, Holder: c.Holder}, nil)
+	return g.call(rpc.MethodClaim, c.ClaimParams, nil)
 }
 
 type heartbeatCmd struct {
@@ -769,11 +763,7 @@ func parseUntil(s string, now time.Time) (time.Time, error) {
 	return t, nil
 }
 
-type readyCmd struct {
-	Project string `help:"Project."`
-	Pool    string `help:"Pool."`
-	Limit   int    `short:"n" help:"Max results."`
-}
+type readyCmd rpc.ReadyParams
 
 func (c readyCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodReady, rpc.ReadyParams(c), nil)
@@ -784,11 +774,7 @@ type edgeCmd struct {
 	Rm  edgeRm   `cmd:"" help:"Remove an edge."`
 }
 
-type edgeArgs struct {
-	From string          `arg:"" help:"Dependent ticket."`
-	To   string          `arg:"" help:"Ticket it depends on."`
-	Kind domain.EdgeKind `default:"blocks" enum:"blocks,waits_for,tracks" help:"Edge kind."`
-}
+type edgeArgs rpc.EdgeParams
 
 func (c edgeArgs) Run(g *Globals) error {
 	return g.call(rpc.MethodEdgeAdd, rpc.EdgeParams(c), nil)
@@ -805,10 +791,7 @@ type labelCmd struct {
 	Rm  labelRm   `cmd:"" help:"Remove a label."`
 }
 
-type labelArgs struct {
-	ID    string `arg:"" help:"Ticket id."`
-	Label string `arg:"" help:"Label."`
-}
+type labelArgs rpc.LabelParams
 
 func (c labelArgs) Run(g *Globals) error {
 	return g.call(rpc.MethodLabelAdd, rpc.LabelParams(c), nil)
@@ -837,13 +820,10 @@ type sessionCmd struct {
 	Rename   sessionRenameCmd   `cmd:"" help:"Set this session's display name, a non-unique label for lists; --id renames another (admin or session-rename grant). An empty name restores the default."`
 }
 
-type sessionRenameCmd struct {
-	Name string `arg:"" help:"Display name. Not unique, never used for lookup."`
-	ID   string `name:"id" help:"Session id. Default: the calling session."`
-}
+type sessionRenameCmd rpc.SessionRenameParams
 
 func (c sessionRenameCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionRename, rpc.SessionRenameParams{ID: c.ID, Name: c.Name}, nil)
+	return g.call(rpc.MethodSessionRename, rpc.SessionRenameParams(c), nil)
 }
 
 type sessionConfigCmd struct {
@@ -884,12 +864,7 @@ func (c sessionDrainCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID, Drain: true}, nil)
 }
 
-type sessionCloseCmd struct {
-	ID      string `arg:"" help:"Session id."`
-	Handoff string `help:"Hand claimed and pre-assigned tickets to this pool instead of their own."`
-	Reason  string `short:"r" help:"Why, for the session and ticket comments."`
-	DryRun  bool   `help:"List the tickets the session holds without closing it."`
-}
+type sessionCloseCmd rpc.SessionCloseParams
 
 func (c sessionCloseCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionClose, rpc.SessionCloseParams(c), nil)
@@ -1020,11 +995,7 @@ func (c sessionAttachCmd) Run(g *Globals) error {
 	return host.FollowJournal(ctx, path, off, show)
 }
 
-type sessionListCmd struct {
-	All   bool          `help:"Include closed sessions."`
-	State string        `help:"Only closed sessions with this resolution (e.g. crashed)."`
-	Since time.Duration `help:"Only sessions closed within this long (e.g. 24h)."`
-}
+type sessionListCmd rpc.SessionListParams
 
 func (c sessionListCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionList, rpc.SessionListParams(c), nil)
@@ -1032,20 +1003,13 @@ func (c sessionListCmd) Run(g *Globals) error {
 
 // sessionRestartCmd: a busy session restarts after its current turn; the
 // conversation is resumed and held tickets stay claimed.
-type sessionRestartCmd struct {
-	ID  string `arg:"" help:"Session id."`
-	Now bool   `help:"Cancel the running turn instead of waiting for it to end."`
-}
+type sessionRestartCmd rpc.SessionRestartParams
 
 func (c sessionRestartCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionRestart, rpc.SessionRestartParams(c), nil)
 }
 
-type sessionReapCmd struct {
-	Closed    bool          `help:"Also delete directories (and worktrees) of closed sessions."`
-	OlderThan time.Duration `default:"24h" help:"With --closed, only sessions closed longer ago than this."`
-	DryRun    bool          `help:"Report what would be done without doing it."`
-}
+type sessionReapCmd rpc.SessionReapParams
 
 func (c sessionReapCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionReap, rpc.SessionReapParams(c), nil)
