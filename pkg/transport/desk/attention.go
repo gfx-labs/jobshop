@@ -6,14 +6,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -39,11 +36,6 @@ type AttentionChat struct {
 // attentionState is <root>/desk/attention.json.
 type attentionState struct {
 	Focus map[string]time.Time `json:"focus,omitempty"`
-	// Chats mapped kind:id to a chat key before #606 moved attention
-	// chats to the controller. Kept so an old file round-trips.
-	Chats map[string]string `json:"chats,omitempty"`
-	// Acked are kind:id keys acknowledged in Desk; hidden while listed.
-	Acked []string `json:"acked,omitempty"`
 }
 
 type attentionFile struct {
@@ -83,65 +75,6 @@ func (f *attentionFile) update(fn func(*attentionState)) error {
 		return err
 	}
 	return os.Rename(tmp, f.path)
-}
-
-// dropAcked hides acknowledged items and forgets acks for items gone.
-func (s *Server) dropAcked(out []AttentionItem) []AttentionItem {
-	st := s.attn.load()
-	if len(st.Acked) == 0 {
-		return out
-	}
-	listed := map[string]bool{}
-	for _, it := range out {
-		listed[attentionKey(it)] = true
-	}
-	kept := slices.DeleteFunc(slices.Clone(st.Acked), func(k string) bool { return !listed[k] })
-	if len(kept) != len(st.Acked) {
-		_ = s.attn.update(func(st *attentionState) { st.Acked = kept })
-	}
-	return slices.DeleteFunc(out, func(it AttentionItem) bool { return slices.Contains(kept, attentionKey(it)) })
-}
-
-// attentionAck is POST /api/attention/ack {kind, id}: hide an item that
-// has no other resolve action (rollback, config, ingest, resource).
-func (s *Server) attentionAck(r *http.Request) (any, error) {
-	var b AttentionChat
-	if err := s.decode(r, &b); err != nil {
-		return nil, err
-	}
-	if b.Kind == "" || b.ID == "" {
-		return nil, fmt.Errorf("%w: kind and id are required", errBadRequest)
-	}
-	k := b.Kind + ":" + b.ID
-	err := s.attn.update(func(st *attentionState) {
-		if !slices.Contains(st.Acked, k) {
-			st.Acked = append(st.Acked, k)
-		}
-	})
-	if err == nil {
-		// An acknowledged item's chat is done (#606).
-		s.closeAttentionChat(r, attention.Key(b.Kind, b.ID))
-	}
-	return map[string]bool{"ok": err == nil}, err
-}
-
-// closeAttentionChat closes the open session keyed key, if any.
-func (s *Server) closeAttentionChat(r *http.Request, key string) {
-	var list []rpc.SessionInfo
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &list); err != nil {
-		return
-	}
-	for _, si := range list {
-		if si.Ticket == nil || si.Ticket.Status == domain.StatusClosed {
-			continue
-		}
-		if f, _ := domain.DecodeFields[domain.SessionFields](*si.Ticket); f.Key == key {
-			var out domain.Ticket
-			if err := s.ctl.Call(r.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: si.ID, Resolution: "acknowledged"}, &out); err != nil {
-				s.log.WarnContext(r.Context(), "desk: close acknowledged chat", "session", si.ID, "err", err)
-			}
-		}
-	}
 }
 
 // attentionChat is POST /api/attention/chat {kind, id, title, why}: the

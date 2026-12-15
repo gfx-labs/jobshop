@@ -4758,7 +4758,7 @@ Usage: jobshop docs [<topic>] [flags]
 Print links to the docs for this binary (packs, readme, llm). Needs no root.
 
 Arguments:
-  [<topic>]    Topic (packs, desk-plugins, readme, llm). Empty lists topics.
+  [<topic>]    Topic (packs, readme, llm). Empty lists topics.
 
 Flags:
   -h, --help             Show context-sensitive help.

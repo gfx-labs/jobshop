@@ -14,7 +14,7 @@ import (
 )
 
 func proxyReq(peer, user string, set bool) *http.Request {
-	req := httptest.NewRequest(http.MethodGet, "/api/sessions", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/attention", nil)
 	req.Host = "127.0.0.1:7480"
 	req.RemoteAddr = peer
 	if set {
@@ -26,7 +26,7 @@ func proxyReq(peer, user string, set bool) *http.Request {
 func TestProxyUser(t *testing.T) {
 	proxies, err := ParseTrustedProxies([]string{"127.0.0.1", "10.1.0.0/16"})
 	require.NoError(t, err)
-	ctl := &fakeCtl{results: map[string]any{rpc.MethodSessionList: []rpc.SessionInfo{}}}
+	ctl := &fakeCtl{results: map[string]any{rpc.MethodAttention: rpc.AttentionResult{}}}
 	h := New(Config{UserHeader: "X-Forwarded-User", TrustedProxies: proxies}, ctl, nil).Handler()
 
 	w := httptest.NewRecorder()

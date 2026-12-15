@@ -43,10 +43,6 @@ func (c *Controller) runList(ctx context.Context, sc scope, p rpc.RunListParams)
 	return c.runService().List(ctx, sc.runScope(), p)
 }
 
-func (c *Controller) runListData(ctx context.Context, sc scope, p rpc.RunListParams) ([]domain.Ticket, error) {
-	return c.runService().List(ctx, sc.runScope(), p)
-}
-
 func (c *Controller) writeRunFields(ctx context.Context, actor string, t domain.Ticket, f domain.RunFields, comment string) (domain.Ticket, error) {
 	return c.runService().WriteRunFields(ctx, actor, t, f, comment)
 }

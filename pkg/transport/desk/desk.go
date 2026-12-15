@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -282,36 +281,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/whoami", s.json(s.whoami))
 	mux.HandleFunc("GET /api/embeds", s.json(s.embedList))
 	mux.HandleFunc("GET /api/attention", s.json(s.attention))
-	mux.HandleFunc("GET /api/work", s.json(s.work))
-	mux.HandleFunc("GET /api/sessions", s.json(s.sessions))
-	mux.HandleFunc("GET /api/pools", s.json(s.pools))
-	mux.HandleFunc("GET /api/activity", s.json(s.activity))
-	mux.HandleFunc("GET /api/ticket/{id}", s.json(s.ticket))
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("GET /api/session/{id}/stream", s.sessionStream)
 	mux.HandleFunc("GET /api/session/{id}/journal", s.json(s.sessionJournal))
-	mux.HandleFunc("GET /api/journal/search", s.json(s.journalSearch))
-	mux.HandleFunc("GET /api/session/{id}/access", s.json(s.chatAccess))
 	mux.HandleFunc("GET /api/chat", s.json(s.chatList))
-	mux.HandleFunc("GET /api/escalations", s.json(s.escalations))
 	mux.HandleFunc("POST /api/chat/send", s.json(s.chatSend))
-	mux.HandleFunc("POST /api/chat/new", s.json(s.chatNew))
 	mux.HandleFunc("POST /api/chat/cancel", s.json(s.chatCancel))
 	mux.HandleFunc("POST /api/attention/chat", s.json(s.attentionChat))
-	mux.HandleFunc("POST /api/attention/ack", s.json(s.attentionAck))
 	mux.HandleFunc("GET /api/session/{id}/events", s.json(s.sessionEvents))
-	mux.HandleFunc("POST /api/pool/scale", s.json(s.poolScale))
-	mux.HandleFunc("POST /api/session/cordon", s.json(s.sessionCordon))
 	mux.HandleFunc("GET /api/push/key", s.json(s.pushKey))
 	if s.cfg.Push != nil {
 		mux.HandleFunc("POST /api/push/subscribe", s.json(s.pushSubscribe))
 		mux.HandleFunc("POST /api/push/unsubscribe", s.json(s.pushUnsubscribe))
-		mux.HandleFunc("POST /api/push/test", s.json(s.pushTest))
 	}
-	mux.HandleFunc("GET /api/artifacts", s.json(s.artifactList))
-	mux.HandleFunc("GET /api/artifacts/{id}", s.json(s.artifactShow))
-	mux.HandleFunc("GET /api/artifacts/{id}/files/{name}", s.artifactFile)
-	mux.HandleFunc("POST /api/artifacts/{id}/ack", s.json(s.artifactAck))
 	mux.HandleFunc("GET /api/overview", s.json(s.overview))
 	mux.HandleFunc("GET /api/status", s.json(s.status))
 	mux.HandleFunc("GET /api/live", s.live)
@@ -323,7 +305,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/focus", s.json(s.focusGet))
 	mux.HandleFunc("POST /api/focus", s.json(s.focusSet))
 	mux.HandleFunc("GET /api/", http.NotFound)
-	mux.HandleFunc("GET /plugins/", http.NotFound)
 	mux.HandleFunc("GET /api/rpc", s.json(s.rpcList))
 	mux.HandleFunc("POST /api/rpc/{method}", s.json(s.rpcCall))
 	// Only the static files are compressed: SSE and the JSON API stay
@@ -453,35 +434,6 @@ func (s *Server) whoami(r *http.Request) (any, error) {
 	return Whoami{User: userFrom(r.Context())}, nil
 }
 
-// activity proxies activity.list (#255). Query: since (Go duration),
-// source, repo, kind, actor, bots, ticket, limit.
-func (s *Server) activity(r *http.Request) (any, error) {
-	q := r.URL.Query()
-	p := rpc.ActivityListParams{
-		Source: q.Get("source"), Repo: q.Get("repo"), Kind: q.Get("kind"),
-		Actor: q.Get("actor"), Bots: q.Get("bots"), Ticket: q.Get("ticket"),
-	}
-	if v := q.Get("since"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return nil, fmt.Errorf("%w: since: %w", errBadRequest, err)
-		}
-		p.Since = d
-	}
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return nil, fmt.Errorf("%w: limit: %w", errBadRequest, err)
-		}
-		p.Limit = n
-	}
-	var res rpc.ActivityListResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodActivityList, p, &res); err != nil {
-		return nil, err
-	}
-	return res, nil
-}
-
 // AttentionItem is one thing waiting on a human.
 type AttentionItem struct {
 	Kind  string    `json:"kind"` // rpc.Attention* kinds
@@ -523,28 +475,7 @@ func (s *Server) attention(r *http.Request) (any, error) {
 			Summary: it.Summary, Context: it.Context, Options: it.Options,
 		})
 	}
-	// Items the operator acknowledged in Desk stay hidden (#535).
-	return s.dropAcked(out), nil
-}
-
-// Work is the Desk work view.
-type Work = rpc.Work
-
-// RunDetail is one run card.
-type RunDetail = rpc.RunDetail
-
-func (s *Server) work(r *http.Request) (any, error) {
-	ctx := r.Context()
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	p := rpc.DeskWorkParams{State: r.URL.Query().Get("state"), Limit: limit, Detail: r.URL.Query().Get("detail") != ""}
-	var w Work
-	if err := s.ctl.Call(ctx, rpc.MethodDeskWork, p, &w); err != nil {
-		return nil, err
-	}
-	return w, nil
+	return out, nil
 }
 
 // holders looks up the given session ids with one session list call.
@@ -564,39 +495,6 @@ func (s *Server) holders(ctx context.Context, ids []string) map[string]rpc.Holde
 	return rpc.FillHolders(out, list)
 }
 
-func (s *Server) sessions(r *http.Request) (any, error) {
-	var out []rpc.SessionInfo
-	p := rpc.SessionListParams{}
-	if d, err := time.ParseDuration(r.URL.Query().Get("since")); err == nil && d > 0 {
-		p.Since = d
-	}
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionList, p, &out); err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = []rpc.SessionInfo{}
-	}
-	return out, nil
-}
-
-// Pools is pool status and triggers.
-type Pools struct {
-	rpc.PoolStatusResult
-	Triggers []rpc.TriggerInfo `json:"triggers"`
-}
-
-func (s *Server) pools(r *http.Request) (any, error) {
-	var p Pools
-	if err := s.ctl.Call(r.Context(), rpc.MethodPoolList, struct{}{}, &p.PoolStatusResult); err != nil {
-		return nil, err
-	}
-	if err := s.ctl.Call(r.Context(), rpc.MethodTriggerList, struct{}{}, &p.Triggers); err != nil {
-		return nil, err
-	}
-	sort.Slice(p.Triggers, func(i, j int) bool { return p.Triggers[i].Name < p.Triggers[j].Name })
-	return p, nil
-}
-
 // TicketView is the drawer: the ticket, its run when it is one, and its
 // trace. Sessions describes every in-progress holder in it (JOB-54); trace
 // nodes carry theirs in Session.
@@ -609,10 +507,6 @@ type TicketView struct {
 	Run        *rpc.RunResult            `json:"run,omitempty"`
 	Trace      *rpc.TraceNode            `json:"trace,omitempty"`
 	Sessions   map[string]rpc.HolderInfo `json:"sessions,omitempty"`
-}
-
-func (s *Server) ticket(r *http.Request) (any, error) {
-	return s.ticketView(r, nil)
 }
 
 // ticketView is ticket with extra session ids to describe in the same

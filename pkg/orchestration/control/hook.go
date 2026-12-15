@@ -52,12 +52,7 @@ func (c *Controller) claimHook(ctx context.Context, sc scope, t domain.Ticket) e
 	return forbidden("claim hook %s: %s", a.Decision, a.Reason)
 }
 
-func (c *Controller) runDeskHandler(ctx context.Context, cfg *config.Config, name string, dc config.DeskCommand, in []byte) (rpc.DeskExecResult, int, error) {
-	out, exit, err := c.hooks().RunDeskHandler(ctx, cfg, name, dc, in, maxDeskExecOutput)
-	return rpc.DeskExecResult{Output: out}, exit, err
-}
-
-// pruneSync deletes old guard and desk handler journals.
+// pruneSync deletes old guard handler journals.
 func (c *Controller) pruneSync(ctx context.Context, _ *config.Config) {
 	now := c.now()
 	if !c.cleanup.SyncDue(now) {

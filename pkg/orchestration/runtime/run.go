@@ -62,7 +62,6 @@ type Server struct {
 	StartRunner        func(*config.Config, domain.Ticket, domain.SessionFields)
 	ReapOrphans        func(context.Context, []domain.Ticket)
 	PreflightPools     func(context.Context)
-	BackfillGitHubRepo func(context.Context) error
 	Tick, Housekeeping func()
 	Reload             func(context.Context, string, []string) error
 	CloseSpool         func()
@@ -198,9 +197,6 @@ func (c *service) serve() error {
 	c.ReapOrphans(c.Context, open)
 	// After adoption, before the first pass spawns anything (#728).
 	c.PreflightPools(c.Context)
-	if err := c.BackfillGitHubRepo(c.Context); err != nil {
-		c.Log.Warn("backfill github repo", "err", err)
-	}
 	c.Log.Info("controller serving", "root", c.root.Dir, "sessions", len(open))
 
 	tick := c.opt.Clock.NewTicker(c.opt.Tick)

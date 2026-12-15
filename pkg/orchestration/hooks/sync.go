@@ -13,7 +13,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
-// Sync handlers (guard hooks, desk commands) run while a caller waits.
+// Sync handlers (guard hooks) run while a caller waits.
 // Each call gets an invocation record so automation show lists its
 // capability calls; nothing replays or retries it.
 const (
@@ -22,8 +22,8 @@ const (
 	SyncFailed  = "sync_failed"
 )
 
-// Sync runs program's handler for name (for example "hooks.action" or
-// "desk_commands.deploy-state") with args and journals the call.
+// Sync runs program's handler for name (for example "hooks.action") with
+// args and journals the call.
 func (c *Engine) Sync(ctx context.Context, name string, p *Program, timeout time.Duration, args ...any) (automation.Result, error) {
 	col, err := c.store.Collection(ctx, hookInvocations)
 	if err != nil {

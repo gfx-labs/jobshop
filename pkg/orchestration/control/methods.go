@@ -81,10 +81,7 @@ func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []do
 func (c *Controller) finishTick(start time.Time) { c.passAPI().FinishTick(start) }
 
 // DefaultEventBuffer is the per-subscriber event buffer.
-const (
-	DefaultEventBuffer = controlapi.DefaultEventBuffer
-	maxDeskExecOutput  = controlapi.MaxDeskExecOutput
-)
+const DefaultEventBuffer = controlapi.DefaultEventBuffer
 
 func (c *Controller) eventsSubscribe(ctx context.Context, sc scope, p rpc.EventsSubscribeParams) (any, error) {
 	var emit func(rpc.Event) error

@@ -129,7 +129,7 @@ func Assemble(in Input, opts Options) (*Result, error) {
 	var warnings []string
 	if root != "" {
 		var legacy []string
-		for _, key := range []string{"default_project", "projects", "agents", "resources", "pools", "triggers", "workflows", "prompt_rules", "hooks", "escalation", "learnings", "desk_commands", "sandbox_profiles", "isolation_profiles", "meta_packs"} {
+		for _, key := range []string{"default_project", "projects", "agents", "resources", "pools", "triggers", "workflows", "prompt_rules", "hooks", "escalation", "learnings", "sandbox_profiles", "isolation_profiles", "meta_packs"} {
 			if _, ok := top[key]; ok {
 				legacy = append(legacy, key)
 			}

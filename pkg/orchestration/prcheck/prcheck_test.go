@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
@@ -45,51 +44,6 @@ func (f *fakePullSource) CommitPulls(_ context.Context, _, sha string) ([]int, e
 
 func (f *fakePullSource) ListPulls(context.Context, string) ([]github.PullSummary, error) {
 	return f.pulls, f.err
-}
-
-func TestRepoBackfill(t *testing.T) {
-	t.Parallel()
-	st, _ := sqlitetest.Open(t)
-	ctx := t.Context()
-
-	run := storetest.CreateTicket(t, st, store.NewTicket{
-		Kind: domain.KindRun, Title: "r",
-		Fields: json.RawMessage(`{"workflow":"work","state":"running"}`), Meta: json.RawMessage(`{"github":{"issue":7}}`),
-	})
-	step := storetest.CreateTicket(t, st, store.NewTicket{
-		Kind: domain.KindStep, Title: "s", Pool: "dev", ParentID: run.ID,
-		Fields: json.RawMessage(`{"run":"` + run.ID + `","step":"a","index":0}`), Meta: json.RawMessage(`{"github":{"issue":7}}`),
-	})
-	esc := storetest.CreateTicket(t, st, store.NewTicket{
-		Title: "e",
-		Meta:  json.RawMessage(`{"github":{"issue":7},"run":{"id":"` + run.ID + `","workflow":"work","escalation":"x"}}`),
-	})
-	gone := storetest.CreateTicket(t, st, store.NewTicket{
-		Kind: domain.KindRun, Title: "g",
-		Fields: json.RawMessage(`{"workflow":"removed","state":"running"}`), Meta: json.RawMessage(`{"github":{"issue":8}}`),
-	})
-	cfg := &config.Config{Workflows: map[string]config.Workflow{"work": {Repo: "acme/widget"}}}
-
-	updates, err := prcheck.RepoBackfill(ctx, st, cfg, run)
-	require.NoError(t, err)
-	require.Len(t, updates, 3)
-	for _, u := range updates {
-		_, err = st.Update(ctx, "controller", u.ID, store.Update{Meta: u.Meta, IfRevision: u.Revision})
-		require.NoError(t, err)
-	}
-
-	// Second pass finds nothing to update; unknown workflow is ignored.
-	updatedRun := storetest.Get(t, st, run.ID)
-	again, err := prcheck.RepoBackfill(ctx, st, cfg, updatedRun)
-	require.NoError(t, err)
-	assert.Empty(t, again)
-	none, err := prcheck.RepoBackfill(ctx, st, cfg, gone)
-	require.NoError(t, err)
-	assert.Empty(t, none)
-
-	assert.JSONEq(t, `{"github":{"repo":"acme/widget","issue":7}}`, string(updatedRun.Meta))
-	assert.JSONEq(t, `{"github":{"repo":"acme/widget","issue":7}}`, string(storetest.Get(t, st, step.ID).Meta))
-	assert.JSONEq(t, `{"github":{"repo":"acme/widget","issue":7},"run":{"id":"`+run.ID+`","workflow":"work","escalation":"x"}}`, string(storetest.Get(t, st, esc.ID).Meta))
 }
 
 func TestRebaseResolution(t *testing.T) {

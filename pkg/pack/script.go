@@ -12,9 +12,8 @@ import (
 // independent of the controller's working directory.
 func resolveScriptEntries(m map[string]any, dir, file string, sources map[string][]string) error {
 	for section, fields := range map[string][]string{
-		"workflows":     {"on_start", "on_step_completed"},
-		"triggers":      {"handler"},
-		"desk_commands": {"handler"},
+		"workflows": {"on_start", "on_step_completed"},
+		"triggers":  {"handler"},
 	} {
 		entries, _ := m[section].(map[string]any)
 		for _, name := range sortedKeys(entries) {

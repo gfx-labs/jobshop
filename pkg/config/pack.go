@@ -22,8 +22,6 @@ type packFile struct {
 	Escalation  *EscalationChat     `yaml:"escalation"`
 	// Learnings.Kinds are appended to the host's (#524).
 	Learnings *LearningsConfig `yaml:"learnings"`
-	// DeskCommands merge per name like pools (#542).
-	DeskCommands map[string]DeskCommand `yaml:"desk_commands"`
 	// SandboxProfiles merge per name like pools (#625).
 	SandboxProfiles map[string]Sandbox `yaml:"sandbox_profiles"`
 	// IsolationProfiles merge per name like pools (JOB-83).

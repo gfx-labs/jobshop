@@ -23,8 +23,5 @@ func (c *Config) ScriptEntries() []ScriptEntry {
 	for _, h := range c.Hooks {
 		out = append(out, ScriptEntry{h.Handler, 2})
 	}
-	for _, d := range c.DeskCommands {
-		out = append(out, ScriptEntry{d.Handler, 2})
-	}
 	return out
 }

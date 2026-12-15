@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -20,9 +19,5 @@ func (c *Controller) batchShow(ctx context.Context, sc scope, p rpc.IDParams) (a
 }
 
 func (c *Controller) batchList(ctx context.Context, sc scope, p rpc.BatchListParams) (any, error) {
-	return c.runService().BatchList(ctx, sc.runScope(), p)
-}
-
-func (c *Controller) batchListData(ctx context.Context, sc scope, p rpc.BatchListParams) ([]domain.Ticket, error) {
 	return c.runService().BatchList(ctx, sc.runScope(), p)
 }

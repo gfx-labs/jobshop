@@ -29,7 +29,6 @@ func TestRPCCall(t *testing.T) {
 	assert.Contains(t, ctl.calls[len(ctl.calls)-1], `ticket.show {"id":"js-1"}`)
 	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/claim", `{}`).Code)
 	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/desk.config", `{}`).Code)
-	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/desk.work", `{}`).Code)
 	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/learn.add", `{}`).Code)
 	assert.Equal(t, http.StatusBadRequest, postRaw(t, h, "/api/rpc/ticket.show", `[1]`).Code)
 	req := httptest.NewRequest(http.MethodPost, "/api/rpc/ticket.show", strings.NewReader(`{}`))
@@ -66,32 +65,4 @@ func mustProxies(t *testing.T, v ...string) []netip.Prefix {
 	p, err := ParseTrustedProxies(v)
 	require.NoError(t, err)
 	return p
-}
-
-func TestPoolScaleAndCordon(t *testing.T) {
-	ctl := &fakeCtl{results: map[string]any{}}
-	h := New(Config{}, ctl, nil).Handler()
-
-	w := postJSON(h, "/api/pool/scale", `{"pool":"impl","target":2}`, nil)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Equal(t, rpc.MethodPoolScale+` {"pool":"impl","target":2}`, ctl.calls[len(ctl.calls)-1])
-	w = postJSON(h, "/api/pool/scale", `{"pool":"impl","auto":true}`, nil)
-	require.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, rpc.MethodPoolScale+` {"pool":"impl","auto":true}`, ctl.calls[len(ctl.calls)-1])
-
-	w = postJSON(h, "/api/session/cordon", `{"id":"s1","uncordon":true}`, nil)
-	require.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, rpc.MethodSessionCordon+` {"id":"s1","uncordon":true}`, ctl.calls[len(ctl.calls)-1])
-
-	n := len(ctl.calls)
-	for name, c := range map[string][2]string{
-		"no target": {"/api/pool/scale", `{"pool":"impl"}`},
-		"negative":  {"/api/pool/scale", `{"pool":"impl","target":-1}`},
-		"both":      {"/api/pool/scale", `{"pool":"p","target":1,"auto":true}`},
-		"no id":     {"/api/session/cordon", `{}`},
-		"conflict":  {"/api/session/cordon", `{"id":"s1","drain":true,"uncordon":true}`},
-	} {
-		assert.Equal(t, http.StatusBadRequest, postJSON(h, c[0], c[1], nil).Code, name)
-	}
-	assert.Len(t, ctl.calls, n)
 }

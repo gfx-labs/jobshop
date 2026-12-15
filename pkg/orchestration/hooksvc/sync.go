@@ -68,31 +68,7 @@ func (s *Service) runHookHandler(ctx context.Context, cfg *config.Config, h conf
 	return hooks.Answer{Decision: domain.GuardDeny, Reason: fmt.Sprintf("hook decision %q is not allow, deny or ask_human", decision)}
 }
 
-// RunDeskHandler runs a Starlark desk command. The returned
-// dict is the result.
-func (s *Service) RunDeskHandler(ctx context.Context, cfg *config.Config, name string, dc config.DeskCommand, in []byte, limit int) (json.RawMessage, int, error) {
-	var input any
-	if err := hooks.DecodeJSON(in, &input); err != nil {
-		return nil, -1, err
-	}
-	result, err := s.CallSync(ctx, cfg, "desk_commands."+name, dc.Handler, config.Duration(dc.Timeout, 30*time.Second), input, dc.Args)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, -1, fmt.Errorf("desk command timed out after %s", config.Duration(dc.Timeout, 30*time.Second))
-		}
-		return nil, 1, fmt.Errorf("desk command: %w", err)
-	}
-	out, err := json.Marshal(result.Output)
-	if err != nil {
-		return nil, 1, err
-	}
-	if len(out) > limit {
-		return nil, 0, fmt.Errorf("desk command output over %d bytes", limit)
-	}
-	return out, 0, nil
-}
-
-// PruneJournals deletes old guard and desk handler journals.
+// PruneJournals deletes old guard handler journals.
 func (s *Service) PruneJournals(ctx context.Context, now time.Time) (int, error) {
 	return s.PruneSync(ctx, now.Add(-syncRetention), syncPruneBatch)
 }

@@ -115,10 +115,6 @@ func (c *Controller) githubApp(id config.Identity) *github.Client {
 	return c.tracker().GitHubApp(id)
 }
 
-func (c *Controller) backfillGitHubRepo(ctx context.Context) error {
-	return c.tracker().BackfillGitHubRepo(ctx)
-}
-
 func (c *Controller) noteExistingPRs(ctx context.Context, step domain.Ticket, atClaim bool) {
 	c.tracker().NoteExistingPRs(ctx, step, atClaim)
 }
