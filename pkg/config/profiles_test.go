@@ -220,15 +220,19 @@ pools:
 	assert.Contains(t, c.Warnings[0], "team:typo")
 }
 
-// TestPackRemovedVarErrors: packs/agent no longer takes sandbox or
-// isolation vars; a host that still sets one fails with the replacement.
 func TestPackRemovedVarErrors(t *testing.T) {
-	pack, err := filepath.Abs("../../packs/agent")
-	require.NoError(t, err)
+	pack := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), []byte(`removed_vars:
+  sandbox: use sandbox profiles
+  isolation: use isolation profiles
+pools:
+  primary: {agent: fake, dir: /tmp}
+  review: {agent: fake, dir: /tmp}
+`), 0o600))
 	for _, v := range []string{"sandbox", "isolation"} {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(profilesBase+
-			"packs:\n  - path: "+pack+"\n    prefix: app-\n    vars: {agent: fake, checkout: /tmp, repo: a/b, "+v+": {}}\n"), 0o600))
+			"packs:\n  - path: "+pack+"\n    prefix: app-\n    vars: {"+v+": {}}\n"), 0o600))
 		_, err := config.LoadFile(filepath.Join(dir, config.FileName))
 		require.Error(t, err, v)
 		assert.ErrorIs(t, err, packpkg.ErrPack)
@@ -238,7 +242,7 @@ func TestPackRemovedVarErrors(t *testing.T) {
 	// Without them it loads, and the pools carry no sandbox.
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(profilesBase+
-		"sandbox_profiles:\n  host: {ro: [/nix/store]}\npools:\n  app-primary: {sandbox: {profiles: [host]}}\npacks:\n  - path: "+pack+"\n    prefix: app-\n    vars: {agent: fake, checkout: /tmp, repo: a/b}\n"), 0o600))
+		"sandbox_profiles:\n  host: {ro: [/nix/store]}\npools:\n  app-primary: {sandbox: {profiles: [host]}}\npacks:\n  - path: "+pack+"\n    prefix: app-\n"), 0o600))
 	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/nix/store"}, c.SandboxFor("app-primary").RO)

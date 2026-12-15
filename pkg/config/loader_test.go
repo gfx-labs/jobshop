@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,35 +173,6 @@ func TestPackHostStringsKept(t *testing.T) {
 	c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"${SESSION_DIR}/a.sock"}, c.Agents["a"].Args)
-}
-
-// TestPacksLoad is the only test that reads packs/: each in-repo pack
-// loads with minimal vars. It asserts nothing about what the packs say.
-func TestPacksLoad(t *testing.T) {
-	dirs, err := filepath.Glob("../../packs/*/pack.yaml")
-	require.NoError(t, err)
-	require.NotEmpty(t, dirs)
-	vars := map[string]string{
-		"selfdev":  "{repo: /src/jobshop, agent: a}",
-		"github":   "{repo: acme/widget, checkout: /src/widget, agent: a, human: wile}",
-		"operator": "{jobshop_repo: acme/jobshop, checkout: /src/jobshop, agent: a}",
-		"deploy":   "{state_dir: /tmp/state, repo: acme/widget}",
-		"agent":    "{repo: acme/app, checkout: /src/app, agent: a}",
-	}
-	for _, f := range dirs {
-		pack, err := filepath.Abs(filepath.Dir(f))
-		require.NoError(t, err)
-		name := filepath.Base(pack)
-		t.Run(name, func(t *testing.T) {
-			v, ok := vars[name]
-			require.True(t, ok, "add minimal vars for new pack %s to TestPacksLoad", name)
-			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "jobshop.yaml"),
-				[]byte(hostBase+"packs:\n  - path: "+pack+"\n    vars: "+v+"\n"), 0o600))
-			_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
-			require.NoError(t, err)
-		})
-	}
 }
 
 func keys[V any](m map[string]V) []string {

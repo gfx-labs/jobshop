@@ -82,24 +82,17 @@ This writes `root/jobshop.yaml` and `root/pack.yaml`. To install from source,
 follow [Develop](#develop). `go install ...@latest` alone cannot build the Desk
 assets, which are generated rather than stored in Git.
 
-`root/jobshop.yaml` selects the root pack with `pack: pack.yaml`.
-In `root/pack.yaml`, load one reusable pack ([`packs/agent`](packs/agent/pack.yaml)):
+To check the empty project and start the controller:
 
-```yaml
-default_project: js
-projects: {js: {}}
-agents:
-  jcode: {command: jcode, args: [acp]}
-packs:
-  - path: /path/to/jobshop/packs/agent
-    vars: {checkout: /srv/widget, repo: you/widget, agent: jcode}
+```sh
+cd root
+jobshop config check
+jobshop serve
 ```
 
-```
-cd root && jobshop serve
-jobshop run start pr-work --var task="add a --verbose flag" --key verbose
-jobshop desk                 # web UI on 127.0.0.1:7480
-```
+Run `jobshop desk` from the same directory in another terminal. See the
+[CUE and Starlark example](pkg/config/testdata/cue-starlark-example/) for a
+configured project and [the GitHub pack](packs/github/) for PR workflows.
 
 The rest is in [docs/running.md](docs/running.md).
 
