@@ -984,6 +984,7 @@ func init() {
 		rpc.MethodReload:            bind((*Controller).reloadConfig),
 		rpc.MethodDeskConfig:        bind((*Controller).deskConfig),
 		rpc.MethodDeskWork:          bind((*Controller).deskWork),
+		rpc.MethodStatusSummary:     bind((*Controller).statusSummary),
 		rpc.MethodConfigShow:        bind((*Controller).configShow),
 		rpc.MethodRunStart:          bind((*Controller).runStart),
 		rpc.MethodAutomationList:    bind((*Controller).automationList),
