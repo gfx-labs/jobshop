@@ -590,14 +590,17 @@ func (c *Controller) serve() error {
 	}
 	startCfg := c.config()
 	for _, t := range open {
-		if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil && f.ReadOnly {
+		f, decodeErr := domain.DecodeFields[domain.SessionFields](t)
+		if decodeErr == nil && f.ReadOnly {
 			c.setReadOnly(t.ID, true)
 		}
 		if err := c.openSession(t); err != nil {
 			c.log.Warn("session socket", "session", t.ID, "err", err)
 		}
 		// Adopts a live host, or restarts the agent and resumes it.
-		c.drive(startCfg, t)
+		if decodeErr == nil {
+			c.startRunner(startCfg, t, f)
+		}
 	}
 	c.reapOrphans(c.ctx, open)
 	// After adoption, before the first pass spawns anything (#728).
