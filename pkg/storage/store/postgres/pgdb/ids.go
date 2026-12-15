@@ -1,6 +1,10 @@
 package pgdb
 
-import "context"
+import (
+	"context"
+
+	"github.com/georgysavva/scany/v2/sqlscan"
+)
 
 const bumpSeq = `-- name: BumpSeq :one
 UPDATE id_seqs SET last = last + 1 WHERE prefix = $1 RETURNING last
@@ -42,18 +46,9 @@ SELECT id FROM tickets WHERE starts_with(id, $1)
 // TicketIDsWithPrefix lists ticket ids starting with p. It runs once per
 // prefix, when its seq counter is created.
 func (q *Queries) TicketIDsWithPrefix(ctx context.Context, p string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, ticketIDsWithPrefix, p)
-	if err != nil {
+	var out []string
+	if err := sqlscan.Select(ctx, q.db, &out, ticketIDsWithPrefix, p); err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return out, nil
 }

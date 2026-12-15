@@ -2,6 +2,8 @@ package sqldb
 
 import (
 	"context"
+
+	"github.com/georgysavva/scany/v2/sqlscan"
 )
 
 const addTicketResource = `-- name: AddTicketResource :exec
@@ -151,32 +153,8 @@ SELECT pool, id, state, env, ticket, fence, removing, updated_at FROM resource_s
 
 // ListSlots runs the ListSlots query.
 func (q *Queries) ListSlots(ctx context.Context) ([]ResourceSlot, error) {
-	rows, err := q.db.QueryContext(ctx, listSlots)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []ResourceSlot{}
-	for rows.Next() {
-		var i ResourceSlot
-		if err := rows.Scan(
-			&i.Pool,
-			&i.ID,
-			&i.State,
-			&i.Env,
-			&i.Ticket,
-			&i.Fence,
-			&i.Removing,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, listSlots); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -241,23 +219,8 @@ SELECT name, capacity FROM resource_caps ORDER BY name
 
 // ResourceCaps runs the ResourceCaps query.
 func (q *Queries) ResourceCaps(ctx context.Context) ([]ResourceCap, error) {
-	rows, err := q.db.QueryContext(ctx, resourceCaps)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []ResourceCap{}
-	for rows.Next() {
-		var i ResourceCap
-		if err := rows.Scan(&i.Name, &i.Capacity); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, resourceCaps); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -298,23 +261,8 @@ type ResourceUseRow struct {
 
 // ResourceUse counts in-progress tickets per resource key (#400).
 func (q *Queries) ResourceUse(ctx context.Context) ([]ResourceUseRow, error) {
-	rows, err := q.db.QueryContext(ctx, resourceUse)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []ResourceUseRow{}
-	for rows.Next() {
-		var i ResourceUseRow
-		if err := rows.Scan(&i.Rkey, &i.Held); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, resourceUse); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -343,23 +291,8 @@ type ResourceWaitersRow struct {
 // resource key they name, in claim order (#408). The caller keeps the
 // keys that are full: those tickets wait on the resource alone.
 func (q *Queries) ResourceWaiters(ctx context.Context, now int64) ([]ResourceWaitersRow, error) {
-	rows, err := q.db.QueryContext(ctx, resourceWaiters, now)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []ResourceWaitersRow{}
-	for rows.Next() {
-		var i ResourceWaitersRow
-		if err := rows.Scan(&i.ID, &i.Rkey); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, resourceWaiters, now); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -381,23 +314,8 @@ type ResourceWaitingRow struct {
 
 // ResourceWaiting counts open tickets per resource key (#400).
 func (q *Queries) ResourceWaiting(ctx context.Context) ([]ResourceWaitingRow, error) {
-	rows, err := q.db.QueryContext(ctx, resourceWaiting)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []ResourceWaitingRow{}
-	for rows.Next() {
-		var i ResourceWaitingRow
-		if err := rows.Scan(&i.Rkey, &i.Waiting); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, resourceWaiting); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -452,23 +370,8 @@ ORDER BY r.rkey
 
 // TicketProviderResources lists the provider resources ticket id needs.
 func (q *Queries) TicketProviderResources(ctx context.Context, id string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, ticketProviderResources, id)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []string{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		items = append(items, name)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, ticketProviderResources, id); err != nil {
 		return nil, err
 	}
 	return items, nil

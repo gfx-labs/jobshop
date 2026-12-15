@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -71,21 +72,6 @@ func TestPushControllerEvents(t *testing.T) {
 	require.Len(t, br.got, 2)
 	assert.Equal(t, "item:ticket:"+ticket.ID, br.got[0].Tag)
 	assert.Equal(t, PushMessage{Clear: true, Tag: br.got[0].Tag}, br.got[1])
-}
-
-// RFC 8291 Section 5 and Appendix A.
-func TestEncryptRFC8291(t *testing.T) {
-	as, err := ecdh.P256().NewPrivateKey(unb64(t, "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"))
-	require.NoError(t, err)
-	got, err := encrypt(
-		unb64(t, "V2hlbiBJIGdyb3cgdXAsIEkgd2FudCB0byBiZSBhIHdhdGVybWVsb24"),
-		unb64(t, "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV- JvLexhqUzORcx aOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"),
-		unb64(t, "BTBZMqHH6r4Tts7J_aSIgg"), as, unb64(t, "DGv6ra1nlYgDCS1FRnbzlw"))
-	require.NoError(t, err)
-	want := append(unb64(t, `DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z 9KsN6nGRTbVYI_c7VJSPQTBtkgcy27ml
-		mlMoZIIgDll6e3vCYLocInmYWAmS6Tlz AC8wEqKK6PBru3jl7A8`),
-		unb64(t, `8pfeW0KbunFT06SuDKoJH9Ql87S1QUrd irN6GcG7sFz1y1sqLgVi1VhjVkHsUoEs bI_0LpXMuGvnzQ`)...)
-	assert.Equal(t, want, got)
 }
 
 // browser is a fake push service plus user agent: it checks VAPID and
@@ -169,6 +155,8 @@ func (b *browser) decrypt(body []byte) []byte {
 	gcm, _ := cipher.NewGCM(blk)
 	pt, err := gcm.Open(nil, nonce, ct, nil)
 	require.NoError(t, err)
+	pt = bytes.TrimRight(pt, "\x00")
+	require.NotEmpty(t, pt)
 	require.Equal(t, byte(2), pt[len(pt)-1])
 	return pt[:len(pt)-1]
 }

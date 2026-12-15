@@ -7,9 +7,12 @@ package rpcschema
 import (
 	"encoding"
 	"encoding/json"
+	"path"
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/invopop/jsonschema"
 )
 
 var (
@@ -66,73 +69,43 @@ func Schema(v any, defs map[string]any) map[string]any {
 	if v == nil {
 		return map[string]any{"type": "object"}
 	}
-	return schemaOf(reflect.TypeOf(v), defs)
-}
-
-func defName(t reflect.Type) string {
-	pkg := t.PkgPath()
-	if i := strings.LastIndex(pkg, "/"); i >= 0 {
-		pkg = pkg[i+1:]
+	r := jsonschema.Reflector{
+		Anonymous: true, AllowAdditionalProperties: true,
+		Namer: func(t reflect.Type) string {
+			if t.Name() == "" || t.Kind() != reflect.Struct {
+				return ""
+			}
+			return path.Base(t.PkgPath()) + "." + t.Name()
+		},
+		Mapper: func(t reflect.Type) *jsonschema.Schema {
+			if t.Kind() == reflect.Interface {
+				return &jsonschema.Schema{Extras: map[string]any{}}
+			}
+			switch t {
+			case rawType:
+				return &jsonschema.Schema{Extras: map[string]any{}}
+			case durationType:
+				return &jsonschema.Schema{Type: "integer", Description: "nanoseconds"}
+			}
+			return nil
+		},
 	}
-	return pkg + "." + t.Name()
-}
-
-func schemaOf(t reflect.Type, defs map[string]any) map[string]any {
-	switch {
-	case t == rawType:
-		return map[string]any{}
-	case t == timeType:
-		return map[string]any{"type": "string", "format": "date-time"}
-	case t == durationType:
-		return map[string]any{"type": "integer", "description": "nanoseconds"}
-	case t.Kind() != reflect.Struct && t.Implements(textType):
-		return map[string]any{"type": "string"}
+	s := r.Reflect(v)
+	for name, d := range s.Definitions {
+		defs[name] = d
 	}
-	switch t.Kind() {
-	case reflect.Pointer:
-		return schemaOf(t.Elem(), defs)
-	case reflect.String:
-		return map[string]any{"type": "string"}
-	case reflect.Bool:
-		return map[string]any{"type": "boolean"}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return map[string]any{"type": "integer"}
-	case reflect.Float32, reflect.Float64:
-		return map[string]any{"type": "number"}
-	case reflect.Slice, reflect.Array:
-		if t.Elem().Kind() == reflect.Uint8 {
-			return map[string]any{"type": "string", "contentEncoding": "base64"}
-		}
-		return map[string]any{"type": "array", "items": schemaOf(t.Elem(), defs)}
-	case reflect.Map:
-		return map[string]any{"type": "object", "additionalProperties": schemaOf(t.Elem(), defs)}
-	case reflect.Struct:
-		if t.Name() == "" {
-			return structSchema(t, defs)
-		}
-		n := defName(t)
-		if _, ok := defs[n]; !ok {
-			defs[n] = true // placeholder against recursion
-			defs[n] = structSchema(t, defs)
-		}
-		return map[string]any{"$ref": "#/$defs/" + n}
+	if s.Ref != "" {
+		return map[string]any{"$ref": s.Ref}
 	}
-	return map[string]any{}
-}
-
-func structSchema(t reflect.Type, defs map[string]any) map[string]any {
-	props := map[string]any{}
-	req := []string{}
-	for _, f := range fields(t) {
-		props[f.name] = schemaOf(f.typ, defs)
-		if !f.optional {
-			req = append(req, f.name)
-		}
+	s.Definitions = nil
+	s.Version = ""
+	data, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
 	}
-	s := map[string]any{"type": "object", "properties": props}
-	if len(req) > 0 {
-		s["required"] = req
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		panic(err)
 	}
-	return s
+	return out
 }

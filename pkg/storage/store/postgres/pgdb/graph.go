@@ -2,6 +2,8 @@ package pgdb
 
 import (
 	"context"
+
+	"github.com/georgysavva/scany/v2/sqlscan"
 )
 
 const blockingPathExists = `-- name: BlockingPathExists :one
@@ -185,23 +187,8 @@ func (q *Queries) LabelsFor(ctx context.Context, ids []string) ([]Label, error) 
 	if len(ids) == 0 {
 		return []Label{}, nil
 	}
-	rows, err := q.db.QueryContext(ctx, labelsFor, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []Label{}
-	for rows.Next() {
-		var i Label
-		if err := rows.Scan(&i.TicketID, &i.Label); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, labelsFor, ids); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -215,28 +202,8 @@ ORDER BY created_at, from_id, to_id, kind
 
 // ListEdges runs the ListEdges query.
 func (q *Queries) ListEdges(ctx context.Context, id string) ([]Edge, error) {
-	rows, err := q.db.QueryContext(ctx, listEdges, id)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []Edge{}
-	for rows.Next() {
-		var i Edge
-		if err := rows.Scan(
-			&i.FromID,
-			&i.ToID,
-			&i.Kind,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, listEdges, id); err != nil {
 		return nil, err
 	}
 	return items, nil

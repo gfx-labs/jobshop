@@ -3,6 +3,8 @@ package sqldb
 import (
 	"context"
 	"database/sql"
+
+	"github.com/georgysavva/scany/v2/sqlscan"
 )
 
 const addTicketMeta = `-- name: AddTicketMeta :exec
@@ -165,23 +167,8 @@ ORDER BY id
 
 // ExpiredLeases runs the ExpiredLeases query.
 func (q *Queries) ExpiredLeases(ctx context.Context, now int64) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, expiredLeases, now)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, expiredLeases, now); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -266,23 +253,8 @@ SELECT id FROM tickets WHERE holder = $1 AND status <> 'closed' ORDER BY id
 
 // HeldBy covers claimed and pre-assigned tickets, so a dead session strands neither.
 func (q *Queries) HeldBy(ctx context.Context, holder string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, heldBy, holder)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	items := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := sqlscan.Select(ctx, q.db, &items, heldBy, holder); err != nil {
 		return nil, err
 	}
 	return items, nil
