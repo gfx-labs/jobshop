@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"time"
 )
 
 // Admission hook types (#348). Mutating hooks run first, in config
@@ -121,7 +120,7 @@ func (c *Config) checkAdmission(h AdmissionHook, names map[string]bool) error {
 		return err
 	}
 	if h.Timeout != "" {
-		if d, err := time.ParseDuration(h.Timeout); err != nil || d <= 0 {
+		if Duration(h.Timeout, 0) == 0 {
 			return fmt.Errorf("timeout %q must be a positive duration", h.Timeout)
 		}
 	}

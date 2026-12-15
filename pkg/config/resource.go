@@ -209,7 +209,7 @@ func (p *Provider) check() error {
 		if v == "" {
 			continue
 		}
-		if d, err := time.ParseDuration(v); err != nil || d <= 0 {
+		if Duration(v, 0) == 0 {
 			return fmt.Errorf("provider: %s %q must be a positive duration", k, v)
 		}
 	}

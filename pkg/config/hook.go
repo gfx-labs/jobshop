@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 )
 
 // Hook points. HookAction covers a session's outside actions, which the
@@ -90,7 +89,7 @@ func (c *Config) checkHook(h Hook) error {
 		}
 	}
 	if h.Timeout != "" {
-		if d, err := time.ParseDuration(h.Timeout); err != nil || d <= 0 {
+		if Duration(h.Timeout, 0) == 0 {
 			return fmt.Errorf("timeout %q must be a positive duration", h.Timeout)
 		}
 	}
