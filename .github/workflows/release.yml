@@ -32,29 +32,8 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  desk-ui:
-    needs: release-please
-    if: needs.release-please.outputs.created == 'true'
-    runs-on: talos-metal-gfx-public
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.release-please.outputs.tag }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - run: npm --prefix ui ci
-      - run: npm --prefix ui run build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desk-ui
-          path: pkg/transport/desk/dist
-          if-no-files-found: error
-
   binaries:
-    needs: [release-please, desk-ui]
+    needs: release-please
     if: needs.release-please.outputs.created == 'true'
     runs-on: talos-metal-gfx-public
     strategy:
@@ -68,10 +47,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - uses: actions/download-artifact@v4
-        with:
-          name: desk-ui
-          path: pkg/transport/desk/dist
       - name: build
         env:
           GOOS: ${{ matrix.goos }}
@@ -79,8 +54,6 @@ jobs:
           CGO_ENABLED: "0"
           VERSION: ${{ needs.release-please.outputs.version }}
         run: |
-          # The package builds without the UI, so check the bundle is there.
-          test -f pkg/transport/desk/dist/index.html
           name="jobshop_${VERSION}_${GOOS}_${GOARCH}"
           mkdir -p "dist/$name"
           go build -trimpath \

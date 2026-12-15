@@ -22,6 +22,7 @@ type deskCmd struct {
 	Action       string        `arg:"" optional:"" help:"View command: navigate, filter, select, attach, expand or collapse. Empty serves Desk."`
 	Args         []string      `arg:"" optional:"" help:"View arguments as key=value, for example view=trace ref=js-123."`
 	Session      string        `help:"Named chat session to target. Defaults to the calling agent's session."`
+	UIDir        string        `name:"ui-dir" help:"Trusted Desk static build directory. Omit for API only." type:"existingdir"`
 	Listen       string        `help:"Address to serve on. Non-loopback needs --allow-remote." default:"127.0.0.1:7480"`
 	Host         []string      `help:"Extra Host header values to accept (e.g. a tailnet name); loopback is always accepted."`
 	AllowRemote  bool          `help:"Allow a non-loopback listen address. Desk has no login; expose it only on a trusted network."`
@@ -88,8 +89,15 @@ func (c deskCmd) Run(g *Globals) error {
 		cfg.Push = &desk.Push{File: filepath.Join(r.Dir, "desk", "push.json"), Subject: c.PushSubject}
 	}
 	d := desk.New(cfg, desk.Socket{Path: sock}, log)
-	if !desk.Built() {
-		log.Warn("desk UI is not built into this binary: serving a placeholder page")
+	if c.UIDir != "" {
+		root, err := os.OpenRoot(c.UIDir)
+		if err != nil {
+			return fmt.Errorf("desk: --ui-dir: %w", err)
+		}
+		defer root.Close()
+		if err := d.MountUI(root.FS()); err != nil {
+			return fmt.Errorf("desk: --ui-dir: %w", err)
+		}
 	}
 	srv := &http.Server{
 		Handler:           d.Handler(),

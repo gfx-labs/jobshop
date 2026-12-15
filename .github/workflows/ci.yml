@@ -18,7 +18,6 @@ concurrency:
 
 jobs:
   go:
-    needs: ui
     # Was pinned to Ubuntu 24.04 because the sandbox tests crash where bwrap
     # exists (#619). Watch for that on the talos-metal runner image.
     runs-on: talos-metal-gfx-public
@@ -38,14 +37,8 @@ jobs:
       JOBSHOP_TEST_POSTGRES: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
       # Tests against a real VictoriaLogs (#530): a missing binary fails.
       JOBSHOP_REQUIRE_VICTORIALOGS: "1"
-      # Tests that read the built Desk UI skip without it; here that fails.
-      JOBSHOP_REQUIRE_DESK_UI: "1"
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          name: desk-ui
-          path: pkg/transport/desk/dist
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -173,7 +166,7 @@ jobs:
       # Nix files stay formatted with the flake's formatter (#583).
       - name: nix fmt check
         run: nix fmt -- --check $(git ls-files '*.nix')
-      # Check generated assets and the vendorHash with the fallback builder too.
+      # Check the vendorHash with the fallback builder too.
       - run: nix build .#jobshop --out-link result-fallback --print-build-logs
       - run: ./result-fallback/bin/jobshop version
       # Loads go2nix's plugin so jobshop builds one derivation per Go package,
@@ -184,86 +177,3 @@ jobs:
       - run: ./result/bin/jobshop version
       # NixOS module evaluation checks (nix/module-test.nix).
       - run: nix build .#checks.x86_64-linux.module --print-build-logs
-
-  # Desk browser checks on an isolated controller (JOB-162): ticket menu,
-  # message headers and iframe tabs. The script makes its own root, ports and
-  # fixture, so nothing here touches a real instance.
-  e2e:
-    needs: ui
-    runs-on: talos-metal-gfx-public
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          name: desk-ui
-          path: pkg/transport/desk/dist
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      # Restore only: the go job saves this cache on master.
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod') }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-${{ runner.os }}-${{ hashFiles('go.mod') }}-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-
-      # The test binary is the ACP test agent that chat sessions run.
-      - run: |
-          go build -o "$RUNNER_TEMP/jobshop" ./cmd/jobshop
-          go test -c -o "$RUNNER_TEMP/control.test" ./pkg/orchestration/control
-      - run: npm --prefix ui ci
-      - run: npx playwright install --with-deps chromium
-        working-directory: ui
-      - name: desk e2e
-        working-directory: ui
-        env:
-          JOBSHOP_BIN: ${{ runner.temp }}/jobshop
-          FAKE_AGENT_BIN: ${{ runner.temp }}/control.test
-        run: node e2e/run-isolated.mjs
-      # The trace, search and layout specs on a controller of their own (JOB-213).
-      - name: desk e2e (trace)
-        working-directory: ui
-        env:
-          JOBSHOP_BIN: ${{ runner.temp }}/jobshop
-          FAKE_AGENT_BIN: ${{ runner.temp }}/control.test
-        run: node e2e/run-isolated.mjs trace
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: e2e-results
-          path: ui/test-results
-          if-no-files-found: ignore
-
-  # Build once for the Go checks. Nix builds its own cached frontend derivation.
-  ui:
-    runs-on: talos-metal-gfx-public
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - run: npm ci
-      - run: npm run check
-      - run: npm run test:unit
-      # The e2e preflight on a sample diff (JOB-213): a Chat change must select
-      # the specs that cover chat. The unit test above checks the whole table.
-      - name: e2e preflight sample
-        run: node e2e/affected.mjs --files ui/src/screens/Chat.tsx | grep -x message-headers.spec.js
-      - run: npm run build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desk-ui
-          path: pkg/transport/desk/dist
-          if-no-files-found: error
