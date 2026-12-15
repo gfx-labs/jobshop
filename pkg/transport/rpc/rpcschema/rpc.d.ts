@@ -98,6 +98,7 @@ export interface RpcMethods {
   "session.sandbox": { params: SessionSandboxParams; result: SessionSandboxResult };
   "session.send": { params: SessionSendParams; result: SessionSendResult };
   "session.subscribe": { params: SessionSubscribeParams; result: SessionSubscribeResult };
+  "status.summary": { params: Record<string, never>; result: StatusSummary };
   "subscribe": { params: SubscribeParams; result: Ticket };
   "system.status": { params: Record<string, never>; result: SystemStatus };
   "ticket.close": { params: CloseParams; result: Ticket };
@@ -1696,6 +1697,128 @@ export interface SlotParams {
 export interface SlotResult {
   slot: Slot;
   requeued?: string;
+}
+
+export interface StatusBlocked {
+  available: boolean;
+  reason?: string;
+  items: StatusBlockedItem[];
+}
+
+export interface StatusBlockedItem {
+  id: string;
+  project: string;
+  kind: string;
+  title: string;
+  note?: string;
+  by?: string;
+  since: string;
+}
+
+export interface StatusCompletedRun {
+  id: string;
+  project: string;
+  workflow: string;
+  key?: string;
+  title: string;
+  ref?: string;
+  url?: string;
+  at: string;
+}
+
+export interface StatusCompletedRuns {
+  available: boolean;
+  reason?: string;
+  since: string;
+  count: number;
+  runs: StatusCompletedRun[];
+}
+
+export interface StatusDecisionItem {
+  item: AttentionItem;
+  age_seconds: number;
+}
+
+export interface StatusDecisions {
+  available: boolean;
+  reason?: string;
+  items: StatusDecisionItem[];
+}
+
+export interface StatusInFlight {
+  available: boolean;
+  reason?: string;
+  runs: number;
+  workflows: StatusWorkflowRuns[];
+}
+
+export interface StatusMerged {
+  available: boolean;
+  reason?: string;
+  since: string;
+  count: number;
+  prs: StatusPR[];
+}
+
+export interface StatusPR {
+  repo: string;
+  number: number;
+  url: string;
+  at: string;
+  ticket: string;
+  run?: string;
+  key?: string;
+  ref?: string;
+}
+
+export interface StatusRun {
+  id: string;
+  project: string;
+  key?: string;
+  title: string;
+  state: string;
+  ref?: string;
+  url?: string;
+  since: string;
+  steps: StatusStep[];
+}
+
+export interface StatusStep {
+  id: string;
+  name: string;
+  status: string;
+  holder?: string;
+  wait?: string;
+}
+
+export interface StatusSummary {
+  at: string;
+  targets: StatusTargets;
+  in_flight: StatusInFlight;
+  blocked: StatusBlocked;
+  merged: StatusMerged;
+  completed_runs: StatusCompletedRuns;
+  decisions: StatusDecisions;
+}
+
+export interface StatusTarget {
+  ref: string;
+  title: string;
+  url?: string;
+  has_checklist: boolean;
+  checked: number;
+  unchecked: number;
+}
+
+export interface StatusTargets {
+  available: boolean;
+  reason?: string;
+  items: StatusTarget[];
+}
+
+export interface StatusWorkflowRuns {
+  workflow: string;
+  runs: StatusRun[];
 }
 
 export interface StepIncident {
