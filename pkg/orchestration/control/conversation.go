@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"math"
+	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
@@ -12,6 +14,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -73,9 +77,14 @@ func newConversationService(c *Controller) *service.Service {
 			},
 		},
 		Issues: service.Issues{
-			RefNumber: github.RefNumber, GitHubWrite: c.githubWrite, IsNotFound: github.IsNotFound,
-			ApproveLinear: c.approveLinear, RejectLinear: c.rejectLinear, LinearIntakeState: c.linearIntakeState,
-			CountClose: c.countClose, WakeWaits: c.waits.All,
+			RefNumber: github.RefNumber, IsNotFound: github.IsNotFound,
+			GitHubWrite: func(ctx context.Context, repo string, ch attention.IssueChange) error {
+				return c.tracker().GitHubWrite(ctx, repo, ch)
+			},
+			ApproveLinear:     func(ctx context.Context, key, body string) error { return c.tracker().ApproveLinear(ctx, key, body) },
+			RejectLinear:      func(ctx context.Context, key, body string) error { return c.tracker().RejectLinear(ctx, key, body) },
+			LinearIntakeState: func(key string) string { return c.tracker().LinearIntakeState(key) },
+			CountClose:        c.countClose, WakeWaits: c.waits.All,
 		},
 		Reports: service.Reports{
 			Current: scopedCall(c.current), HeldClaim: scopedCall(c.heldClaim), BlockedLabel: blockedLabel,
@@ -206,4 +215,87 @@ func (c *Controller) answerQuestion(ctx context.Context, sc scope, p rpc.AnswerP
 
 func (c *Controller) closeRequestChanges(ctx context.Context, cfg *config.Config, sc scope, id string, cl *store.Claim, findings string) (domain.Ticket, error) {
 	return c.conversations().CloseRequestChanges(ctx, cfg, sc.identity(), id, cl, findings)
+}
+
+// The attention projection lives in pkg/conversation/attention (JOB-147).
+// The controller supplies subsystem and health snapshots for a single config.
+
+const (
+	questionLabel = attention.QuestionLabel
+	proposedLabel = attention.ProposedLabel
+)
+
+// attentionSource is the controller as attention.Source. cfg is the
+// config the caller holds, so one pass reads one config.
+type attentionSource struct {
+	c   *Controller
+	cfg *config.Config
+}
+
+func (s attentionSource) Now() time.Time { return s.c.now() }
+
+func (s attentionSource) Ticket(ctx context.Context, id string) (domain.Ticket, error) {
+	return s.c.store.Get(ctx, id)
+}
+
+func (s attentionSource) Steps(ctx context.Context, run string) ([]domain.Ticket, error) {
+	return store.Children(ctx, s.c.store, run)
+}
+
+func (s attentionSource) LabeledOpen(ctx context.Context, label string) ([]domain.Ticket, error) {
+	return triggers.LabeledOpen(ctx, s.c.store, label)
+}
+
+func (s attentionSource) NeedsHumanRuns(ctx context.Context) ([]domain.Ticket, error) {
+	return s.c.store.List(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunNeedsHuman, Order: store.OrderNewest, Limit: math.MaxInt32})
+}
+
+func (s attentionSource) TimedOut(ctx context.Context) ([]attention.Waiting, error) {
+	ts, err := s.c.waiting(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []attention.Waiting
+	for _, t := range ts {
+		if w := waitOf(t); !w.Timeout.IsZero() && !s.c.now().Before(w.Timeout) {
+			out = append(out, attention.Waiting{Ticket: t, Wait: w})
+		}
+	}
+	return out, nil
+}
+
+// Subsystems are the rows the resource, ingest and journal shipping
+// subsystems own.
+func (s attentionSource) Subsystems(ctx context.Context) ([]rpc.AttentionItem, error) {
+	items, err := s.c.resourceAttention(ctx, s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	ing, err := s.c.tickets().IngestAttention(ctx, s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	items = append(items, ing...)
+	return append(items, s.c.shipper().LagAttention(s.cfg)...), nil
+}
+
+func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error) {
+	return s.c.tickets().StaleAttention(ctx, s.cfg)
+}
+
+func (s attentionSource) Health() attention.Health {
+	c := s.c
+	health := c.sched.Health(c.now())
+	configHealth := c.configWatch.Health()
+	h := attention.Health{
+		Started: c.started, ConfigErr: configHealth.ConfigErr, ConfigErrAt: configHealth.ConfigErrAt,
+		WatchErr: configHealth.WatchErr, WatchErrAt: configHealth.WatchErrAt,
+		Quarantined: health.Quarantined, PausedFor: scaleplan.PoolPause,
+	}
+
+	for pool, pause := range health.Paused {
+		h.Paused = append(h.Paused, attention.Pause{Pool: pool, Until: pause.Until, Why: pause.Why})
+	}
+	h.Outages = c.outages.Health()
+	return h
 }
