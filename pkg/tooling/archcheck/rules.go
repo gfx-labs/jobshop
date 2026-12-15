@@ -70,7 +70,7 @@ func rules() []Rule {
 				"./pkg/orchestration/workflow", "./pkg/orchestration/ingest", "./pkg/orchestration/ingest/queue",
 				"./pkg/orchestration/triggers", "./pkg/orchestration/linearsvc", "./pkg/orchestration/threads",
 				"./pkg/orchestration/activity", "./pkg/orchestration/browse", "./pkg/orchestration/scaleplan",
-				"./pkg/orchestration/slotprovider",
+				"./pkg/orchestration/slotprovider", "./pkg/orchestration/ticketview",
 			},
 			To: []string{"./pkg/execution/session", "./pkg/execution/sandbox"},
 		},
