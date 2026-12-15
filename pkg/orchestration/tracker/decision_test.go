@@ -1,7 +1,6 @@
-package control
+package tracker_test
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,27 +11,25 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// ghCall is one request the fake GitHub saw.
 type ghCall struct {
 	Method, Path string
 	Body         map[string]any
 }
 
-// decisionGitHub serves testdata/github_decision.json (responses
-// recorded from acphost#56) and records each call.
+// decisionGitHub serves testdata/github_decision.json (responses recorded
+// from acphost#56) and records each call.
 func decisionGitHub(t *testing.T) (*httptest.Server, func() []ghCall) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "github_decision.json"))
@@ -75,78 +72,59 @@ func decisionGitHub(t *testing.T) (*httptest.Server, func() []ghCall) {
 	}
 }
 
-func decisionController(t *testing.T) (*Controller, *scanClock, func() []ghCall) {
+func decisionHarness(t *testing.T) (*trackerHarness, func() []ghCall) {
 	t.Helper()
-	c, clk, _ := subController(t)
 	srv, calls := decisionGitHub(t)
 	pat := filepath.Join(t.TempDir(), "pat")
 	testutil.WriteText(t, pat, "ghp_x\n")
-	cfg := *c.config()
-	cfg.Identities = map[string]config.Identity{"me": {Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"acme/*"}, APIURL: srv.URL}}
-	installConfig(t, c, &cfg)
-	c.minter = identity.NewMinter()
-	c.metrics = testMetrics(t)
-	return c, clk, calls
+	cfg := &config.Config{
+		DefaultProject: "js",
+		Projects:       map[string]config.Project{"js": {}},
+		Identities: map[string]config.Identity{
+			"me": {Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"acme/*"}, APIURL: srv.URL},
+		},
+	}
+	return newTrackerHarness(t, cfg), calls
 }
 
-// proposal makes the decision ticket and a planner ticket parked on it
-// for 24h, as the planner did before #603.
-func proposal(t *testing.T, c *Controller, clk *scanClock) (domain.Ticket, domain.Ticket) {
-	t.Helper()
-	d := mkTicket(t, c, store.NewTicket{Title: "Proposed target: v0.5.0 (#56)", Pool: "dev", Labels: []string{proposedLabel}, Meta: json.RawMessage(`{"github":{"repo":"acme/app","issue":56}}`)})
-	parked := mkTicket(t, c, store.NewTicket{Title: "Plan: waiting on approval of acme/app#56", Pool: "dev", DeferUntil: clk.now().Add(24 * time.Hour)})
-	other := mkTicket(t, c, store.NewTicket{Title: "Unrelated #560", Pool: "dev", DeferUntil: clk.now().Add(24 * time.Hour)})
-	t.Cleanup(func() {
-		got, err := c.store.Get(context.Background(), other.ID)
-		require.NoError(t, err)
-		assert.True(t, got.DeferUntil.After(clk.now()), "#560 is not #56")
-	})
-	return d, parked
-}
-
-func TestDecisionApprove(t *testing.T) {
+func TestDecisionGitHubApprove(t *testing.T) {
 	t.Parallel()
-	c, clk, calls := decisionController(t)
-	ctx := t.Context()
-	d, parked := proposal(t, c, clk)
-	out, err := c.decisionResolve(ctx, scope{admin: true, actor: "desk:alice"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionApprove, Note: "go"})
+	h, calls := decisionHarness(t)
+	tk := domain.Ticket{
+		ID: "js-1", Status: domain.StatusOpen, Labels: []string{attention.ProposedLabel},
+		Meta: json.RawMessage(`{"github":{"repo":"acme/app","issue":56}}`),
+	}
+	dec, err := attention.PlanDecision(tk, rpc.DecisionResolveParams{ID: tk.ID, Action: rpc.DecisionApprove, Note: "go"}, "desk:alice", github.RefNumber)
 	require.NoError(t, err)
-	res := out.(rpc.DecisionResolveResult)
-	assert.Equal(t, "approved", res.Ticket.Resolution)
-	assert.Equal(t, []string{parked.ID}, res.Undeferred)
+	for _, ch := range dec.GitHubChanges() {
+		require.NoError(t, h.svc.GitHubWrite(t.Context(), dec.Ref.Repo, ch))
+	}
 	got := calls()
 	require.Len(t, got, 3)
 	assert.Equal(t, ghCall{"POST", "/repos/acme/app/issues/56/labels", map[string]any{"labels": []any{"target"}}}, got[0])
 	assert.Equal(t, ghCall{"DELETE", "/repos/acme/app/issues/56/labels/proposed", nil}, got[1])
 	assert.Equal(t, "POST", got[2].Method)
 	assert.Equal(t, "Approved as target by desk:alice.\n\ngo", got[2].Body["body"])
-	p := mustGet(t, c, parked.ID)
-	assert.True(t, p.DeferUntil.IsZero(), "the parked planner ticket is ready now")
-
-	_, err = c.decisionResolve(ctx, scope{admin: true, actor: "x"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionApprove})
-	require.ErrorIs(t, err, domain.ErrClosed, "a second click does not act twice")
 }
 
-func TestDecisionReject(t *testing.T) {
+func TestDecisionGitHubReject(t *testing.T) {
 	t.Parallel()
-	c, clk, calls := decisionController(t)
-	d, parked := proposal(t, c, clk)
-	out, err := c.decisionResolve(t.Context(), scope{admin: true, actor: "desk:alice"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionReject})
+	h, calls := decisionHarness(t)
+	tk := domain.Ticket{
+		ID: "js-1", Status: domain.StatusOpen, Labels: []string{attention.ProposedLabel},
+		Meta: json.RawMessage(`{"github":{"repo":"acme/app","issue":56}}`),
+	}
+	dec, err := attention.PlanDecision(tk, rpc.DecisionResolveParams{ID: tk.ID, Action: rpc.DecisionReject}, "desk:alice", github.RefNumber)
 	require.NoError(t, err)
-	res := out.(rpc.DecisionResolveResult)
-	assert.Equal(t, "rejected", res.Ticket.Resolution)
-	assert.Equal(t, []string{parked.ID}, res.Undeferred)
+	for _, ch := range dec.GitHubChanges() {
+		require.NoError(t, h.svc.GitHubWrite(t.Context(), dec.Ref.Repo, ch))
+	}
 	got := calls()
 	require.Len(t, got, 2)
 	assert.Equal(t, "/repos/acme/app/issues/56/comments", got[0].Path)
 	assert.Equal(t, ghCall{"PATCH", "/repos/acme/app/issues/56", map[string]any{"state": "closed", "state_reason": "not_planned"}}, got[1])
 }
 
-// TestDecisionDismiss and TestDecisionGrant moved to pkg/conversation/service;
-// TestWaitLabel moved to pkg/orchestration/runservice.
-
-// propLinear is a fake Linear holding a proposal JOB-1 with sub-issues
-// JOB-2 (Backlog), JOB-3 (Done) and JOB-4 (Backlog). Issue ids equal keys.
 type propLinear struct {
 	mu       sync.Mutex
 	state    map[string]string
@@ -236,50 +214,47 @@ func (f *propLinear) handler(t *testing.T) http.HandlerFunc {
 	}
 }
 
-func propController(t *testing.T) (*Controller, *propLinear) {
+func propHarness(t *testing.T) (*trackerHarness, *propLinear) {
 	t.Helper()
-	c, _, _ := subController(t)
 	tokFile := filepath.Join(t.TempDir(), "tok")
 	testutil.WriteText(t, tokFile, "lin_api_x\n")
-	cfg := *c.config()
-	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"JOB"}}}
-	installConfig(t, c, &cfg)
-	c.minter = identity.NewMinter()
-	c.metrics = testMetrics(t)
+	cfg := &config.Config{
+		DefaultProject: "js",
+		Projects:       map[string]config.Project{"js": {}},
+		Identities: map[string]config.Identity{
+			"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"JOB"}},
+		},
+	}
+	h := newTrackerHarness(t, cfg)
 	f := &propLinear{
 		state:    map[string]string{"JOB-1": "Backlog", "JOB-2": "Backlog", "JOB-3": "Done", "JOB-4": "Backlog"},
-		labels:   map[string][]string{"JOB-1": {proposedLabel}},
+		labels:   map[string][]string{"JOB-1": {attention.ProposedLabel}},
 		comments: map[string][]string{},
 	}
 	srv := httptest.NewServer(f.handler(t))
 	t.Cleanup(srv.Close)
-	c.linearURL = srv.URL
-	return c, f
+	h.linearURL = srv.URL
+	return h, f
 }
 
-// TestDecisionApproveLinear (JOB-17): approving a Linear proposal
-// relabels it proposed -> target and moves its open sub-issues to Todo.
-func TestDecisionApproveLinear(t *testing.T) {
+// TestApproveLinear (JOB-17): approving a Linear proposal relabels it
+// proposed -> target and moves its open sub-issues to Todo.
+func TestApproveLinear(t *testing.T) {
 	t.Parallel()
-	c, f := propController(t)
-	d := mkTicket(t, c, store.NewTicket{Title: "Proposed target: v1 (JOB-1)", Pool: "dev", Labels: []string{proposedLabel}, Meta: json.RawMessage(`{"github":{"repo":"acme/app"},"linear":{"issue":"JOB-1"}}`)})
-	out, err := c.decisionResolve(t.Context(), scope{admin: true, actor: "desk:alice"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionApprove})
-	require.NoError(t, err)
-	assert.Equal(t, "approved", out.(rpc.DecisionResolveResult).Ticket.Resolution)
+	h, f := propHarness(t)
+	require.NoError(t, h.svc.ApproveLinear(t.Context(), "JOB-1", "Approved as target by desk:alice."))
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	assert.Equal(t, []string{targetLabel}, f.labels["JOB-1"])
+	assert.Equal(t, []string{attention.TargetLabel}, f.labels["JOB-1"])
 	assert.Equal(t, map[string]string{"JOB-1": "Backlog", "JOB-2": "Todo", "JOB-3": "Done", "JOB-4": "Todo"}, f.state)
 	assert.Equal(t, []string{"Approved as target by desk:alice."}, f.comments["JOB-1"])
 }
 
-// TestDecisionRejectLinear: rejecting cancels the proposal issue.
-func TestDecisionRejectLinear(t *testing.T) {
+// TestRejectLinear: rejecting cancels the proposal issue.
+func TestRejectLinear(t *testing.T) {
 	t.Parallel()
-	c, f := propController(t)
-	d := mkTicket(t, c, store.NewTicket{Title: "Proposed target: v1 (JOB-1)", Pool: "dev", Labels: []string{proposedLabel}, Meta: json.RawMessage(`{"linear":{"issue":"JOB-1"}}`)})
-	_, err := c.decisionResolve(t.Context(), scope{admin: true, actor: "bob"}, rpc.DecisionResolveParams{ID: d.ID, Action: rpc.DecisionReject})
-	require.NoError(t, err)
+	h, f := propHarness(t)
+	require.NoError(t, h.svc.RejectLinear(t.Context(), "JOB-1", "Rejected by bob."))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	assert.Equal(t, "Canceled", f.state["JOB-1"])
