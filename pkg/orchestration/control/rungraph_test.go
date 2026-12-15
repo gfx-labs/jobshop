@@ -98,11 +98,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	show := func(id string) rpc.ShowResult {
-		var got rpc.ShowResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-		return got
-	}
+	show := func(id string) rpc.ShowResult { return getTicket(t, admin, id) }
 	waiting := func(tk domain.Ticket) bool {
 		var f struct {
 			Wait *domain.Wait `json:"wait"`
@@ -116,8 +112,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "park"), park, 0o600))
-	var x domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "x", Pool: "dev"}, &x))
+	x := createTicket(t, admin, rpc.CreateParams{Title: "x", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		got := show(x.ID).Ticket
 		return got.Status == domain.StatusOpen && waiting(got)
@@ -131,8 +126,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 
 	// A claims Y and stays mid-turn on it.
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
-	var y domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "y", Pool: "dev"}, &y))
+	y := createTicket(t, admin, rpc.CreateParams{Title: "y", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		got := show(y.ID).Ticket

@@ -16,6 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func createTicket(t *testing.T, admin *rpc.Client, p rpc.CreateParams) domain.Ticket {
+	t.Helper()
+	var ticket domain.Ticket
+	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, p, &ticket))
+	return ticket
+}
+
 func getTicket(t *testing.T, admin *rpc.Client, id string) rpc.ShowResult {
 	t.Helper()
 	var r rpc.ShowResult

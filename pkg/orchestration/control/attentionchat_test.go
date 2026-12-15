@@ -292,8 +292,7 @@ func TestEscalationChatPool(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "bad"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "bad"})
 
 	var esc domain.Ticket
 	// Test controllers tick hourly (#433): a pass spawns the session that
@@ -421,8 +420,7 @@ func TestEscalationChatSweepsLabel(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	var tk domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "stuck", Pool: "ops", Labels: []string{"needs-human"}}, &tk))
+	tk := createTicket(t, admin, rpc.CreateParams{Title: "stuck", Pool: "ops", Labels: []string{"needs-human"}})
 	passUntil(t, root.Dir, func() bool { return metaEsc(t, getTicket(t, admin, tk.ID).Ticket) != nil }, "the sweep opens a chat")
 	assert.Equal(t, "label", metaEsc(t, getTicket(t, admin, tk.ID).Ticket)["cause"])
 }

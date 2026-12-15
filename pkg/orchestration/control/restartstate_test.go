@@ -69,13 +69,8 @@ func TestRestartKeepsBackoff(t *testing.T) {
 	defer func() { stop() }()
 	admin := dial(t, root.AdminSocket())
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
-	show := func(id string) domain.Ticket {
-		var got rpc.ShowResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-		return got.Ticket
-	}
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	// Passes only, no clock steps: the backoff must not run out here.
 	var id string
 	passUntil(t, root.Dir, func() bool {
@@ -159,13 +154,8 @@ func TestRestartKeepsRecoveryAndSummary(t *testing.T) {
 	stop := start()
 	defer func() { stop() }()
 	admin := dial(t, root.AdminSocket())
-	show := func(id string) domain.Ticket {
-		var got rpc.ShowResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-		return got.Ticket
-	}
-	var first domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"}, &first))
+	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
+	first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "first ticket not closed")
 	var sessions []domain.Ticket
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
@@ -189,8 +179,7 @@ func TestRestartKeepsRecoveryAndSummary(t *testing.T) {
 	require.True(t, hostRunning(sdir), "host outlives the controller")
 	stop = start()
 	admin = dial(t, root.AdminSocket())
-	var second domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"}, &second))
+	second := createTicket(t, admin, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(second.ID).Status == domain.StatusClosed }, "second ticket not closed")
 	assert.Equal(t, pid, hostPidOf(t, sdir), "the new controller adopted the respawned host")
 
@@ -328,8 +317,7 @@ limits:
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
 	stop := start()
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		quarantined(t, admin)
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))

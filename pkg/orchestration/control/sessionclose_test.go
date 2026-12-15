@@ -26,14 +26,9 @@ func TestSessionClose(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	show := func(id string) rpc.ShowResult {
-		var got rpc.ShowResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-		return got
-	}
+	show := func(id string) rpc.ShowResult { return getTicket(t, admin, id) }
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "work", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "work", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil
@@ -110,13 +105,7 @@ func TestSessionConfig(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	show := func(id string) domain.Ticket {
-		var got domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
-		return got
-	}
+	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	info := func() rpc.SessionInfo {
 		var infos []rpc.SessionInfo
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
@@ -124,8 +113,7 @@ func TestSessionConfig(t *testing.T) {
 		return infos[0]
 	}
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	assert.Equal(t, "model=m1 busy=false\n", configSets(t, root), "set once before the turn; other_id skipped")
 	in := info()
@@ -135,8 +123,7 @@ func TestSessionConfig(t *testing.T) {
 
 	// A reload during a turn waits for it to end.
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
-	var busy domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "busy", Pool: "dev"}, &busy))
+	busy := createTicket(t, admin, rpc.CreateParams{Title: "busy", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil
@@ -186,8 +173,7 @@ func TestSessionConfigRejected(t *testing.T) {
 	// once the first ended.
 	pass(t, root.Dir, 1)
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	// One pass spawns the session; the hourly tick never comes (#550).
 	// No more passes: one would spawn another session after this one ends.
 	pass(t, root.Dir, 1)
@@ -268,8 +254,7 @@ func TestTurnRows(t *testing.T) {
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "work", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "work", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil

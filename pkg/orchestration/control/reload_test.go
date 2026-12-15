@@ -143,8 +143,7 @@ func TestReloadInvalid(t *testing.T) {
 	require.NoError(t, os.WriteFile(root.Config(), []byte("bogus_key: 1\n"), 0o600))
 	reload <- struct{}{} // like SIGHUP; the error is only logged
 
-	var a domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
+	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitClosed(t, root, admin, a.ID)
 	prompts, err := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
@@ -155,8 +154,7 @@ func TestReloadInvalid(t *testing.T) {
 	reload <- struct{}{}
 	// The loop takes the next send only after the first reload finished.
 	reload <- struct{}{}
-	var b domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
+	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	waitClosed(t, root, admin, b.ID)
 	prompts, err = os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
@@ -230,8 +228,7 @@ func TestEnvRefreshLive(t *testing.T) {
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
-	var a domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
+	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitClosed(t, root, admin, a.ID)
 	sess := openSessions(t, admin)
 	require.Len(t, sess, 1)
@@ -251,8 +248,7 @@ func TestEnvRefreshLive(t *testing.T) {
 		pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 		return err == nil && string(pid) != string(pid1) && hostRunning(sdir) && hasEnv("DEPLOY=two")
 	}, "idle host respawned with the new env")
-	var b domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
+	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	waitClosed(t, root, admin, b.ID) // a prompt to an unloaded conversation would fail
 	now := openSessions(t, admin)
 	require.Len(t, now, 1)
@@ -262,8 +258,7 @@ func TestEnvRefreshLive(t *testing.T) {
 	pid2, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
-	var c domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "c", Pool: "dev"}, &c))
+	c := createTicket(t, admin, rpc.CreateParams{Title: "c", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil
@@ -324,8 +319,7 @@ func TestEnvRefreshStopsDaemon(t *testing.T) {
 	writeEnv("one")
 	stop := start()
 	admin := dial(t, root.AdminSocket())
-	var a domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
+	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitClosed(t, root, admin, a.ID)
 	passEventually(t, root.Dir, func() bool { return daemons()["one"] != 0 }, "condition not met after supervisor passes")
 	old := daemons()["one"]
@@ -340,8 +334,7 @@ func TestEnvRefreshStopsDaemon(t *testing.T) {
 	admin = dial(t, root.AdminSocket())
 	passEventually(t, root.Dir, func() bool { return daemons()["two"] != 0 }, "agent respawned with the new env")
 	passEventually(t, root.Dir, func() bool { return !alive(old) }, "old daemon stopped")
-	var b domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
+	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
 	waitClosed(t, root, admin, b.ID)
 	assert.Equal(t, sess[0].ID, openSessions(t, admin)[0].ID, "same session")
 	assert.True(t, alive(daemons()["two"]), "new daemon left running")

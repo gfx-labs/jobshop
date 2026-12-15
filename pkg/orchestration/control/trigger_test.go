@@ -119,8 +119,7 @@ func TestTriggers(t *testing.T) {
 	passUntil(t, root.Dir, func() bool { return len(byTrigger("replan")) == 2 }, "trigger")
 
 	// Work in dev: the condition no longer holds after the ticket closes.
-	var work domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "w", Pool: "dev"}, &work))
+	createTicket(t, admin, rpc.CreateParams{Title: "w", Pool: "dev"})
 	for _, tk := range byTrigger("replan") {
 		_ = admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: tk.ID}, nil)
 	}
@@ -552,8 +551,7 @@ func TestTriggerCooldownMax(t *testing.T) {
 
 	// Something else appears: the wait is the plain cooldown again, which
 	// the 36m since the close already cover.
-	var other domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "new work", Project: "js"}, &other))
+	createTicket(t, admin, rpc.CreateParams{Title: "new work", Project: "js"})
 	clk.Advance(time.Minute)
 	fires(4)
 }

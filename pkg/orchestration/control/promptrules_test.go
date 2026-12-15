@@ -42,11 +42,7 @@ func TestPromptRules(t *testing.T) {
 	stop := start()
 	defer func() { stop() }()
 	admin := dial(t, root.AdminSocket())
-	show := func(id string) domain.Ticket {
-		var got rpc.ShowResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-		return got.Ticket
-	}
+	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	prompts := func() []string {
 		b, _ := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 		var out []string
@@ -60,8 +56,7 @@ func TestPromptRules(t *testing.T) {
 	}
 	runTicket := func(title string) {
 		t.Helper()
-		var tk domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: title, Pool: "dev"}, &tk))
+		tk := createTicket(t, admin, rpc.CreateParams{Title: title, Pool: "dev"})
 		passEventually(t, root.Dir, func() bool { return show(tk.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	}
 

@@ -48,8 +48,7 @@ func TestPreflightQuarantine(t *testing.T) {
 		return st
 	}
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	pass(t, root.Dir, 2)
 	st := status()
 	assert.Contains(t, st.Quarantined["dev"], "FAIL network.pasta: pasta not found")

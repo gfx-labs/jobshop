@@ -162,8 +162,7 @@ pools:
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	var ended domain.Ticket
 	passEventually(t, root.Dir, func() bool {
 		// The first session ends oom; a retry may then quarantine the pool
@@ -262,8 +261,7 @@ pools:
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	for range 2 {
-		var task domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+		createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	}
 
 	var work, homes []string
@@ -428,8 +426,7 @@ pools:
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 
 	cache := filepath.Join(root.Dir, "homes", "dev", sub, ".cache", "probe", "home-probe")
 	passEventually(t, root.Dir, func() bool {

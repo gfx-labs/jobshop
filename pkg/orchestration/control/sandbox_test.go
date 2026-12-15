@@ -55,8 +55,7 @@ func TestSandboxedSession(t *testing.T) {
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	var endedWhy string
 	passEventually(t, root.Dir, func() bool {
 		var got []domain.Ticket
@@ -130,8 +129,7 @@ func TestShellProbeQuarantines(t *testing.T) {
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	var st rpc.PoolStatusResult
 	passEventually(t, root.Dir, func() bool {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))

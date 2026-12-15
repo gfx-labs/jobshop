@@ -135,8 +135,7 @@ func TestSpawnQuarantine(t *testing.T) {
 		return st
 	}
 
-	var task domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return status().Quarantined["dev"] != "" }, "pool quarantined")
 	assert.Contains(t, status().Quarantined["dev"], "no-such-repo")
 	pass(t, root.Dir, 3)
