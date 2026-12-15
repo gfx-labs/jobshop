@@ -67,9 +67,7 @@ type learnListCmd struct {
 }
 
 func (c learnListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodLearnList, rpc.LearnListParams{
-		Since: c.Since, Scope: c.Scope, Kind: c.Kind, Status: c.Status, Ticket: c.Ticket, DuplicateOf: c.DuplicateOf, Limit: c.Limit,
-	}, nil)
+	return g.call(rpc.MethodLearnList, rpc.LearnListParams(c), nil)
 }
 
 // learnUpdateCmd is `jobshop learn update` (#273): the curator records
@@ -86,7 +84,7 @@ type learnUpdateCmd struct {
 }
 
 func (c learnUpdateCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodLearnUpdate, rpc.LearnUpdateParams{IDs: c.IDs, Status: c.Status, PR: c.PR, DuplicateOf: c.DuplicateOf, MergedAt: c.MergedAt}, nil)
+	return g.call(rpc.MethodLearnUpdate, rpc.LearnUpdateParams(c), nil)
 }
 
 // learnExpireCmd is `jobshop learn expire` (JOB-198).
@@ -97,7 +95,7 @@ type learnExpireCmd struct {
 }
 
 func (c learnExpireCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodLearnExpire, rpc.LearnExpireParams{OlderThan: c.OlderThan, Scope: c.Scope, Kind: c.Kind}, nil)
+	return g.call(rpc.MethodLearnExpire, rpc.LearnExpireParams(c), nil)
 }
 
 // learnEvaluateCmd is `jobshop learn evaluate` (#274): the evaluate
@@ -109,7 +107,7 @@ type learnEvaluateCmd struct {
 }
 
 func (c learnEvaluateCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodLearnEvaluate, rpc.LearnEvaluateParams{ID: c.ID, Runs: c.Runs, Age: c.Age}, nil)
+	return g.call(rpc.MethodLearnEvaluate, rpc.LearnEvaluateParams(c), nil)
 }
 
 type learnEditsCmd struct {
@@ -118,5 +116,5 @@ type learnEditsCmd struct {
 }
 
 func (c learnEditsCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodLearnEdits, rpc.LearnEditsParams{State: c.State, Limit: c.Limit}, nil)
+	return g.call(rpc.MethodLearnEdits, rpc.LearnEditsParams(c), nil)
 }

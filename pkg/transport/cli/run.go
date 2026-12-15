@@ -288,7 +288,7 @@ type batchListCmd struct {
 }
 
 func (c batchListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodBatchList, rpc.BatchListParams{Project: c.Project, Limit: c.Limit}, nil)
+	return g.call(rpc.MethodBatchList, rpc.BatchListParams(c), nil)
 }
 
 type batchStartCmd struct {

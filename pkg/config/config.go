@@ -1049,10 +1049,7 @@ func (s Sessions) PruneAfterDuration() time.Duration {
 }
 
 func (s Sessions) check() error {
-	if err := checkDays("sessions.prune_after", s.PruneAfter, "30d"); err != nil {
-		return err
-	}
-	return nil
+	return checkDays("sessions.prune_after", s.PruneAfter, "30d")
 }
 
 // VictoriaLogs is one VictoriaLogs instance.
