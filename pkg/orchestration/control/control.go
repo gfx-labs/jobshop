@@ -26,11 +26,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/configwatch"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
@@ -73,13 +70,13 @@ type Controller struct {
 	started        time.Time // base for cron triggers that never fired
 	ctx            context.Context
 	cancel         context.CancelFunc
-	configWatch    configwatch.State
+	configWatch    runtime.WatchState
 	super          supervisor
 	sched          scaleplan.Scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
 	outages outage.Tracker
-	cleanup housekeeping.Schedule
+	cleanup runtime.Schedule
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
@@ -145,7 +142,7 @@ func (h runtimeHost) Open(ctx context.Context, opt runtime.Options, cfg *config.
 	c.live = new(atomic.Pointer[liveConfig])
 	c.live.Store(liveSnapshot(snapshot))
 	c.events = eventstream.New(opt.EventBuffer)
-	st, err := bootstrap.OpenStore(ctx, c.root, cfg.Store, bootstrap.StoreOptions{Now: opt.Clock.Now, OnCommit: c.events.Kick, Prefix: func(p string) string {
+	st, err := runtime.OpenStore(ctx, c.root, cfg.Store, runtime.StoreOptions{Now: opt.Clock.Now, OnCommit: c.events.Kick, Prefix: func(p string) string {
 		// Follows reloads, so a project added later gets its prefix.
 		return c.config().Prefix(p)
 	}, IDs: func(p string) idgen.Spec {
@@ -246,7 +243,7 @@ func (c *Controller) openSession(t domain.Ticket) error {
 	if _, ok := c.super.sessions[t.ID]; ok {
 		return nil
 	}
-	ln, err := bootstrap.Listen(c.socketPath(t.ID))
+	ln, err := runtime.Listen(c.socketPath(t.ID))
 	if err != nil {
 		return err
 	}

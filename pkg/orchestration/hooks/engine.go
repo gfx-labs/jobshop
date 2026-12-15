@@ -17,7 +17,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -56,7 +55,7 @@ type Host interface {
 	// ReadTickets serves tickets(), runs() and sessions(). owner is the
 	// calling handler's configuration key ("triggers.x", "workflows.x"),
 	// empty for a guard hook, desk command or signal script.
-	ReadTickets(ctx context.Context, owner string, q api.TicketQuery) ([]any, error)
+	ReadTickets(ctx context.Context, owner string, q automation.TicketQuery) ([]any, error)
 }
 
 // Collections is the persistence surface needed by the hook journal.

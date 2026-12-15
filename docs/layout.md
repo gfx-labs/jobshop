@@ -65,8 +65,8 @@ recovery sweeps revisit incomplete work.
 
 `scaleplan` owns drains, quarantine and scaling history. `sessionrun` tracks
 orphan scans and pruning. `workflow` serializes wait passes and coalesces
-wakes. `configwatch` serializes reloads and tracks watcher health.
-`housekeeping` schedules maintenance. Control applies the resulting writes
+wakes. `runtime` owns controller bootstrap, config watching, reloads and
+housekeeping schedules. Control applies the resulting writes
 and initializes each service independently in `control/services.go`.
 
 ## Build and inspect

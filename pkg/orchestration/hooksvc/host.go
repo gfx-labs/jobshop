@@ -14,7 +14,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
+	"github.com/gfx-labs/jobshop/pkg/execution/automation"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
@@ -299,7 +299,7 @@ func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Inv
 // workflow names map to its pack instance's prefixed names, as
 // create_ticket and start_run resolve them, so an instance reads its own
 // pools (#1221).
-func (s *Service) ReadTickets(ctx context.Context, owner string, q api.TicketQuery) ([]any, error) {
+func (s *Service) ReadTickets(ctx context.Context, owner string, q automation.TicketQuery) ([]any, error) {
 	if owner != "" {
 		cfg := s.CurrentHooks().Config
 		q.Pool = cfg.HookReadName(owner, "pool", q.Pool)

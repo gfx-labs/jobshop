@@ -94,10 +94,8 @@ func owners() []Owner {
 		{Pkg: "./pkg/storage/store/sqlite/sqlitetest", Target: "storage/store/sqlite/sqlitetest", Family: "store", Child: "-", Harness: true},
 		{Pkg: "./pkg/storage/store/writekey", Target: "storage/store/writekey (a store collection; control is the only caller)", Family: "store", Child: "JOB-173"},
 
-		{Pkg: "./pkg/storage/journal", Target: "storage/journal (frames, VictoriaLogs client, reads, search, recall index)", Family: "journal", Child: "JOB-173"},
+		{Pkg: "./pkg/storage/journal", Target: "storage/journal (frames, VictoriaLogs client, shipping, compression, reads, search, recall index)", Family: "journal", Child: "JOB-173"},
 		{Pkg: "./pkg/storage/journal/vltest", Target: "storage/journal/vltest", Family: "journal", Child: "JOB-173", Harness: true},
-		{Pkg: "./pkg/storage/journal/ship", Target: "storage/journal/ship", Family: "journal", Child: "JOB-173"},
-		{Pkg: "./pkg/storage/journal/compress", Target: "storage/journal/compress", Family: "journal", Child: "JOB-173"},
 		{Pkg: "./pkg/storage/journal/journalvl", Target: "storage/journal (tests only)", Family: "journal", Child: "JOB-173", Harness: true},
 
 		// knowledge: memory stays usable without the database-backed records.
@@ -122,7 +120,6 @@ func owners() []Owner {
 		// JOB-167: Starlark runtime and its capabilities, process isolation
 		// and resource mechanics, and the session host mechanics, each in
 		// its own package under pkg/execution.
-		{Pkg: "./pkg/execution/automation/...", Target: "stay", Family: "automation", Child: "-"},
 		{Pkg: "./pkg/execution/automation", Target: "stay", Family: "automation", Child: "-"},
 		{Pkg: "./pkg/execution/sandbox", Target: "stay (isolation, cgroups, ACLs, mounts, isolated command; no session lifecycle)", Family: "sandbox", Child: "-"},
 		{Pkg: "./pkg/execution/session", Target: "stay (host start, adopt, stop, liveness, slots, homes, ACP client, spec.json)", Family: "session", Child: "-"},
@@ -133,7 +130,6 @@ func owners() []Owner {
 
 		// conversation
 		{Pkg: "./pkg/conversation", Target: "stay (managed chat rules, escalation chat policy, message envelope, attachments)", Family: "conversation", Child: "JOB-171"},
-		{Pkg: "./pkg/conversation/stream", Target: "conversation/stream", Family: "conversation", Child: "-"},
 		{Pkg: "./pkg/conversation/service", Target: "conversation/service", Family: "conversation", Child: "-"},
 		{Pkg: "./pkg/conversation/attention", Target: "stay (attention projection and item choices, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 		{Pkg: "./pkg/conversation/question", Target: "stay (question ticket content, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
@@ -164,10 +160,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/prcheck", Target: "orchestration/prcheck", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/sessionrun", Target: "orchestration/sessionrun", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/artifacts", Target: "orchestration/artifacts", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/bootstrap", Target: "orchestration/bootstrap", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/configwatch", Target: "orchestration/configwatch", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/eventstream", Target: "orchestration/eventstream", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/housekeeping", Target: "orchestration/housekeeping", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ticketview", Target: "orchestration/ticketview", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/tickprobe", Target: "orchestration/tickprobe", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/outage", Target: "orchestration/outage", Family: "orchestration", Child: "-"},

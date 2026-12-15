@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -212,7 +211,7 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 		if pair.dict == nil {
 			continue
 		}
-		value, convertErr := api.FromValue(pair.dict, limit)
+		value, convertErr := FromValue(pair.dict, limit)
 		if convertErr != nil {
 			return nil, fmt.Errorf("%s: %w", a.Kind, convertErr)
 		}
@@ -238,7 +237,7 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 	if len(data) > limit {
 		return nil, errors.New("action data byte limit exceeded")
 	}
-	value, err := api.ToValue(a, limit)
+	value, err := ToValue(a, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +259,7 @@ func (e *Engine) result(value starlark.Value) (Result, error) {
 		return Result{}, err
 	}
 	if !batch {
-		data, err := api.FromValue(value, e.options.Limits.DataBytes)
+		data, err := FromValue(value, e.options.Limits.DataBytes)
 		if err != nil {
 			return Result{}, err
 		}

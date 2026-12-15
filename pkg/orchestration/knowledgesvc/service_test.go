@@ -19,7 +19,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/knowledge/memory"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -31,15 +30,15 @@ import (
 )
 
 type knowledgeHarness struct {
-	t       *testing.T
-	dir     string
-	st      store.Store
-	clk     *clock.Fake
-	cfg     *config.Config
-	cleanup housekeeping.Schedule
-	svc     *knowledgesvc.Service
-	gate    *runservice.Gate
-	current map[string]string
+	t             *testing.T
+	dir           string
+	st            store.Store
+	clk           *clock.Fake
+	cfg           *config.Config
+	lastLearnings time.Time
+	svc           *knowledgesvc.Service
+	gate          *runservice.Gate
+	current       map[string]string
 }
 
 type gateStore struct{ store.Store }
@@ -93,9 +92,15 @@ func newHarness(t *testing.T) *knowledgeHarness {
 			}
 			return "", domain.ErrNotFound
 		},
-		EditPools:    h.gate.EditPools,
-		RecordEdit:   h.gate.RecordEdit,
-		LearningsDue: h.cleanup.LearningsDue,
+		EditPools:  h.gate.EditPools,
+		RecordEdit: h.gate.RecordEdit,
+		LearningsDue: func(now time.Time) bool {
+			if now.Sub(h.lastLearnings) < time.Hour {
+				return false
+			}
+			h.lastLearnings = now
+			return true
+		},
 		GateBaseline: runservice.GateBaseline,
 	}
 	return h

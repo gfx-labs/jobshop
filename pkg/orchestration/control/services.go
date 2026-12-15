@@ -21,8 +21,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tracker"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
+	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -35,8 +34,8 @@ type services struct {
 	apiClose  lazy[controlapi.CloseHost]
 	tracker   lazy[tracker.Service]
 	ingestQ   lazy[queue.Service]
-	compress  lazy[compress.Sweeper]
-	ship      lazy[ship.Shipper]
+	compress  lazy[journal.Sweeper]
+	ship      lazy[journal.Shipper]
 	off       lazy[offpass.Calls]
 	pools     lazy[poolservice.Service]
 	tickets   lazy[ticketservice.Service]
@@ -61,12 +60,12 @@ func (c *Controller) queue() *queue.Service {
 	return c.services.ingestQ.get(func() *queue.Service { return queue.New(queueHost{c}, c.log) })
 }
 
-func (c *Controller) compressor() *compress.Sweeper {
-	return c.services.compress.get(func() *compress.Sweeper { return compress.New(compressHost{journalHost{c}}, c.log) })
+func (c *Controller) compressor() *journal.Sweeper {
+	return c.services.compress.get(func() *journal.Sweeper { return journal.NewSweeper(compressHost{journalHost{c}}, c.log) })
 }
 
-func (c *Controller) shipper() *ship.Shipper {
-	return c.services.ship.get(func() *ship.Shipper { return ship.New(shipHost{journalHost{c}}, c.log, c.metrics) })
+func (c *Controller) shipper() *journal.Shipper {
+	return c.services.ship.get(func() *journal.Shipper { return journal.NewShipper(shipHost{journalHost{c}}, c.log, c.metrics) })
 }
 
 func (c *Controller) linearSvc() *linearsvc.Service {

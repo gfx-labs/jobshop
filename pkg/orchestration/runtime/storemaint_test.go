@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 )
 
@@ -24,7 +23,7 @@ func TestMaintainStoreInterval(t *testing.T) {
 	t.Parallel()
 	clk := clock.NewFake(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
 	st := &maintainCounter{}
-	c := Housekeeping{Schedule: &housekeeping.Schedule{}, Now: clk.Now, Maintain: st.Maintain}
+	c := Housekeeping{Schedule: &Schedule{}, Now: clk.Now, Maintain: st.Maintain}
 	ctx := t.Context()
 
 	c.maintainStore(ctx, nil)

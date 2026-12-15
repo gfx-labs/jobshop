@@ -65,7 +65,7 @@ func TestRepositoryCatchesDeliberateEdges(t *testing.T) {
 		{"journal test imports control", "pkg/storage/journal", "pkg/orchestration/control", true, "[control-is-top] " + m + "pkg/storage/journal imports in a test file " + m + "pkg/orchestration/control"},
 		{"hooks imports session", "pkg/orchestration/hooks", "pkg/execution/session", false, "[command-paths-no-session] " + m + "pkg/orchestration/hooks imports " + m + "pkg/execution/session"},
 		{"sandbox imports session", "pkg/execution/sandbox", "pkg/execution/session", false, "[command-paths-no-session] " + m + "pkg/execution/sandbox imports " + m + "pkg/execution/session"},
-		{"automation imports conversation", "pkg/execution/automation/command", "pkg/conversation", false, "[command-paths-no-session] " + m + "pkg/execution/automation/command imports " + m + "pkg/conversation"},
+		{"automation imports conversation", "pkg/execution/automation", "pkg/conversation", false, "[command-paths-no-session] " + m + "pkg/execution/automation imports " + m + "pkg/conversation"},
 		{"memory imports store", "pkg/knowledge/memory", "pkg/storage/store", false, "[independent-leaves] " + m + "pkg/knowledge/memory imports " + m + "pkg/storage/store"},
 		{"memory imports knowledge", "pkg/knowledge/memory", "pkg/knowledge", false, "[independent-leaves] " + m + "pkg/knowledge/memory imports " + m + "pkg/knowledge"},
 		{"linear imports hooks", "pkg/integrations/linear", "pkg/orchestration/hooks", false, "[family-integrations] " + m + "pkg/integrations/linear imports " + m + "pkg/orchestration/hooks"},

@@ -9,17 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
 
-// Observation records an ordered capability attempt, not proof of an external
-// effect. Index is invocation-local. An unknown outcome must be reconciled before
-// retrying. Inputs are redacted, while InputDigest identifies their original data.
-type Observation = api.Observation
-
-func capability(name string, call api.Call) *starlark.Builtin {
+func capability(name string, call Call) *starlark.Builtin {
 	return starlark.NewBuiltin(name, func(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 		inv, err := active(t)
 		if err != nil {
@@ -42,7 +36,7 @@ func capability(name string, call api.Call) *starlark.Builtin {
 		if options.Observe == nil && options.Replay == nil {
 			return invoke()
 		}
-		inputs, err := api.FromValue(args, options.Limits.DataBytes)
+		inputs, err := FromValue(args, options.Limits.DataBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -52,7 +46,7 @@ func capability(name string, call api.Call) *starlark.Builtin {
 				return nil, err
 			}
 		}
-		keywords, err := api.FromValue(named, options.Limits.DataBytes)
+		keywords, err := FromValue(named, options.Limits.DataBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +131,7 @@ func observedResult(capability string, value starlark.Value, limits Limits) (any
 				return nil, err
 			}
 		}
-		data, err := api.FromValue(dict, limits.DataBytes)
+		data, err := FromValue(dict, limits.DataBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +141,7 @@ func observedResult(capability string, value starlark.Value, limits Limits) (any
 		}
 		return data, nil
 	}
-	return api.FromValue(value, limits.DataBytes)
+	return FromValue(value, limits.DataBytes)
 }
 
 func sensitiveHeader(name string) bool {
@@ -163,7 +157,7 @@ func (inv *invocation) captureHeaders(name string, args starlark.Tuple, kwargs [
 	if name != "http.get" && name != "http.post" {
 		return
 	}
-	headers, ok := api.Argument(args, kwargs, "headers", 1).(*starlark.Dict)
+	headers, ok := Argument(args, kwargs, "headers", 1).(*starlark.Dict)
 	if !ok {
 		return
 	}
@@ -249,10 +243,6 @@ func (inv *invocation) safeError(err error) error {
 	}
 	return errors.New(message)
 }
-
-// Observer is called synchronously outside any controller lock. It may reject a
-// call before execution. Failure after execution does not undo external effects.
-type Observer = api.Observer
 
 // responseCapability: the call returns an http response struct, whose body
 // is observed once and whose json() method is rebuilt on replay.

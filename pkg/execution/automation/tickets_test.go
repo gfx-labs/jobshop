@@ -6,13 +6,12 @@ import (
 	"testing"
 
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 )
 
 // commentReader answers like the controller: a "comments" list only when
 // the query asks for it.
-func commentReader(seen *[]api.TicketQuery) api.TicketReader {
-	return func(_ context.Context, q api.TicketQuery) ([]any, error) {
+func commentReader(seen *[]automation.TicketQuery) automation.TicketReader {
+	return func(_ context.Context, q automation.TicketQuery) ([]any, error) {
 		*seen = append(*seen, q)
 		out := []any{
 			map[string]any{"id": "js-a"},
@@ -30,7 +29,7 @@ func commentReader(seen *[]api.TicketQuery) api.TicketReader {
 }
 
 func TestStoreReadComments(t *testing.T) {
-	var seen []api.TicketQuery
+	var seen []automation.TicketQuery
 	engine := hook(t, `def handle(event, args):
     out = {}
     for name, rows in [("tickets", tickets(comments=True)), ("runs", runs(comments=True))]:
@@ -71,7 +70,7 @@ func TestStoreReadComments(t *testing.T) {
 
 func TestStoreReadCommentsOverDataLimit(t *testing.T) {
 	big := strings.Repeat("x", 4096)
-	reader := func(_ context.Context, q api.TicketQuery) ([]any, error) {
+	reader := func(_ context.Context, q automation.TicketQuery) ([]any, error) {
 		row := map[string]any{"id": "js-a"}
 		if q.Comments {
 			row["comments"] = []any{map[string]any{"id": int64(1), "author": "u", "body": big, "created_at": "2026-11-10T00:00:00Z"}}
@@ -90,7 +89,7 @@ func TestStoreReadCommentsOverDataLimit(t *testing.T) {
 
 // tickets(ready=True) asks the host for claimable tickets only (#1221).
 func TestStoreReadReady(t *testing.T) {
-	var seen []api.TicketQuery
+	var seen []automation.TicketQuery
 	engine := hook(t, `def handle(event, args):
     tickets(pool="dev", ready=True, limit=1)
     tickets(pool="dev")

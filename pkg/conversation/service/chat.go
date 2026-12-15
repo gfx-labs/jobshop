@@ -7,7 +7,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
-	"github.com/gfx-labs/jobshop/pkg/conversation/stream"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
@@ -169,7 +168,7 @@ func (c *Service) SessionSubscribe(ctx context.Context, sc rpc.Whoami, p rpc.Ses
 		RedactEvent(red, &ev)
 		return notify(ev)
 	}
-	sub := stream.Subscription{
+	sub := Subscription{
 		Dir: c.Root.SessionDir(p.ID), Clock: c.Stream.Clock(), Changes: changes, Lagged: lagged,
 		Get: c.Store.Get, Redact: red.Text, Send: send,
 	}
