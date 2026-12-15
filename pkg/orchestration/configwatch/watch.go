@@ -143,7 +143,7 @@ func (cw *Watcher) Changes(ctx context.Context) iter.Seq[[]string] {
 				cw.event(ev)
 			case err, ok := <-errs:
 				if ok {
-					cw.log.Warn("config watch", "err", err)
+					cw.log.WarnContext(ctx, "config watch", "err", err)
 				}
 			case <-cw.timer:
 				files := cw.changed

@@ -54,14 +54,19 @@ func due(last *time.Time, now time.Time, every time.Duration) bool {
 	return true
 }
 
+// InboxDue reserves the next inbox prune.
 func (s *Schedule) InboxDue(now time.Time) bool { return due(&s.inbox, now, time.Hour) }
 
+// WriteKeysDue reserves the next write-key prune.
 func (s *Schedule) WriteKeysDue(now time.Time) bool { return due(&s.writeKeys, now, 10*time.Minute) }
 
+// SyncDue reserves the next handler journal prune.
 func (s *Schedule) SyncDue(now time.Time) bool { return due(&s.syncJournals, now, time.Hour) }
 
+// ArtifactsDue reserves the next attachment prune.
 func (s *Schedule) ArtifactsDue(now time.Time) bool { return due(&s.artifacts, now, time.Hour) }
 
+// LearningsDue reserves the next learning expiry pass.
 func (s *Schedule) LearningsDue(now time.Time) bool { return due(&s.learnings, now, time.Hour) }
 
 // StoreDue skips the first pass because opening the store just refreshed

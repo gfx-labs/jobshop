@@ -105,6 +105,7 @@ type View struct {
 	Target  *int
 }
 
+// View snapshots the desired count, override and effective drain state.
 func (s *Scheduler) View(pool string) View {
 	s.mu.Lock()
 	defer s.mu.Unlock()

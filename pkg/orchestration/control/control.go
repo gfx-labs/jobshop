@@ -168,13 +168,6 @@ type Controller struct {
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
-	// writeKeysPrunedAt is the last write key prune (#415); housekeeping-only.
-	writeKeysPrunedAt time.Time
-	// storeMaintainedAt is the last planner statistics refresh (JOB-191); housekeeping-only.
-	storeMaintainedAt time.Time
-	// housekeepMu serializes housekeeping runs (housekeeping.go), which
-	// own the *At fields above and do not take tickMu.
-	housekeepMu sync.Mutex
 
 	// dnsChecks holds the pool and DNS settings whose sandbox DNS check
 	// passed (JOB-20); it has its own lock.
@@ -221,8 +214,6 @@ type Controller struct {
 	// ghIssueOpen, when set, replaces the GitHub issue state read of the
 	// intake dependency check (JOB-68; tests).
 	ghIssueOpen func(context.Context, linear.GitHubDep) (bool, error)
-	// reloadMu serializes reloads so the last file read wins.
-	reloadMu sync.Mutex
 	// tickMu serializes supervisor passes: the tick and the event paths
 	// that run part of one (trigger events, a Linear issue webhook). A
 	// pass reads the config once at its start (JOB-104), so reload does

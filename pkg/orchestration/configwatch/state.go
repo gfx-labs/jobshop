@@ -23,6 +23,7 @@ type Health struct {
 	ConfigErrAt, WatchErrAt time.Time
 }
 
+// Health returns the latest startup and watcher errors together.
 func (s *State) Health() Health {
 	s.mu.Lock()
 	defer s.mu.Unlock()

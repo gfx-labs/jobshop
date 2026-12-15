@@ -23,6 +23,7 @@ type Health struct {
 	Paused      map[string]Pause
 }
 
+// Health snapshots quarantined pools and active crash pauses.
 func (s *Scheduler) Health(now time.Time) Health {
 	s.mu.Lock()
 	defer s.mu.Unlock()
