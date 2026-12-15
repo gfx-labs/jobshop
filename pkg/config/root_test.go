@@ -7,11 +7,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 func TestFindRoot(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, FileName), nil, 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, FileName), nil, 0o600)
 	deep := filepath.Join(dir, "a", "b")
 	require.NoError(t, os.MkdirAll(deep, 0o700))
 

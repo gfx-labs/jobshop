@@ -21,9 +21,7 @@ var hookLike = store.CollectionSpec{
 	Index: []store.Field{{Name: "trigger", Path: "trigger"}},
 }
 
-// explain returns the query plan of q on the database file at path,
-// read the way the product reads it: a fresh connection to a database
-// that only Open has prepared.
+// explain returns the query plan on the supplied connection.
 func explain(t *testing.T, db *sql.DB, q string, args ...any) string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+q, args...)
@@ -40,26 +38,33 @@ func explain(t *testing.T, db *sql.DB, q string, args ...any) string {
 	return strings.Join(out, "; ")
 }
 
-// planDB fills a collection through one store, then reopens the file with
-// Open, which is all the statistics step the product runs, and returns
-// a plain connection to it. fill gets the collection and the store.
-func planDB(t *testing.T, spec store.CollectionSpec, fill func(col store.Collection)) (*sqlite.Store, *sql.DB) {
+// planDB reopens the populated database so only the product's Open
+// prepares its statistics. Explain queries use a fresh connection.
+func planDB(t *testing.T, fill func(*sqlite.Store)) (*sqlite.Store, *sql.DB) {
 	t.Helper()
-	ctx := t.Context()
 	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	col, err := s.Collection(ctx, spec)
-	require.NoError(t, err)
-	fill(col)
+	s := openAt(t, path, sqlite.Options{})
+	fill(s)
 	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s = openAt(t, path, sqlite.Options{})
 	t.Cleanup(func() { _ = s.Close() })
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return s, db
+}
+
+func ticketPlanDB(t *testing.T, graph store.Graph, claimed ...string) (*sqlite.Store, *sql.DB) {
+	t.Helper()
+	return planDB(t, func(s *sqlite.Store) {
+		t.Helper()
+		_, err := s.Apply(t.Context(), "test", graph)
+		require.NoError(t, err)
+		for _, id := range claimed {
+			_, _, err := s.Claim(t.Context(), id, "worker", time.Minute)
+			require.NoError(t, err)
+		}
+	})
 }
 
 // TestClaimPlan checks the Claim candidate queries, for a collection that
@@ -68,7 +73,9 @@ func planDB(t *testing.T, spec store.CollectionSpec, fill func(col store.Collect
 func TestClaimPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s, db := planDB(t, hookLike, func(col store.Collection) {
+	s, db := planDB(t, func(s *sqlite.Store) {
+		col, err := s.Collection(ctx, hookLike)
+		require.NoError(t, err)
 		for i := range 1500 {
 			st := "done"
 			if i%7 == 0 {
@@ -95,7 +102,9 @@ func TestClaimPlan(t *testing.T) {
 func TestLastFirePlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s, db := planDB(t, hookLike, func(col store.Collection) {
+	s, db := planDB(t, func(s *sqlite.Store) {
+		col, err := s.Collection(ctx, hookLike)
+		require.NoError(t, err)
 		for i := range 1500 {
 			_, _, err := col.Put(ctx, store.Record{Key: fmt.Sprint(i), State: "done", Value: json.RawMessage(fmt.Sprintf(`{"trigger":"t%d"}`, i%20))})
 			require.NoError(t, err)
@@ -116,10 +125,6 @@ func TestLastFirePlan(t *testing.T) {
 // scan: 330ms for one trigger's newest ticket on selfdev (JOB-191).
 func TestTicketMetaPlan(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	var g store.Graph
 	for i := range 1500 {
 		// Most tickets share one repo, as on a real instance; the trigger
@@ -131,15 +136,7 @@ func TestTicketMetaPlan(t *testing.T) {
 		}
 		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: "task", Title: "x", Meta: json.RawMessage(meta), Labels: labels})
 	}
-	_, err = s.Apply(ctx, "test", g)
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := ticketPlanDB(t, g)
 
 	for _, f := range []store.Filter{
 		{MetaPack: "trigger", MetaKey: "name", MetaValue: "t3", Order: store.OrderNewest, Limit: 1},
@@ -225,10 +222,6 @@ func TestClosedLabelNewest(t *testing.T) {
 // so the holder and queue branches must each use their selective index.
 func TestClaimNextCandidatePlan(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	path := testPath(t)
-	st, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	graph := store.Graph{Close: map[string]string{}}
 	for i := range 1500 {
 		id := fmt.Sprintf("js-%04d", i)
@@ -242,15 +235,7 @@ func TestClaimNextCandidatePlan(t *testing.T) {
 			graph.Tickets[i].Holder = fmt.Sprintf("s%d", i)
 		}
 	}
-	_, err = st.Apply(ctx, "test", graph)
-	require.NoError(t, err)
-	require.NoError(t, st.Close())
-	st, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	st, db := ticketPlanDB(t, graph)
 	for _, req := range []store.ClaimNext{
 		{Project: "js", Pool: "dev0", Holder: "s1490"},
 		{Project: "js", Pool: "dev0", Holder: "s1490", Repo: "acme/widget"},
@@ -271,10 +256,6 @@ func TestClaimNextCandidatePlan(t *testing.T) {
 // trigger per tick (#1293).
 func TestTicketHolderPlan(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	var g store.Graph
 	for i := range 1500 {
 		prio := i % 5
@@ -284,15 +265,7 @@ func TestTicketHolderPlan(t *testing.T) {
 		}
 		g.Tickets = append(g.Tickets, nt)
 	}
-	_, err = s.Apply(ctx, "test", g)
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := ticketPlanDB(t, g)
 
 	for _, f := range []store.Filter{
 		{Holder: "s-never", Status: "in_progress", Limit: 1},
@@ -312,10 +285,6 @@ func TestTicketHolderPlan(t *testing.T) {
 // start from the open tickets, not from every ticket the trigger filed.
 func TestTicketMetaOrderPlan(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	g := store.Graph{Close: map[string]string{}}
 	for i := range 1500 {
 		meta := fmt.Sprintf(`{"trigger":{"name":"t%d"}}`, i%3)
@@ -334,15 +303,7 @@ func TestTicketMetaOrderPlan(t *testing.T) {
 			g.Close[id] = "done"
 		}
 	}
-	_, err = s.Apply(ctx, "test", g)
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := ticketPlanDB(t, g)
 
 	newest := store.Filter{MetaPack: "trigger", MetaKey: "name", MetaValue: "t1", Order: store.OrderNewest, Limit: 1}
 	q, args, err := sqlite.TicketListSQL(s, newest)
@@ -428,23 +389,11 @@ func TestTicketMetaOrder(t *testing.T) {
 // and the first tick after a start paid for cold pages too (#1325).
 func TestTicketInProgressPlan(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	var g store.Graph
 	for range 1500 {
 		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: "task", Title: "x"})
 	}
-	_, err = s.Apply(ctx, "test", g)
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := ticketPlanDB(t, g)
 
 	f := store.Filter{Status: domain.StatusInProgress, Limit: store.NoLimit}
 	q, args, err := sqlite.TicketListSQL(s, f)
@@ -460,9 +409,6 @@ func TestTicketInProgressPlan(t *testing.T) {
 func TestRunStatePlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	var g store.Graph
 	for i := range 1500 {
 		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: "task", Title: "x"})
@@ -474,15 +420,7 @@ func TestRunStatePlan(t *testing.T) {
 		require.NoError(t, err)
 		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "r", Fields: fields})
 	}
-	_, err = s.Apply(ctx, "test", g)
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := ticketPlanDB(t, g)
 
 	f := store.Filter{Kind: domain.KindRun, State: domain.RunRunning, Order: store.OrderNewest}
 	q, args, err := sqlite.TicketListSQL(s, f)
@@ -500,9 +438,6 @@ func TestRunStatePlan(t *testing.T) {
 func TestInProgressLabelPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
 	g := store.Graph{Close: map[string]string{}}
 	for i := range 1500 {
 		id := fmt.Sprintf("js-hist-%04d", i)
@@ -516,19 +451,7 @@ func TestInProgressLabelPlan(t *testing.T) {
 		}
 		g.Tickets = append(g.Tickets, nt)
 	}
-	_, err = s.Apply(ctx, "test", g)
-	require.NoError(t, err)
-	for _, id := range []string{"js-listed", "js-unlabeled"} {
-		_, _, err := s.Claim(ctx, id, "worker", time.Minute)
-		require.NoError(t, err)
-	}
-	require.NoError(t, s.Close())
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := ticketPlanDB(t, g, "js-listed", "js-unlabeled")
 
 	f := store.Filter{Label: "question", Status: domain.StatusInProgress}
 	rows, err := s.List(ctx, f)

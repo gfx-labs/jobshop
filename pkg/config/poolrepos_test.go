@@ -11,8 +11,7 @@ import (
 // repo, each with its own checkout.
 func TestParsePoolRepos(t *testing.T) {
 	base := "projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  p:\n    agent: a\n"
-	c, err := Parse([]byte(base + "    repo: /src/a\n    ref: origin/master\n    repos:\n      o/b: {checkout: /src/b}\n      o/c: {checkout: /src/c, ref: origin/main}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, base+"    repo: /src/a\n    ref: origin/master\n    repos:\n      o/b: {checkout: /src/b}\n      o/c: {checkout: /src/c, ref: origin/main}\n")
 	p := c.Pools["p"]
 	assert.Equal(t, []string{"o/b", "o/c"}, p.RepoKeys())
 	assert.Equal(t, "o/b", p.RepoKey("O/B"), "GitHub names are not case sensitive")

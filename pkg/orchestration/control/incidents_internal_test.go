@@ -2,13 +2,11 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,9 +75,8 @@ func TestReportQuestionAnswer(t *testing.T) {
 	res, err := c.startRun(ctx, c.config(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "work", Vars: map[string]string{"n": "1"}, Key: "w1"}, nil)
 	require.NoError(t, err)
 	step := res.(rpc.RunResult).Steps[0]
-	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
-	_, _, err = c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	sess := fakeAgentSession(t, c)
+	mustClaim(t, c, step.ID, sess.ID)
 	sc := scope{actor: sess.ID, session: sess.ID, project: "js", pool: "dev"}
 	admin := scope{admin: true, actor: "admin"}
 
@@ -89,8 +86,7 @@ func TestReportQuestionAnswer(t *testing.T) {
 	// blocked labels the ticket; any other state clears the label.
 	_, err = c.report(ctx, sc, rpc.ReportParams{State: rpc.ReportBlocked, Note: "needs #12"})
 	require.NoError(t, err)
-	got, err := c.store.Get(ctx, step.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, step.ID)
 	assert.Contains(t, got.Labels, blockedLabel)
 	rm, ok := reportOf(got)
 	require.True(t, ok)
@@ -156,8 +152,7 @@ func TestReportQuestionAnswer(t *testing.T) {
 	got, _ = c.store.Get(ctx, step.ID)
 	rm, _ = reportOf(got)
 	assert.Equal(t, rpc.ReportProgress, rm.State)
-	cs, err := store.Comments(ctx, c.store, step.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, step.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "use main")
 	_, err = c.answerQuestion(ctx, admin, rpc.AnswerParams{ID: q.ID, Text: "again"})
 	require.ErrorIs(t, err, domain.ErrInvalid)

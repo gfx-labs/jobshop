@@ -17,8 +17,7 @@ identities:
   gh: {kind: github-app, app_id: 1, private_key_file: /k, installations: {gfx-labs: 5}, repos: ["gfx-labs/*"]}
   lin: {kind: linear, token_file: /t, workspace: w, teams: [ENG]}
 `
-	c, err := config.Parse([]byte(ok))
-	require.NoError(t, err)
+	c := config.MustParseConfig(t, ok)
 	n, found := c.IdentityFor([]string{"gh", "lin"}, "gfx-labs/jobshop")
 	assert.True(t, found)
 	assert.Equal(t, "gh", n)
@@ -27,7 +26,7 @@ identities:
 	_, found = c.IdentityFor([]string{"gh"}, "other/jobshop")
 	assert.False(t, found)
 
-	c, err = config.Parse([]byte("identities: {lin: {kind: linear, token_file: /t, workspace: w, teams: [ENG], api_url: \"http://127.0.0.1:1/graphql\"}}"))
+	c, err := config.Parse([]byte("identities: {lin: {kind: linear, token_file: /t, workspace: w, teams: [ENG], api_url: \"http://127.0.0.1:1/graphql\"}}"))
 	require.NoError(t, err, "a Linear identity may set its GraphQL endpoint")
 	assert.Equal(t, "http://127.0.0.1:1/graphql", c.Identities["lin"].APIURL)
 
@@ -44,12 +43,11 @@ identities:
 }
 
 func TestGitHubTokenConfig(t *testing.T) {
-	c, err := config.Parse([]byte(`
+	c := config.MustParseConfig(t, `
 identities:
   me: {kind: github-token, token_file: /pat, repos: ["me/*"]}
   lin: {kind: linear, token_file: /t, workspace: w, teams: [ENG], webhook_secret_file: /ws}
-`))
-	require.NoError(t, err)
+`)
 	n, ok := c.IdentityFor(c.IdentityNames(), "me/proj")
 	assert.True(t, ok)
 	assert.Equal(t, "me", n)
@@ -59,7 +57,7 @@ identities:
 	eps := c.IngestEndpoints()
 	require.Len(t, eps, 1, "a Linear API key's webhook secret gets an endpoint")
 	assert.Equal(t, "lin", eps[0].Identity)
-	_, err = config.Parse([]byte(`
+	_, err := config.Parse([]byte(`
 identities:
   lin: {kind: linear, token_file: /t, workspace: w, teams: [ENG], webhook_secret_file: /ws}
 ingest:
@@ -84,8 +82,7 @@ ingest:
 }
 
 func TestLinearAppConfig(t *testing.T) {
-	c, err := config.Parse([]byte(`identities: {la: {kind: linear-app, client_id_file: /i, client_secret_file: /s, workspace: w, teams: [ENG]}}`))
-	require.NoError(t, err)
+	c := config.MustParseConfig(t, `identities: {la: {kind: linear-app, client_id_file: /i, client_secret_file: /s, workspace: w, teams: [ENG]}}`)
 	n, ok := c.IdentityFor(c.IdentityNames(), "ENG")
 	assert.True(t, ok)
 	assert.Equal(t, "la", n)

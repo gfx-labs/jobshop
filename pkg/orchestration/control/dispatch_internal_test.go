@@ -27,13 +27,10 @@ func dispatchController(t *testing.T, hooks ...config.AdmissionHook) (*Controlle
 	c, clk, src := subController(t)
 	cfg := *c.config()
 	cfg.Ingest.Admission = hooks
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"github":{"repo":"acme/widget","issue":7}}`)})
-	_, _, err = c.store.Claim(t.Context(), tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 	c.pollSubscriptions(t.Context(), src)
 	return c, clk, src, sess
 }
@@ -90,11 +87,9 @@ func TestDispatchHeldThenReleased(t *testing.T) {
 	assert.Empty(t, messagesTo(t, c, sess.ID))
 	assert.Equal(t, []string{domain.InboxHeld}, inboxStates(t, c))
 
-	asks, err := c.store.List(t.Context(), store.Filter{Label: needsHumanLabel})
-	require.NoError(t, err)
+	asks := mustList(t, c, store.Filter{Label: needsHumanLabel})
 	require.Len(t, asks, 1)
-	_, err = store.Close(t.Context(), c.store, "admin", asks[0].ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "admin", asks[0].ID, "done")
 	c.ingestPass(t.Context())
 	c.ingestPass(t.Context())
 	require.Len(t, messagesTo(t, c, sess.ID), 1)
@@ -182,9 +177,7 @@ func setDispatch(t *testing.T, c *Controller, mode string) {
 	t.Helper()
 	cfg := *c.config()
 	cfg.Ingest.Dispatch = mode
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 }
 
 // TestDispatchRacingDispatchers: the controller and two workers dispatch

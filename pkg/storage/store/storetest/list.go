@@ -25,8 +25,7 @@ func testListQuery(t *testing.T, s store.Store, c *Clock) {
 	require.NoError(t, err)
 	run, err := store.Create(ctx, s, "test", store.NewTicket{Project: proj, Kind: domain.KindRun, Title: "Review", Fields: fields})
 	require.NoError(t, err)
-	_, err = store.Close(ctx, s, "test", a.ID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, a.ID)
 	for query, want := range map[string][]string{
 		"wallet review": {a.ID}, "receipt-repair": {a.ID}, a.ID: {a.ID},
 		"ACME/widget#42": {a.ID}, "4520 trade-review": {run.ID},
@@ -61,24 +60,18 @@ func testListQuery(t *testing.T, s store.Store, c *Clock) {
 // NoLimit.
 func testListShapes(t *testing.T, s store.Store, c *Clock) {
 	ctx := t.Context()
-	list := func(f store.Filter) []string {
-		t.Helper()
-		l, err := s.List(ctx, f)
-		require.NoError(t, err)
-		return ids(l)
-	}
+	list := listIDs(t, s)
 	t0 := c.Now()
 	a := task(t, s, "a", "dev", prio(3))
 	c.Advance(time.Second)
 	b := task(t, s, "b", "dev", prio(1))
 	c.Advance(time.Second)
-	held := task(t, s, "held", "dev", func(n *store.NewTicket) { n.Holder = "s1" })
+	held := task(t, s, "held", "dev", withHolder("s1"))
 	c.Advance(time.Second)
 	rf, _ := json.Marshal(domain.RunFields{Workflow: "w", Key: "k", State: domain.RunRunning})
 	msg, err := store.Create(ctx, s, "test", store.NewTicket{Project: proj, Kind: domain.KindRun, Title: "r", Fields: rf})
 	require.NoError(t, err)
-	_, err = store.Close(ctx, s, "test", a.ID, nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, a.ID)
 
 	assert.Equal(t, []string{b.ID, held.ID, msg.ID}, list(store.Filter{Statuses: domain.OpenStatuses}))
 	assert.Equal(t, []string{b.ID, held.ID, msg.ID}, list(store.Filter{Statuses: []domain.Status{domain.StatusOpen}}))

@@ -3,13 +3,12 @@ package control
 import (
 	"encoding/json"
 	"log/slog"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,12 +53,8 @@ func TestDedupeTurns(t *testing.T) {
 // setConfig swaps c's config for cfgYAML, as a reload would.
 func setConfig(t *testing.T, c *Controller, cfgYAML string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(c.root.Config(), []byte(cfgYAML), 0o600))
-	cfg, err := config.Load(c.root)
-	require.NoError(t, err)
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	testutil.WriteText(t, c.root.Config(), cfgYAML)
+	installConfig(t, c, loadConfig(t, c.root))
 }
 
 // TestUnclosedTurnFirstReleaseNoFailure (#241): the first turn that ends
@@ -73,8 +68,7 @@ func TestUnclosedTurnFirstReleaseNoFailure(t *testing.T) {
 	step := mkTicket(t, c, store.NewTicket{Kind: domain.KindStep, Title: "implement", Pool: "dev", Fields: json.RawMessage(`{"run":"x","step":"implement","retries":3}`)})
 	r := &runner{c: c, id: sess.ID, log: slog.New(slog.DiscardHandler)}
 	failures := func() int {
-		got, err := c.store.Get(ctx, step.ID)
-		require.NoError(t, err)
+		got := mustGet(t, c, step.ID)
 		f, err := domain.DecodeFields[domain.StepFields](got)
 		require.NoError(t, err)
 		return f.Failures
@@ -82,12 +76,10 @@ func TestUnclosedTurnFirstReleaseNoFailure(t *testing.T) {
 	turn := func() domain.Ticket {
 		_, err := c.store.Update(ctx, "controller", step.ID, store.Update{DeferUntil: &time.Time{}})
 		require.NoError(t, err)
-		_, _, err = c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-		require.NoError(t, err)
+		mustClaim(t, c, step.ID, sess.ID)
 		// ticketID "" skips the reminder turn (no agent connection here).
 		r.afterTurn(ctx, nil, "")
-		got, err := c.store.Get(ctx, step.ID)
-		require.NoError(t, err)
+		got := mustGet(t, c, step.ID)
 		return got
 	}
 

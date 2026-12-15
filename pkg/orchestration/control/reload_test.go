@@ -18,7 +18,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +31,7 @@ func writePoolConfig(t *testing.T, root config.Root, maxSessions int, prompt str
 	t.Helper()
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: %d\n    idle_timeout: 1m\n    dir: %q\n    prompt: %q\n",
 		os.Args[0], maxSessions, root.Dir, prompt)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 }
 
 func waitClosed(t *testing.T, root config.Root, admin *rpc.Client, id string) {
@@ -45,10 +47,7 @@ func waitClosed(t *testing.T, root config.Root, admin *rpc.Client, id string) {
 
 func openSessions(t *testing.T, admin *rpc.Client) []domain.Ticket {
 	t.Helper()
-	var out []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList,
-		rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusOpen}, &out))
-	return out
+	return listTickets(t, admin, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusOpen})
 }
 
 // TestReloadPrompt changes the pool prompt and reloads: the running
@@ -91,7 +90,7 @@ func TestReloadPrompt(t *testing.T) {
 func TestReloadMaxSessions(t *testing.T) {
 	root, start := poolRoot(t, "1m")
 	writePoolConfig(t, root, 3, "")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -120,7 +119,7 @@ func TestReloadMaxSessions(t *testing.T) {
 	assert.Len(t, openSessions(t, admin), 2, "no new session over the lowered cap; running ones kept")
 
 	// The running sessions finish their turns and drain the queue.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	for _, tk := range tickets {
 		waitClosed(t, root, admin, tk.ID)
 	}
@@ -137,10 +136,10 @@ func TestReloadInvalid(t *testing.T) {
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
-	require.NoError(t, os.WriteFile(root.Config(), []byte("pools:\n  dev:\n    max_sessions: [\n"), 0o600))
+	controltest.WriteConfig(t, root, "pools:\n  dev:\n    max_sessions: [\n")
 	err := admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil)
 	require.Error(t, err)
-	require.NoError(t, os.WriteFile(root.Config(), []byte("bogus_key: 1\n"), 0o600))
+	controltest.WriteConfig(t, root, "bogus_key: 1\n")
 	reload <- struct{}{} // like SIGHUP; the error is only logged
 
 	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
@@ -164,17 +163,14 @@ func TestReloadInvalid(t *testing.T) {
 // TestConfigShow reports the merged pool and which files set it.
 func TestConfigShow(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js") // short path for the unix socket
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(root.Dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName),
-		[]byte(`packs: pk: {path: "pk", prefix: "", pools: dev: {prompt: "from-pack", max_sessions: 3}}`), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {path: "pk", prefix: "", pools: dev: {prompt: "from-pack", max_sessions: 3}}`)
 	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 0\n    dir: %q\n",
 		os.Args[0], root.Dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
@@ -197,11 +193,10 @@ func TestConfigShow(t *testing.T) {
 	assert.Equal(t, []string{root.Config()}, res.Sources["agents.fake"])
 
 	// A workflow added to the pack shows up, with its source, after reload.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName),
-		[]byte(`packs: pk: {path: "pk", prefix: ""
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {path: "pk", prefix: ""
 pools: dev: {prompt: "from-pack", max_sessions: 3}
 workflows: w: {vars: ["issue"], steps: [{id: "s", pool: "dev", title: "Do #{{.issue}}", prompt: "p"}]}
-}`), 0o600))
+}`)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	res = rpc.ConfigShowResult{}
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodConfigShow, struct{}{}, &res))
@@ -221,7 +216,7 @@ func TestEnvRefreshLive(t *testing.T) {
 	writeEnv := func(v string) {
 		cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n    env: {DEPLOY: %q}\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n",
 			os.Args[0], v, root.Dir)
-		require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+		controltest.WriteConfig(t, root, cfg)
 	}
 	writeEnv("one")
 	stop := start()
@@ -257,24 +252,18 @@ func TestEnvRefreshLive(t *testing.T) {
 	// Busy session: the claim and turn survive; the refresh waits for it.
 	pid2, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	c := createTicket(t, admin, rpc.CreateParams{Title: "c", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
+	waitTurnStarted(t, root)
 	writeEnv("three")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, nil, nil))
 	pass(t, root.Dir, 3)
 	pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 	require.NoError(t, err)
 	assert.Equal(t, string(pid2), string(pid), "busy host not stopped mid-turn")
-	var held domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: c.ID}, &struct {
-		Ticket *domain.Ticket `json:"ticket"`
-	}{&held}))
+	held := getTicket(t, admin, c.ID).Ticket
 	assert.Equal(t, sess[0].ID, held.Holder, "claim kept")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	waitClosed(t, root, admin, c.ID)
 	passEventually(t, root.Dir, func() bool { return hasEnv("DEPLOY=three") && hostRunning(sdir) }, "condition not met after supervisor passes")
 	assert.Equal(t, sess[0].ID, openSessions(t, admin)[0].ID)
@@ -290,9 +279,9 @@ func TestEnvRefreshStopsDaemon(t *testing.T) {
 	writeEnv := func(v string) {
 		cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n    env: {DEPLOY: %q}\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n",
 			os.Args[0], v, root.Dir)
-		require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+		controltest.WriteConfig(t, root, cfg)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "daemon"), nil, 0o600))
+	writeMarker(t, root, "daemon")
 	daemons := func() map[string]int {
 		b, _ := os.ReadFile(filepath.Join(root.Dir, "daemons"))
 		out := map[string]int{}
@@ -400,7 +389,7 @@ func TestReloadDuringPass(t *testing.T) {
 	write := func(triggers string) {
 		t.Helper()
 		cfg := fmt.Sprintf(reloadPassYAML, os.Args[0], root.Dir, triggers)
-		require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+		controltest.WriteConfig(t, root, cfg)
 	}
 	// Triggers run in name order: a-hold fires first and its log record
 	// holds the pass, then b-old files its ticket in the same pass.
@@ -416,8 +405,7 @@ func TestReloadDuringPass(t *testing.T) {
 	admin := dial(t, root.AdminSocket())
 	titles := func() []string {
 		t.Helper()
-		var ts []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindTask}, &ts))
+		ts := listTickets(t, admin, rpc.ListParams{Kind: domain.KindTask})
 		var out []string
 		for _, tk := range ts {
 			if tk.Title != "gate" && tk.Title != "hold" {
@@ -472,13 +460,11 @@ func TestReloadDuringPass(t *testing.T) {
 // until a reload succeeds (#227).
 func TestStartWithBadPack(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	write := func(name, s string) {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
-		require.NoError(t, os.WriteFile(p, []byte(s), 0o600))
+		testutil.WriteText(t, p, s)
 	}
 	host := "pack: pack.cue\nprojects: {js: {}}\nagents: {a: {command: x}}\n"
 	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "hi"}}`)
@@ -492,7 +478,7 @@ func TestStartWithBadPack(t *testing.T) {
 	dial(t, root.AdminSocket())
 	cancel()
 	require.NoError(t, <-done)
-	_, err = os.Stat(root.LastGood())
+	_, err := os.Stat(root.LastGood())
 	require.NoError(t, err)
 
 	// The pack now needs a var this binary does not set.

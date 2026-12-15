@@ -48,24 +48,16 @@ const designPack = `{
     }
 }`
 
-func designFiles() map[string]string {
-	return map[string]string{
-		"pack.cue":                "package city\npacks: p: {path: \"p\", prefix: \"\", vars: {repo: \"/src\", pack_prefix: \"\"}} & " + designPack,
-		"cue.mod/module.cue":      fixturePack["cue.mod/module.cue"],
+func TestWorkflowsLoad(t *testing.T) {
+	dir := t.TempDir()
+	WriteFiles(t, dir, map[string]string{
 		"p/prompts/implement.md":  "Implement issue {{.issue}} in {{.repo}}.\n",
 		"p/prompts/merge.md":      "Merge it. Cost: $5.\n",
 		"p/prompts/post-merge.md": "Check master.\n",
 		"p/prompts/ci-fix.md":     "Fix {{.sha}}.\n",
 		"p/prompts/blocker.md":    "Re-check {{.ticket}} (#{{.issue}}).\n",
-		"jobshop.yaml":            hostBase + "pack: pack.cue\n",
-	}
-}
-
-func TestWorkflowsLoad(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, designFiles())
-	c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
-	require.NoError(t, err)
+	})
+	c := mustLoadPack(t, dir, "packs: p: {path: \"p\", prefix: \"\", vars: {repo: \"/src\", pack_prefix: \"\"}} & "+designPack, "")
 	require.Len(t, c.Workflows, 3)
 
 	pr := c.Workflows["pr-work"]
@@ -87,8 +79,7 @@ func TestWorkflowsLoad(t *testing.T) {
 }
 
 func TestWorkflowDefaults(t *testing.T) {
-	c, err := Parse([]byte(hostBase + "pools:\n  dev: {agent: a, dir: /w}\nworkflows:\n  w:\n    steps:\n      - {id: s, pool: dev, title: t, prompt: p}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, hostBase+"pools:\n  dev: {agent: a, dir: /w}\nworkflows:\n  w:\n    steps:\n      - {id: s, pool: dev, title: t, prompt: p}\n")
 	assert.Equal(t, DefaultStepRetries, c.Workflows["w"].Steps[0].RetryLimit())
 }
 
@@ -140,9 +131,7 @@ func TestWorkflowErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{FileName: hostBase + pools + "workflows:\n" + tt.body})
-			_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
+			_, err := loadService(t, t.TempDir(), hostBase+pools+"workflows:\n"+tt.body)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
 			assert.Contains(t, err.Error(), FileName)
@@ -153,16 +142,13 @@ func TestWorkflowErrors(t *testing.T) {
 // A pack var used in a step template is allowed, and the host can
 // override one workflow field without restating the steps.
 func TestWorkflowPackVarAndOverride(t *testing.T) {
-	dir := t.TempDir()
-	writePack(t, dir, `packs: p: {
+	c := mustLoadPack(t, t.TempDir(), `packs: p: {
  path: "."
  prefix: ""
  vars: repo: "/src"
  pools: {dev: {agent: "a", dir: "/w"}, plan: {agent: "a", dir: "/w"}}
  workflows: w: steps: [{id: "s", pool: "dev", title: "in {{.repo}}", prompt: "p"}]
 }`, "workflows:\n  w:\n    escalate_pool: plan\n")
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
 	w := c.Workflows["w"]
 	assert.Equal(t, "plan", w.EscalatePool)
 	assert.Equal(t, "in {{.repo}}", w.Steps[0].Title)
@@ -173,8 +159,7 @@ func TestWorkflowPackVarAndOverride(t *testing.T) {
 
 func TestTriggerRun(t *testing.T) {
 	base := hostBase + "pools:\n  dev: {agent: a, dir: /w}\nworkflows:\n  fix:\n    vars: [sha, why]\n    steps:\n      - {id: s, pool: dev, title: \"Fix {{.sha}}\", prompt: p}\ntriggers:\n  t:\n"
-	c, err := Parse([]byte(base + "    when: {check: 'true'}\n    run: {workflow: fix, vars: {sha: \"{{.check_output}}\", why: red}, key: \"red-{{.check_output}}\"}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, base+"    when: {check: 'true'}\n    run: {workflow: fix, vars: {sha: \"{{.check_output}}\", why: red}, key: \"red-{{.check_output}}\"}\n")
 	r := c.Triggers["t"].Run
 	require.NotNil(t, r)
 	assert.Nil(t, c.Triggers["t"].Ticket)

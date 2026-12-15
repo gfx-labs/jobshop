@@ -9,7 +9,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,14 +54,10 @@ func TestSweepRunsReads(t *testing.T) {
 			{ID: "b", Pool: "dev", Title: "B {{.n}}", Prompt: "b", Needs: []string{"a"}},
 		},
 	}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	// Install the counter and metrics before any run starts: startRun kicks
 	// the hook worker, which reads c.store on another goroutine.
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	rc := &runReadCounter{Store: c.store}
 	c.store = rc
 	const runs = 33
@@ -91,12 +86,8 @@ func TestSweepRunsRepairsMissedCompletion(t *testing.T) {
 	c, _, _ := subController(t)
 	cfg := *c.config()
 	cfg.Workflows = map[string]config.Workflow{"w": {Steps: []config.Step{{ID: "a", Pool: "dev", Title: "A", Prompt: "a"}}}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	installConfig(t, c, &cfg)
+	c.metrics = testMetrics(t)
 	for _, key := range []string{"ready", "idle"} {
 		_, err := c.runStart(t.Context(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "w", Key: key})
 		require.NoError(t, err)
@@ -106,17 +97,13 @@ func TestSweepRunsRepairsMissedCompletion(t *testing.T) {
 	require.NoError(t, err)
 	idle, err := store.FindOne(t.Context(), c.store, store.Filter{Kind: domain.KindRun, Key: "idle"})
 	require.NoError(t, err)
-	steps, err := store.Children(t.Context(), c.store, ready.ID)
-	require.NoError(t, err)
+	steps := mustChildren(t, c, ready.ID)
 	require.Len(t, steps, 1)
-	_, err = store.Close(t.Context(), c.store, "controller", steps[0].ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "controller", steps[0].ID, "done")
 	c.sweepRuns(t.Context(), c.config())
-	ready, err = c.store.Get(t.Context(), ready.ID)
-	require.NoError(t, err)
+	ready = mustGet(t, c, ready.ID)
 	assert.Equal(t, domain.StatusClosed, ready.Status)
 	assert.Equal(t, "done", ready.Resolution)
-	idle, err = c.store.Get(t.Context(), idle.ID)
-	require.NoError(t, err)
+	idle = mustGet(t, c, idle.ID)
 	assert.Equal(t, domain.StatusOpen, idle.Status)
 }

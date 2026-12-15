@@ -23,6 +23,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,22 +61,19 @@ func TestLinearCommentContext(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
 	t.Cleanup(srv.Close)
 	tokFile := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(tokFile, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"ENG"}}}
 	subs := *cfg.Subscriptions
 	subs.Authors = []string{"u-ann", "bob"}
 	subs.Bots = []string{"b-ci"}
 	cfg.Subscriptions = &subs
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter, c.linearURL = identity.NewMinter(), srv.URL
 
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"}}`)})
-	_, _, err = c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 
 	src := threads.Mux{GH: &fakeThreads{}, Linear: c.threadEngine().LinearSource()}
 	c.pollSubscriptions(ctx, src) // follows ENG-5 at 08:00
@@ -83,8 +81,7 @@ func TestLinearCommentContext(t *testing.T) {
 	c.pollSubscriptions(ctx, src)
 	c.pollSubscriptions(ctx, src) // nothing new: the edit is not sent again
 
-	cs, err := store.Comments(ctx, c.store, tk.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, tk.ID)
 	var got []domain.Comment
 	for _, cm := range cs {
 		if strings.HasPrefix(cm.Author, threads.LinearAuthorPrefix) {
@@ -136,7 +133,7 @@ func TestLinearOutageWaits(t *testing.T) {
 	t.Cleanup(gql.Close)
 
 	c, clk, dir := scanControllerYAML(t, linearIntakeYAML)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "token"), []byte("lin_api_test\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_test\n")
 	var logs lockedBuf
 	c.log = slog.New(slog.NewTextHandler(&logs, nil))
 	c.minter, c.linearURL = identity.NewMinter(), gql.URL
@@ -144,7 +141,7 @@ func TestLinearOutageWaits(t *testing.T) {
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
 	park := func(title string, cd domain.WaitCond) domain.Ticket {
-		tk := mkTicket(t, c, store.NewTicket{Title: title, Pool: "dev"})
+		tk := devTask(t, c, title)
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: title, Conds: []domain.WaitCond{cd}})
 		require.NoError(t, err)
 		return tk
@@ -231,7 +228,7 @@ func linearAppController(t *testing.T, oauthURL, gqlURL string) *Controller {
 	dir := t.TempDir()
 	write := func(name, s string) string {
 		p := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(p, []byte(s+"\n"), 0o600))
+		testutil.WriteText(t, p, s+"\n")
 		return p
 	}
 	cfg, err := config.Parse([]byte("projects: {js: {identities: [lapp]}}\nidentities:\n  lapp:\n    kind: linear-app\n    client_id_file: " +
@@ -298,7 +295,7 @@ func TestStaleIgnoredForOtherKinds(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	key := filepath.Join(dir, "key")
-	require.NoError(t, os.WriteFile(key, []byte("lin_api_static\n"), 0o600))
+	testutil.WriteText(t, key, "lin_api_static\n")
 	cfg, err := config.Parse([]byte("projects: {js: {identities: [lin]}}\nidentities:\n  lin:\n    kind: linear\n    token_file: " + key +
 		"\n    workspace: acme\n    teams: [ENG]\n"))
 	require.NoError(t, err)
@@ -390,13 +387,11 @@ func askController(t *testing.T) (*Controller, *scanClock, *askLinear) {
 	t.Helper()
 	c, clk, _ := subController(t)
 	tokFile := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(tokFile, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"ENG"}}}
 	cfg.Linear.AskOnIssue = true // opt-in since JOB-114
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
 	f := &askLinear{now: clk.now}
 	c.linearURL = f.serve(t).URL
@@ -412,8 +407,7 @@ func TestLinearQuestion(t *testing.T) {
 	ctx := t.Context()
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"linear":{"workspace":"acme","issue":"ENG-5","human":"wile"},"github":{"repo":"acme/app"}}`)})
-	_, _, err := c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 	sc := scope{actor: sess.ID, session: sess.ID, project: tk.Project, pool: "dev"}
 	out, err := c.report(ctx, sc, rpc.ReportParams{State: rpc.ReportWaiting, Question: "Keep the old login page?"})
 	require.NoError(t, err)
@@ -430,8 +424,7 @@ func TestLinearQuestion(t *testing.T) {
 	f.mu.Unlock()
 	assert.True(t, strings.HasPrefix(body, "https://linear.app/acme/profiles/wile "), body)
 	assert.Contains(t, body, "Keep the old login page?")
-	got, err := c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, q.ID)
 	a, ok := linearsvc.AskOf(got)
 	require.True(t, ok)
 	assert.Equal(t, askID, a.Comment)
@@ -445,8 +438,7 @@ func TestLinearQuestion(t *testing.T) {
 	f.reply(askID, "yes, keep it", "Wile", clk.now())
 	c.pollSubscriptions(ctx, src)
 
-	got, err = c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, q.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status)
 	assert.Equal(t, resolutionAnswered, got.Resolution)
 	msgs := messagesTo(t, c, sess.ID)
@@ -486,8 +478,7 @@ func TestLinearEscalation(t *testing.T) {
 	assert.Contains(t, body, "Run r1 needs a human.")
 	assert.NotContains(t, body, "## Step", "summary only")
 	assert.Contains(t, body, esc.ID)
-	got, err := c.store.Get(ctx, gh.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, gh.ID)
 	_, ok := linearsvc.AskOf(got)
 	assert.False(t, ok, "non-Linear runs unchanged")
 }
@@ -504,17 +495,15 @@ func TestLinearAskRetry(t *testing.T) {
 	})
 	c.sweepLinearAsks(ctx, c.config())
 	// The crash: meta.linear_ask never saved.
-	got, err := c.store.Get(ctx, esc.ID)
-	require.NoError(t, err)
-	_, err = c.store.Update(ctx, "admin", esc.ID, store.Update{Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"},"run":{"id":"r1","escalation":"r1/1"}}`), IfRevision: got.Revision})
+	got := mustGet(t, c, esc.ID)
+	_, err := c.store.Update(ctx, "admin", esc.ID, store.Update{Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"},"run":{"id":"r1","escalation":"r1/1"}}`), IfRevision: got.Revision})
 	require.NoError(t, err)
 	n, _ := f.state()
 	require.Equal(t, 1, n)
 	c.sweepLinearAsks(ctx, c.config())
 	n, _ = f.state()
 	assert.Equal(t, 1, n, "key done: stored result replayed")
-	got, err = c.store.Get(ctx, esc.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, esc.ID)
 	_, ok := linearsvc.AskOf(got)
 	assert.True(t, ok, "meta.linear_ask restored from the stored result")
 }
@@ -528,8 +517,7 @@ func TestLinearAskOff(t *testing.T) {
 	ctx := t.Context()
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"linear":{"workspace":"acme","issue":"ENG-5","human":"wile"},"github":{"repo":"acme/app"}}`)})
-	_, _, err := c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 	sc := scope{actor: sess.ID, session: sess.ID, project: tk.Project, pool: "dev"}
 	out, err := c.report(ctx, sc, rpc.ReportParams{State: rpc.ReportWaiting, Question: "Keep the old login page?"})
 	require.NoError(t, err)
@@ -542,9 +530,7 @@ func TestLinearAskOff(t *testing.T) {
 
 	cfg := *c.config()
 	cfg.Linear.AskOnIssue = false // the default
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 
 	esc := mkTicket(t, c, store.NewTicket{
 		Kind: domain.KindTask, Title: "Escalate run r1", Body: "Run r1 needs a human.", Labels: []string{needsHumanLabel},
@@ -553,8 +539,7 @@ func TestLinearAskOff(t *testing.T) {
 	c.sweepLinearAsks(ctx, c.config())
 	n, _ := f.state()
 	assert.Equal(t, 1, n, "nothing new posted")
-	got, err := c.store.Get(ctx, esc.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, esc.ID)
 	_, ok := linearsvc.AskOf(got)
 	assert.False(t, ok, "escalation stays on Desk")
 
@@ -564,8 +549,7 @@ func TestLinearAskOff(t *testing.T) {
 	f.reply(askID, "yes, keep it", "Wile", clk.now())
 	c.pollSubscriptions(ctx, src)
 
-	got, err = c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, q.ID)
 	assert.Equal(t, domain.StatusOpen, got.Status, "a Linear reply is not an answer")
 	var news bool
 	for _, m := range messagesTo(t, c, sess.ID) {

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +32,7 @@ func watchController(t *testing.T) (*Controller, *scanClock, string, <-chan watc
 	write := func(name, s string) {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
-		require.NoError(t, os.WriteFile(p, []byte(s), 0o600))
+		testutil.WriteText(t, p, s)
 	}
 	write("p/pack.cue", `package p
 #Pack: {path: "p", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt_file: "prompt.md"}}
@@ -54,9 +54,7 @@ agents: a: command: "x"
 packs: p: ppack.#Pack
 `)
 	c.root.Dir = dir
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	c.configSwapped = make(chan struct{}, 1)
 	require.NoError(t, c.reload())
 	<-c.configSwapped
@@ -108,8 +106,8 @@ func TestConfigWatchReloadsPromptEdit(t *testing.T) {
 	c, clk, dir, res := watchController(t)
 	require.Equal(t, "one", prompt(c))
 	// A vim swap file does not arm the debounce; the edit after it does.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "p", ".prompt.md.swp"), []byte("x"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "p", "prompt.md"), []byte("two"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "p", ".prompt.md.swp"), "x")
+	testutil.WriteText(t, filepath.Join(dir, "p", "prompt.md"), "two")
 	r := fireDebounce(t, clk, res)
 	require.NoError(t, r.err)
 	assert.Equal(t, []string{filepath.Join(dir, "p", "prompt.md")}, r.files, "the swap file is ignored")
@@ -120,7 +118,7 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 	t.Parallel()
 	c, clk, dir, res := watchController(t)
 	pack := filepath.Join(dir, "p", "pack.cue")
-	require.NoError(t, os.WriteFile(pack, []byte("pools: [broken\n"), 0o600))
+	testutil.WriteText(t, pack, "pools: [broken\n")
 	require.Error(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "one", prompt(c), "the running config stays")
 	items, err := c.attentionItems(t.Context(), c.config())
@@ -128,9 +126,9 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, rpc.AttentionConfigInvalid, items[0].Kind)
 
-	require.NoError(t, os.WriteFile(pack, []byte(`package p
+	testutil.WriteText(t, pack, `package p
 #Pack: {path: "p", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "fixed"}}
-`), 0o600))
+`)
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "fixed", prompt(c))
 	items, err = c.attentionItems(t.Context(), c.config())
@@ -142,7 +140,7 @@ func TestConfigWatchFollowsNewPack(t *testing.T) {
 	t.Parallel()
 	c, clk, dir, res := watchController(t)
 	cfgFile := filepath.Join(dir, "pack.cue")
-	require.NoError(t, os.WriteFile(cfgFile, []byte(`package watch
+	testutil.WriteText(t, cfgFile, `package watch
 import (
  ppack "jobshop.test/watch/p"
  qpack "jobshop.test/watch/q"
@@ -150,13 +148,13 @@ import (
 projects: js: {}
 agents: a: command: "x"
 packs: {p: ppack.#Pack, q: qpack.#Pack}
-`), 0o600))
+`)
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	require.Contains(t, c.config().Pools, "qa")
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "q", "pack.cue"), []byte(`package q
+	testutil.WriteText(t, filepath.Join(dir, "q", "pack.cue"), `package q
 #Pack: {path: "q", prefix: "", pools: qa: {agent: "a", dir: "/w", max_sessions: 0, prompt: "q2"}}
-`), 0o600))
+`)
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "q2", c.config().Pools["qa"].Prompt)
 }
@@ -167,23 +165,23 @@ func TestConfigWatchCUEPackages(t *testing.T) {
 	packDir := filepath.Join(dir, "cue")
 	require.NoError(t, os.Mkdir(packDir, 0o755))
 	require.NoError(t, os.CopyFS(packDir, os.DirFS("../../config/testdata/cue-starlark-example")))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "jobshop.yaml"), []byte("pack: cue/pack.cue\nreload: {watch: true, debounce: 2s}\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "jobshop.yaml"), "pack: cue/pack.cue\nreload: {watch: true, debounce: 2s}\n")
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	require.Contains(t, c.config().Pools, "demo-dev")
 
 	prompt := filepath.Join(packDir, "packs/demo/prompt.md")
-	require.NoError(t, os.WriteFile(prompt, []byte("Edited native pack prompt."), 0o600))
+	testutil.WriteText(t, prompt, "Edited native pack prompt.")
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "Edited native pack prompt.", c.config().Pools["demo-dev"].Prompt)
 
 	// New package members must reload even though they were absent at load.
 	sibling := filepath.Join(packDir, "resources.cue")
-	require.NoError(t, os.WriteFile(sibling, []byte("package city\nresources: browser: max: 2\n"), 0o600))
+	testutil.WriteText(t, sibling, "package city\nresources: browser: max: 2\n")
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, 2, c.config().ResourceCaps()["browser"])
 
 	imported := filepath.Join(packDir, "packs/demo/constraint.cue")
-	require.NoError(t, os.WriteFile(imported, []byte("package demo\n#Pack: vars: repo: int\n"), 0o600))
+	testutil.WriteText(t, imported, "package demo\n#Pack: vars: repo: int\n")
 	require.ErrorContains(t, fireDebounce(t, clk, res).err, "constraint.cue")
 	assert.Equal(t, "Edited native pack prompt.", c.config().Pools["demo-dev"].Prompt)
 	require.NoError(t, os.Remove(imported))
@@ -194,16 +192,14 @@ func TestConfigWatchCUEPackages(t *testing.T) {
 // (JOB-151). A rejected config changes nothing and says nothing.
 func TestReloadPublishesStateForDesk(t *testing.T) {
 	c, _, dir := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  a: {command: x}\n# %[1]s\n")
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	c.poolQuarantined = map[string]string{}
 	c.configSwapped = make(chan struct{}, 1)
 	c.events = newHub(8)
 	sub, _ := c.events.add()
 
 	write := func(body string) {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\nagents:\n  a: {command: x}\n"+body), 0o600))
+		testutil.WriteText(t, filepath.Join(dir, config.FileName), "projects:\n  js: {}\nagents:\n  a: {command: x}\n"+body)
 	}
 	write("desk:\n  embeds:\n    - {id: a, label: A, url: \"https://a.example/\"}\n")
 	require.NoError(t, c.reload())
@@ -244,7 +240,7 @@ func TestConfigWatchRedactRules(t *testing.T) {
 	cfgFile := filepath.Join(dir, "jobshop.yaml")
 	base := "pack: pack.cue\nreload: {watch: true, debounce: 2s}\n"
 	rule := "redact:\n  rules:\n    - {id: acme-token, regex: '\\bacme_[A-Za-z0-9]{32}\\b', keywords: [acme_]}\n"
-	require.NoError(t, os.WriteFile(cfgFile, []byte(base+rule), 0o600))
+	testutil.WriteText(t, cfgFile, base+rule)
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	got := scan()
 	require.Len(t, got, 1)
@@ -253,7 +249,7 @@ func TestConfigWatchRedactRules(t *testing.T) {
 	assert.NotContains(t, c.redactor(nil).Text("x "+tok), tok)
 
 	bad := "redact:\n  rules:\n    - {id: acme-token, regex: '(', keywords: [acme_]}\n"
-	require.NoError(t, os.WriteFile(cfgFile, []byte(base+bad), 0o600))
+	testutil.WriteText(t, cfgFile, base+bad)
 	require.Error(t, fireDebounce(t, clk, res).err)
 	assert.Len(t, scan(), 1, "the last good scanner stays")
 }

@@ -1,24 +1,21 @@
 package config
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation"
 	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 func TestCUEPack(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.CopyFS(dir, os.DirFS("testdata/cue-starlark-example")))
-	writeFiles(t, dir, map[string]string{
+	WriteFiles(t, dir, map[string]string{
 		"packs/demo/prompt.md": "Work on {{.repo}} using {{.branch}}.\n",
 		"instances.cue": `package city
 import demopack "jobshop.example/automation/packs/demo"
@@ -37,7 +34,7 @@ pools: "demo-dev": max_sessions: 2
     }
 }
 `,
-		"packs/demo/hooks.star": "def begin(run):\n    return []\ndef completed(run, step):\n    return []\ndef handle(event, args):\n    return []\n",
+		"packs/demo/hooks.star": fixtureHooks,
 	})
 	c, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err)
@@ -70,27 +67,10 @@ pools: "demo-dev": max_sessions: 2
 	assert.Contains(t, c.Sources["triggers.demo-wake.handler"], script)
 	assert.Contains(t, c.Watch.Files, script)
 
-	// Last-good snapshots require accepted hook identities, not only parsed config.
-	c.HookDigests = map[string]string{}
-	accept := func(entry string) {
-		if entry == "" || c.HookDigests[entry] != "" {
-			return
-		}
-		file, function, _ := strings.Cut(entry, ":")
-		engine, err := automation.Load(context.Background(), filepath.Dir(file), []string{filepath.Base(file) + ":" + function}, automation.Options{})
-		require.NoError(t, err)
-		c.HookDigests[entry] = engine.Digest()
-	}
-	for _, workflow := range c.Workflows {
-		accept(workflow.OnStart)
-		accept(workflow.OnStepCompleted)
-	}
-	for _, trigger := range c.Triggers {
-		accept(trigger.Handler)
-	}
+	acceptFixtureHooks(t, c)
 	root := Root{Dir: dir}
 	require.NoError(t, SaveLastGood(root.LastGood(), c))
-	writeFiles(t, dir, map[string]string{"packs/demo/broken.cue": "package demo\n#Pack: pools: broken: {agent: \"unknown\", dir: \".\", max_sessions: 0}\n"})
+	WriteFiles(t, dir, map[string]string{"packs/demo/broken.cue": "package demo\n#Pack: pools: broken: {agent: \"unknown\", dir: \".\", max_sessions: 0}\n"})
 	last, err := LoadOrLastGood(root)
 	require.ErrorIs(t, err, pack.ErrPack)
 	require.NotNil(t, last)
@@ -129,7 +109,7 @@ func TestCUEPackErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{
+			WriteFiles(t, dir, map[string]string{
 				FileName:             "pack: pack.cue\n",
 				"cue.mod/module.cue": "module: \"city.example/test@v0\"\nlanguage: version: \"v0.17.0\"\ndeps: \"remote.example/packs@v0\": {v: \"v0.1.0\", default: true}\n",
 				pack.CUEFileName:     "package city\n" + tc.pack + "\n",

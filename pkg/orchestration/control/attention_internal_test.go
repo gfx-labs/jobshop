@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -16,8 +14,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,8 +121,7 @@ func TestAttentionSummaryFromChat(t *testing.T) {
 	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Title: "s", Fields: json.RawMessage(`{"agent":"fake","key":"` + key + `"}`)})
 
 	c.recordAttentionSummary(ctx, sess.ID, "  It asks which branch.\n\nRun jobshop question answer.  ")
-	got, err := c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, q.ID)
 	assert.Equal(t, "It asks which branch. Run jobshop question answer.", metaString(got.Meta, deskMetaPack, "attention_summary"))
 	assert.Equal(t, key, metaString(got.Meta, deskMetaPack, "attention_chat"))
 	items, err := c.attentionItems(ctx, c.config())
@@ -139,14 +135,12 @@ func TestAttentionSummaryFromChat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, linked, items[0].Context)
 	assert.LessOrEqual(t, len(items[0].Summary), maxSummary+3)
-	got, err = c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, q.ID)
 
 	// Not an attention chat: nothing is written.
 	other := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Title: "s2", Fields: json.RawMessage(`{"agent":"fake","key":"desk:abc"}`)})
 	c.recordAttentionSummary(ctx, other.ID, "hello")
-	got2, err := c.store.Get(ctx, q.ID)
-	require.NoError(t, err)
+	got2 := mustGet(t, c, q.ID)
 	assert.Equal(t, got.Revision, got2.Revision)
 }
 
@@ -162,9 +156,7 @@ func grantPool(t *testing.T, c *Controller, pool string, grants ...string) {
 	p.Admin = grants
 	pools[pool] = p
 	cfg.Pools = pools
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 }
 
 // TestQuestionAnswerGrant (JOB-52): a chat pool with question-answer
@@ -176,10 +168,9 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	c, _, _ := scanController(t)
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
-	step := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev"})
-	asker := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
-	_, _, err := c.store.Claim(ctx, step.ID, asker.ID, time.Hour)
-	require.NoError(t, err)
+	step := devTask(t, c, "work")
+	asker := fakeAgentSession(t, c)
+	mustClaim(t, c, step.ID, asker.ID)
 	ask := scope{actor: asker.ID, session: asker.ID, project: "js", pool: "dev"}
 	out, err := c.report(ctx, ask, rpc.ReportParams{State: rpc.ReportWaiting, Question: "which branch?"})
 	require.NoError(t, err)
@@ -205,8 +196,7 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "desk:alice", mf.From, "the operator, not the session or a spoofed from")
 
-	got, err := c.store.Get(ctx, chat.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, chat.ID)
 	f, err := domain.DecodeFields[domain.SessionFields](got)
 	require.NoError(t, err)
 	require.NotNil(t, f.Follow)
@@ -218,8 +208,7 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	re, err := c.report(ctx, ask, rpc.ReportParams{State: rpc.ReportWaiting, Question: "main or release?"})
 	require.NoError(t, err)
 	rq := *re.(rpc.ReportResult).Question
-	rqt, err := c.store.Get(ctx, rq.ID)
-	require.NoError(t, err)
+	rqt := mustGet(t, c, rq.ID)
 	assert.Equal(t, key, metaString(rqt.Meta, deskMetaPack, "attention_chat"), "re-ask reuses the chat")
 	c.answerDelivered(ctx, []domain.Ticket{*ar.Message})
 	assert.Contains(t, chatContext(t, c, chat.ID), "re-asked. New question "+rq.ID)
@@ -293,34 +282,20 @@ workflows:
 func escController(t *testing.T, dir string) *Controller {
 	t.Helper()
 	root := config.Root{Dir: dir}
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
+	cfg := loadConfig(t, root)
 	delete(cfg.Agents, "chatagent")
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	live := new(atomic.Pointer[liveConfig])
-	live.Store(lc)
 	clk := newScanClock(time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC))
-	st, err := sqlite.Open(t.Context(), filepath.Join(dir, "db"), sqlite.Options{Now: clk.now, Prefix: func(p string) string { return p }})
-	require.NoError(t, err)
+	c := fixtureController(t, root, cfg, clk, nil)
+	c.poolQuarantined = map[string]string{}
 	ctx, cancel := context.WithCancel(t.Context())
-	c := &Controller{
-		root: root, live: live, store: st, opt: Options{Clock: clk}, log: slog.New(slog.DiscardHandler),
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{},
-		drained: map[string]bool{}, poolCrashLog: map[string][]time.Time{}, poolPausedUntil: map[string]time.Time{},
-		poolQuarantined: map[string]string{},
-	}
 	c.ctx = ctx
 	c.tracer = noop.NewTracerProvider().Tracer("test")
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	t.Cleanup(func() {
 		for _, id := range c.liveSessions() {
 			c.closeSession(id)
 		}
 		cancel()
-		_ = st.Close()
 	})
 	return c
 }
@@ -341,7 +316,7 @@ func escDir(t *testing.T) string {
 	dir, err := os.MkdirTemp("", "js") // short: unix socket paths
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, escYAML, dir), 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, config.FileName), fmt.Appendf(nil, escYAML, dir), 0o600)
 	return dir
 }
 
@@ -356,8 +331,7 @@ func escalateRunNow(t *testing.T, c *Controller, workflow string) domain.Ticket 
 	run := res.(rpc.RunResult)
 	_, err = c.closeTicket(ctx, admin, rpc.CloseParams{ID: run.Steps[0].ID, Resolution: "failed"})
 	require.NoError(t, err)
-	esc, err := c.store.List(ctx, store.Filter{MetaPack: runMetaPack, MetaKey: "id", MetaValue: run.Run.ID})
-	require.NoError(t, err)
+	esc := mustList(t, c, store.Filter{MetaPack: runMetaPack, MetaKey: "id", MetaValue: run.Run.ID})
 	require.Len(t, esc, 1)
 	return esc[0]
 }
@@ -365,8 +339,7 @@ func escalateRunNow(t *testing.T, c *Controller, workflow string) domain.Ticket 
 // chatSessions lists the sessions keyed escalation:<id>.
 func chatSessions(t *testing.T, c *Controller, id string) []domain.Ticket {
 	t.Helper()
-	all, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindSession})
-	require.NoError(t, err)
+	all := mustList(t, c, store.Filter{Kind: domain.KindSession})
 	var out []domain.Ticket
 	for _, s := range all {
 		f, err := domain.DecodeFields[domain.SessionFields](s)
@@ -387,8 +360,7 @@ func TestEscalationChatRun(t *testing.T) {
 	c := escController(t, dir)
 	esc := escalateRunNow(t, c, "work")
 
-	got, err := c.store.Get(t.Context(), esc.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, esc.ID)
 	e, ok := escalationMeta(got)
 	require.True(t, ok)
 	assert.Equal(t, escalationKeyPrefix+esc.ID, e.Key)
@@ -418,7 +390,7 @@ func TestEscalationChatRun(t *testing.T) {
 	assert.Len(t, messagesTo(t, c2, e.Session), 1)
 
 	// Closing the ticket sends one final message, once.
-	_, err = c2.closeTicket(t.Context(), scope{admin: true, actor: "admin"}, rpc.CloseParams{ID: esc.ID})
+	_, err := c2.closeTicket(t.Context(), scope{admin: true, actor: "admin"}, rpc.CloseParams{ID: esc.ID})
 	require.NoError(t, err)
 	c2.sweepEscalationChats(t.Context(), c2.config())
 	msgs = messagesTo(t, c2, e.Session)
@@ -438,12 +410,11 @@ func TestEscalationChatRepair(t *testing.T) {
 	dir := escDir(t)
 	c := escController(t, dir)
 	esc := escalateRunNow(t, c, "work")
-	got, err := c.store.Get(t.Context(), esc.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, esc.ID)
 	e, _ := escalationMeta(got)
 	// Undo the session record, close the session: as if the controller
 	// crashed after recording the key.
-	_, err = c.closeTicket(t.Context(), scope{admin: true, actor: "admin"}, rpc.CloseParams{ID: e.Session})
+	_, err := c.closeTicket(t.Context(), scope{admin: true, actor: "admin"}, rpc.CloseParams{ID: e.Session})
 	require.NoError(t, err)
 	_, err = c.updateEscalationMeta(t.Context(), esc.ID, func(_ domain.Ticket, m *EscalationMeta, _ bool) error {
 		m.Session = ""
@@ -469,8 +440,7 @@ func TestEscalationChatNoConfig(t *testing.T) {
 	c := escController(t, escDir(t))
 	esc := escalateRunNow(t, c, "plain")
 	c.sweepEscalationChats(t.Context(), c.config())
-	got, err := c.store.Get(t.Context(), esc.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, esc.ID)
 	_, ok := escalationMeta(got)
 	assert.False(t, ok)
 	assert.Empty(t, chatSessions(t, c, esc.ID))
@@ -482,11 +452,9 @@ func TestEscalationChatPool(t *testing.T) {
 	t.Parallel()
 	c := escController(t, escDir(t))
 	c.quarantinePool(t.Context(), "dev", "spawn: repo /x: no such file")
-	esc, err := c.store.List(t.Context(), store.Filter{MetaPack: poolMetaPack, MetaKey: "name", MetaValue: "dev"})
-	require.NoError(t, err)
+	esc := mustList(t, c, store.Filter{MetaPack: poolMetaPack, MetaKey: "name", MetaValue: "dev"})
 	require.Len(t, esc, 1)
-	got, err := c.store.Get(t.Context(), esc[0].ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, esc[0].ID)
 	e, ok := escalationMeta(got)
 	require.True(t, ok)
 	msgs := messagesTo(t, c, e.Session)

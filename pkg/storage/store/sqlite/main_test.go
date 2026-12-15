@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // template is a database migrated once per test binary. Running the
@@ -49,17 +50,22 @@ func run(m *testing.M) (int, error) {
 
 // testPath returns a fresh database path in t's temp dir holding a copy
 // of the migrated template.
-func testPath(t *testing.T) string {
+func testPath(t testing.TB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "j.db")
-	require.NoError(t, os.WriteFile(path, template, 0o600))
+	testutil.WriteFile(t, path, template, 0o600)
 	return path
 }
 
 // openTest opens a migrated store from the template. The caller closes it.
-func openTest(t *testing.T, opt sqlite.Options) *sqlite.Store {
+func openTest(t testing.TB, opt sqlite.Options) *sqlite.Store {
 	t.Helper()
-	s, err := sqlite.Open(t.Context(), testPath(t), opt)
+	return openAt(t, testPath(t), opt)
+}
+
+func openAt(t testing.TB, path string, opt sqlite.Options) *sqlite.Store {
+	t.Helper()
+	s, err := sqlite.Open(t.Context(), path, opt)
 	require.NoError(t, err)
 	return s
 }

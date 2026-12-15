@@ -1,7 +1,6 @@
 package config_test
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -13,23 +12,19 @@ import (
 
 const profilesBase = "projects: {js: {}}\nagents: {fake: {command: /bin/true}}\n"
 
-func writeConfigPack(t *testing.T, dir, source, host string) {
+func loadProfilePack(t *testing.T, source, host string) *config.Config {
 	t.Helper()
-	for name, body := range map[string]string{
-		"cue.mod/module.cue": "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
-		"pack.cue":           "package city\n" + source + "\n",
-		config.FileName:      profilesBase + "pack: pack.cue\n" + host,
-	} {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	}
+	dir := t.TempDir()
+	config.WritePackFixture(t, dir, source, profilesBase+"pack: pack.cue\n"+host)
+	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
+	require.NoError(t, err)
+	return c
 }
 
 // TestSandboxMergeOrder (JOB-83): defaults, label rules in config order,
 // agent, pool, each level's profiles before its own fields.
 func TestSandboxMergeOrder(t *testing.T) {
-	c, err := config.Parse([]byte("projects: {js: {}}\n" + `
+	c := config.MustParseConfig(t, "projects: {js: {}}\n"+`
 agents:
   fake:
     command: /bin/true
@@ -56,8 +51,7 @@ defaults:
 pools:
   p: {agent: fake, dir: /tmp, labels: ["team:a", "tier:prod"], sandbox: {profiles: [pl], ro: [/pool]}}
   q: {agent: fake, dir: /tmp, labels: ["team:b"]}
-`))
-	require.NoError(t, err)
+`)
 	p := c.SandboxFor("p")
 	assert.Equal(t, []string{
 		"/base-profile", "/default",
@@ -99,8 +93,7 @@ pools:
 // TestLabelRuleMatchesPackInstanceLabels: a rule scoped by instance:<name>
 // reaches the pools a packs entry declares, and not the host's own.
 func TestLabelRuleMatchesPackInstanceLabels(t *testing.T) {
-	dir := t.TempDir()
-	writeConfigPack(t, dir, `packs: sap: {path: ".", pools: dev: {agent: "fake", dir: "/tmp"}}`, `
+	c := loadProfilePack(t, `packs: sap: {path: ".", pools: dev: {agent: "fake", dir: "/tmp"}}`, `
 sandbox_profiles:
   host: {ro: [/nix/store]}
 defaults:
@@ -109,9 +102,6 @@ defaults:
 pools:
   own: {agent: fake, dir: /tmp}
 `)
-
-	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
-	require.NoError(t, err)
 	assert.Equal(t, []string{"/nix/store"}, c.SandboxFor("sap-dev").RO)
 	assert.Equal(t, "bubblewrap", c.SandboxFor("sap-dev").Backend)
 	assert.Empty(t, c.SandboxFor("own").RO)
@@ -120,8 +110,7 @@ pools:
 // TestHostAttachesProfilesToPackPool: a host pool entry adds profiles to
 // a pack pool by name, with no pack var, and keeps the pack's own.
 func TestHostAttachesProfilesToPackPool(t *testing.T) {
-	dir := t.TempDir()
-	writeConfigPack(t, dir, `packs: x: {
+	c := loadProfilePack(t, `packs: x: {
  path: "."
  sandbox_profiles: sys: ro: ["/usr/lib"]
  isolation_profiles: mapped: user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: ["g"]}
@@ -134,9 +123,6 @@ isolation_profiles:
 pools:
   x-dev: {sandbox: {profiles: [host]}, isolation: {profiles: [big]}}
 `)
-
-	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
-	require.NoError(t, err)
 	assert.Equal(t, []string{"/usr/lib", "/nix/store"}, c.SandboxFor("x-dev").RO)
 	assert.Equal(t, "bubblewrap", c.SandboxFor("x-dev").Backend)
 	iso := c.IsolationFor("x-dev")
@@ -149,7 +135,7 @@ pools:
 // TestIsolationProfiles: user and limits come whole from the last level
 // that sets them, profiles before the level's own fields.
 func TestIsolationProfiles(t *testing.T) {
-	c, err := config.Parse([]byte(profilesBase + `
+	c := config.MustParseConfig(t, profilesBase+`
 isolation_profiles:
   mapped: {user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: [jobshop]}}
   small: {limits: {memory: 2G, pids: 100}}
@@ -162,8 +148,7 @@ pools:
   a: {agent: fake, dir: /tmp, isolation: {profiles: [small]}}
   b: {agent: fake, dir: /tmp, labels: [heavy], isolation: {limits: {cpu: "2"}}}
   c: {agent: fake, dir: /tmp, labels: [heavy], isolation: {profiles: [small]}}
-`))
-	require.NoError(t, err)
+`)
 	a := c.IsolationFor("a")
 	require.NotNil(t, a.User)
 	assert.Equal(t, 100000, a.User.MapUID)
@@ -208,14 +193,13 @@ func TestProfileErrors(t *testing.T) {
 // TestLabelRuleMatchesNothingWarns: a typo in a rule's label would
 // silently drop its profile, so config check says so.
 func TestLabelRuleMatchesNothingWarns(t *testing.T) {
-	c, err := config.Parse([]byte(profilesBase + `
+	c := config.MustParseConfig(t, profilesBase+`
 defaults:
   sandbox_by_label: [{labels: ["team:typo"], ro: [/x]}]
   isolation_by_label: [{labels: ["team:a"], limits: {pids: 5}}]
 pools:
   p: {agent: fake, dir: /tmp, labels: ["team:a"]}
-`))
-	require.NoError(t, err)
+`)
 	require.Len(t, c.Warnings, 1)
 	assert.Contains(t, c.Warnings[0], "sandbox_by_label[0]")
 	assert.Contains(t, c.Warnings[0], "team:typo")
@@ -225,7 +209,7 @@ pools:
 // as profiles resolves to the same sandbox and isolation, so the same
 // bwrap argv.
 func TestIsolatedPoolAsProfiles(t *testing.T) {
-	inline, err := config.Parse([]byte(profilesBase + `
+	inline := config.MustParseConfig(t, profilesBase+`
 pools:
   isolated:
     agent: fake
@@ -243,9 +227,8 @@ pools:
     isolation:
       user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: [jobshop], per_session: {range: 8}}
       limits: {memory: 8G, pids: 4096, cpu: "4"}
-`))
-	require.NoError(t, err)
-	profiles, err := config.Parse([]byte(profilesBase + `
+`)
+	profiles := config.MustParseConfig(t, profilesBase+`
 sandbox_profiles:
   host:
     backend: bubblewrap
@@ -268,8 +251,7 @@ pools:
     dir: /tmp
     sandbox: {profiles: [host, egress-deny]}
     isolation: {profiles: [mapped]}
-`))
-	require.NoError(t, err)
+`)
 	assert.Equal(t, inline.SandboxFor("isolated"), profiles.SandboxFor("isolated"))
 	assert.Equal(t, inline.IsolationFor("isolated"), profiles.IsolationFor("isolated"))
 }
@@ -277,7 +259,7 @@ pools:
 // TestProfilesSurviveLastGood: the saved merged config keeps profiles and
 // label rules, so a controller started from it merges the same sandbox.
 func TestProfilesSurviveLastGood(t *testing.T) {
-	c, err := config.Parse([]byte(profilesBase + `
+	c := config.MustParseConfig(t, profilesBase+`
 sandbox_profiles:
   host: {backend: bubblewrap, ro: [/nix/store]}
 isolation_profiles:
@@ -287,8 +269,7 @@ defaults:
   isolation_by_label: [{labels: ["tier:iso"], profiles: [mapped]}]
 pools:
   p: {agent: fake, dir: /tmp, labels: ["tier:iso"], isolation: {profiles: [mapped]}}
-`))
-	require.NoError(t, err)
+`)
 	r := config.Root{Dir: t.TempDir()}
 	require.NoError(t, config.SaveLastGood(r.LastGood(), c))
 	lg, err := config.LoadLastGood(r.LastGood())

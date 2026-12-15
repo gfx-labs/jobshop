@@ -14,8 +14,7 @@ import (
 func TestRecallNewCommentSearchable(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s, err := sqlite.Open(ctx, testPath(t), sqlite.Options{})
-	require.NoError(t, err)
+	s := openTest(t, sqlite.Options{})
 	defer func() { _ = s.Close() }()
 	tk, err := store.Create(ctx, s, "admin", store.NewTicket{Project: "p", Kind: domain.KindTask, Title: "t"})
 	require.NoError(t, err)
@@ -50,8 +49,7 @@ func TestRecallBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s := openAt(t, path, sqlite.Options{})
 	tk, err := store.Create(ctx, s, "admin", store.NewTicket{Project: "p", Kind: domain.KindTask, Title: "t"})
 	require.NoError(t, err)
 	_, err = store.AddComment(ctx, s, "a", tk.ID, "flaky TestFollowJournal timeout")
@@ -60,9 +58,7 @@ func TestRecallBackfill(t *testing.T) {
 
 	// Roll the index back to before 00004 (and later migrations), as on a
 	// database from an older release, then reopen to migrate forward.
-	db, err := openAt21(t, path)
-	require.NoError(t, err)
-	for _, q := range append(undo00013(), []string{
+	undo := append(undo00013(),
 		"DROP TABLE resource_caps", "DELETE FROM goose_db_version WHERE version_id = 12",
 		"DELETE FROM goose_db_version WHERE version_id = 11",
 		"DROP INDEX inbox_natural_key", "DELETE FROM goose_db_version WHERE version_id = 10",
@@ -77,14 +73,10 @@ func TestRecallBackfill(t *testing.T) {
 		"DROP TRIGGER recall_comment_delete", "DROP TRIGGER recall_comment_update",
 		"DROP TRIGGER recall_comment_insert", "DROP TABLE recall",
 		"DELETE FROM goose_db_version WHERE version_id = 4",
-	}...) {
-		_, err = db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	require.NoError(t, db.Close())
+	)
+	seedAt21(t, path, undo...)
 
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s = openAt(t, path, sqlite.Options{})
 	defer func() { _ = s.Close() }()
 	hits, err := s.Recall(ctx, store.RecallQuery{Text: "flaky timeout"})
 	require.NoError(t, err)

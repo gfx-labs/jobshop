@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -21,6 +20,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,8 +77,7 @@ func TestBackfillGitHubRepo(t *testing.T) {
 	require.NoError(t, c.backfillGitHubRepo(ctx), "idempotent")
 
 	get := func(id string) domain.Ticket {
-		tk, err := c.store.Get(ctx, id)
-		require.NoError(t, err)
+		tk := mustGet(t, c, id)
 		return tk
 	}
 	assert.JSONEq(t, `{"github":{"repo":"acme/widget","issue":7}}`, string(get(run.ID).Meta))
@@ -127,8 +126,8 @@ func TestIdentityToken(t *testing.T) {
 	dir := t.TempDir()
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "linear"), []byte("lin_api_1\n"), 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600)
+	testutil.WriteText(t, filepath.Join(dir, "linear"), "lin_api_1\n")
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -194,7 +193,7 @@ func TestLinearAppCheck(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, s string) string {
 		p := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(p, []byte(s+"\n"), 0o600))
+		testutil.WriteText(t, p, s+"\n")
 		return p
 	}
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

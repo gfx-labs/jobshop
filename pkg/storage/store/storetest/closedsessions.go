@@ -21,8 +21,7 @@ func testClosedSessions(t *testing.T, s store.Store, _ *Clock) {
 		tk, err := store.Create(ctx, s, "test", store.NewTicket{Project: proj, Kind: kind, Fields: json.RawMessage(fields)})
 		require.NoError(t, err)
 		if closeIt {
-			_, err = store.Close(ctx, s, "test", tk.ID, nil, "done")
-			require.NoError(t, err)
+			closeDone(t, s, tk.ID)
 		}
 		return tk.ID
 	}

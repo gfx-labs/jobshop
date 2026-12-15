@@ -2,7 +2,6 @@ package control
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,20 +20,16 @@ func TestCloseDerivedStaleSnapshot(t *testing.T) {
 	esc := mkTicket(t, c, store.NewTicket{Title: "escalation"})
 	stale := esc // listed while unheld
 
-	_, _, err := c.store.Claim(ctx, esc.ID, "human-1", time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, esc.ID, "human-1")
 
 	c.closeDerived(ctx, stale, resolutionSuperseded, "run r resumed", false)
-	got, err := c.store.Get(ctx, esc.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, esc.ID)
 	assert.Equal(t, domain.StatusInProgress, got.Status, "held: not closed under its holder")
-	comments, err := store.Comments(ctx, c.store, esc.ID)
-	require.NoError(t, err)
+	comments := mustComments(t, c, esc.ID)
 	require.Len(t, comments, 1)
 	assert.Equal(t, "run r resumed. Left open because human-1 holds it; close it when done.", comments[0].Body)
 
 	c.closeDerived(ctx, stale, resolutionSuperseded, "run r resumed", true)
-	got, err = c.store.Get(ctx, esc.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, esc.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status, "final close still closes a held ticket")
 }

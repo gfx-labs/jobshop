@@ -11,7 +11,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/knowledge/memory"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,10 +89,10 @@ func TestMemoryWriteRestore(t *testing.T) {
 	repoFile := filepath.Join(dir, "memory", "memory", "repo", "o__r.md")
 	poolFile := filepath.Join(dir, "memory", "memory", "pool", "dev.md")
 	require.NoError(t, os.MkdirAll(filepath.Dir(repoFile), 0o755))
-	require.NoError(t, os.WriteFile(repoFile, []byte("old line\n"), 0o644))
+	testutil.WriteFile(t, repoFile, []byte("old line\n"), 0o644)
 
 	// The cited problem recurs after each write, so both are not_helped.
-	step := mkTicket(t, c, store.NewTicket{Kind: domain.KindTask, Title: "x", Pool: "dev"})
+	step := devTask(t, c, "x")
 	l, err := c.learnAdd(ctx, admin, rpc.LearnParams{Kind: domain.LearningFailure, Summary: "go vet failed on shadowed err variable", Ticket: step.ID})
 	require.NoError(t, err)
 	id := l.(domain.Learning).ID

@@ -24,8 +24,27 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
+
+const dynamicWorkflow = `workflows: {
+  dynamic: {
+    project: "js"
+    on_start: "hooks.star:begin"
+    on_step_completed: "hooks.star:completed"
+  }
+}
+`
+
+func loadHookRoot(t *testing.T, root config.Root, pack, script string) config.Root {
+	t.Helper()
+	testutil.WriteText(t, filepath.Join(root.Dir, "pack.cue"), strings.ReplaceAll(pack, "$ROOT", root.Dir))
+	testutil.WriteText(t, filepath.Join(root.Dir, "hooks.star"), script)
+	_, err := config.Load(root)
+	require.NoError(t, err)
+	return root
+}
 
 func hookTestRoot(t *testing.T, script string) config.Root {
 	t.Helper()
@@ -45,14 +64,7 @@ pools: {
     dir: "$ROOT"
   }
 }
-workflows: {
-  dynamic: {
-    project: "js"
-    on_start: "hooks.star:begin"
-    on_step_completed: "hooks.star:completed"
-  }
-}
-triggers: {
+` + dynamicWorkflow + `triggers: {
   custom: {
     on: [{"source": "generic", "event": "tasks"}]
     handler: "hooks.star:handle"
@@ -60,11 +72,7 @@ triggers: {
 }
 }
 `
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(script), 0o600))
-	_, err := config.Load(root)
-	require.NoError(t, err)
-	return root
+	return loadHookRoot(t, root, pack, script)
 }
 
 // pinCallbacks sets pin_callbacks on the test root's dynamic workflow
@@ -76,7 +84,7 @@ func pinCallbacks(t *testing.T, root config.Root) {
 	require.NoError(t, err)
 	pack := strings.Replace(string(data), "    on_start: \"hooks.star:begin\"\n", "    pin_callbacks: true\n    on_start: \"hooks.star:begin\"\n", 1)
 	require.NotEqual(t, string(data), pack)
-	require.NoError(t, os.WriteFile(path, []byte(pack), 0o600))
+	testutil.WriteText(t, path, pack)
 }
 
 func TestHookCapabilitiesOutsideControllerLocksAndCancelDiscardsActions(t *testing.T) {
@@ -107,10 +115,9 @@ def handle(event, args):
 	require.NoError(t, err)
 	// The timeout is wall time. 10s ran out under a loaded parallel run
 	// before the cancel landed, failing the hook instead (JOB-117).
-	require.NoError(t, os.WriteFile(root.Config(), append(data, []byte("automation: {http: true, timeout: 1m}\n")...), 0o600))
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}}, &run)
+	testutil.WriteFile(t, root.Config(), append(data, []byte("automation: {http: true, timeout: 1m}\n")...), 0o600)
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}})
 	select {
 	case <-entered:
 	case <-time.After(controltest.DialWait):
@@ -124,7 +131,7 @@ def handle(event, args):
 		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID}, &audit)
 		return len(audit) == 1 && audit[0].State == "superseded"
 	}, "cancelled hook applied actions or did not finish")
-	assert.Empty(t, hookRun(t, c, run.Run.ID).Steps)
+	assert.Empty(t, showRun(t, c.Admin, run.Run.ID).Steps)
 	var trace rpc.AutomationResult
 	c.Call(rpc.MethodAutomationShow, rpc.IDParams{ID: audit[0].Key}, &trace)
 	require.Len(t, trace.Calls, 1)
@@ -149,21 +156,13 @@ def handle(event, args):
     return [start_run(workflow="dynamic", key=event.payload["key"], inputs={"task":event.payload["task"]})]
 `
 
-func hookRun(t *testing.T, c *controltest.Controller, id string) rpc.RunResult {
-	t.Helper()
-	var result rpc.RunResult
-	c.Call(rpc.MethodRunShow, rpc.IDParams{ID: id}, &result)
-	return result
-}
-
 func TestHookWorkflowRoutesValidatedOutputAndSurvivesRestart(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, routingHooks)
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Key: "task-1", Inputs: map[string]any{"task": "nested input", "data": map[string]any{"count": int64(9007199254740993)}}}, &started)
-	c.PassUntil(func() bool { return len(hookRun(t, c, started.Run.ID).Steps) == 1 }, "start hook did not create work")
-	run := hookRun(t, c, started.Run.ID)
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Key: "task-1", Inputs: map[string]any{"task": "nested input", "data": map[string]any{"count": int64(9007199254740993)}}})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, started.Run.ID).Steps) == 1 }, "start hook did not create work")
+	run := showRun(t, c.Admin, started.Run.ID)
 	assert.Equal(t, domain.StatusOpen, run.Run.Status)
 	assert.Equal(t, "Work nested input", run.Steps[0].Body)
 	work := run.Steps[0]
@@ -176,10 +175,10 @@ func TestHookWorkflowRoutesValidatedOutputAndSurvivesRestart(t *testing.T) {
 	assert.Equal(t, 1, f.Failures)
 	assert.Nil(t, f.StructuredOutput)
 	c.Pass(2)
-	require.Len(t, hookRun(t, c, started.Run.ID).Steps, 1)
+	require.Len(t, showRun(t, c.Admin, started.Run.ID).Steps, 1)
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: work.ID, Outcome: "selected", Output: map[string]any{"route": "small"}}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, started.Run.ID).Steps) == 2 }, "completion hook did not route")
-	run = hookRun(t, c, started.Run.ID)
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, started.Run.ID).Steps) == 2 }, "completion hook did not route")
+	run = showRun(t, c.Admin, started.Run.ID)
 	require.Equal(t, domain.StatusOpen, run.Run.Status)
 	var selected domain.Ticket
 	for _, step := range run.Steps {
@@ -192,12 +191,12 @@ func TestHookWorkflowRoutesValidatedOutputAndSurvivesRestart(t *testing.T) {
 	}
 	require.NotEmpty(t, selected.ID)
 	c.Stop()
-	c = controltest.Start(t, root, control.Options{})
+	c = controltest.StartWith(t, root)
 	c.Pass(2)
-	require.Len(t, hookRun(t, c, started.Run.ID).Steps, 2)
+	require.Len(t, showRun(t, c.Admin, started.Run.ID).Steps, 2)
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: selected.ID, Output: map[string]any{"summary": "reviewed"}}, nil)
-	c.PassUntil(func() bool { return hookRun(t, c, started.Run.ID).Run.Status == domain.StatusClosed }, "explicit finish action did not close run")
-	run = hookRun(t, c, started.Run.ID)
+	c.PassUntil(func() bool { return showRun(t, c.Admin, started.Run.ID).Run.Status == domain.StatusClosed }, "explicit finish action did not close run")
+	run = showRun(t, c.Admin, started.Run.ID)
 	rf, err := domain.DecodeFields[domain.RunFields](run.Run)
 	require.NoError(t, err)
 	assert.Equal(t, "small", rf.Automation.Output["selected"])
@@ -223,15 +222,14 @@ def completed(run, step):
 def handle(event, args):
     return []
 `)
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &run)
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
 	c.PassUntil(func() bool {
-		f, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, run.Run.ID).Run)
+		f, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, run.Run.ID).Run)
 		require.NoError(t, err)
 		return f.State == domain.RunNeedsHuman
 	}, "invalid batch did not fail")
-	assert.Empty(t, hookRun(t, c, run.Run.ID).Steps)
+	assert.Empty(t, showRun(t, c.Admin, run.Run.ID).Steps)
 	var audit []store.Record
 	c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID}, &audit)
 	require.Len(t, audit, 1)
@@ -259,20 +257,19 @@ def handle(event, args):
 `)
 	data, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600))
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}}, &run)
+	testutil.WriteFile(t, root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600)
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}})
 	c.PassUntil(func() bool {
-		fields, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, run.Run.ID).Run)
+		fields, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, run.Run.ID).Run)
 		require.NoError(t, err)
 		return fields.State == domain.RunNeedsHuman
 	}, "missing prompt did not stop hook")
 	c.Stop()
-	c = controltest.Start(t, root, control.Options{})
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "retry.md"), []byte("HTTP returned {{.ok}}"), 0o600))
+	c = controltest.StartWith(t, root)
+	testutil.WriteText(t, filepath.Join(root.Dir, "retry.md"), "HTTP returned {{.ok}}")
 	c.Call(rpc.MethodRunResume, rpc.RunResumeParams{ID: run.Run.ID}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 1 }, "resumed hook did not create step")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "resumed hook did not create step")
 	assert.EqualValues(t, 1, requests.Load())
 	var records []store.Record
 	c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID}, &records)
@@ -315,23 +312,22 @@ def handle(event, args):
 `)
 	data, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(root.Config(), append(data, []byte("automation: {http: true, timeout: 1m}\n")...), 0o600))
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}}, &run)
+	testutil.WriteFile(t, root.Config(), append(data, []byte("automation: {http: true, timeout: 1m}\n")...), 0o600)
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}})
 	select {
 	case <-entered:
 	case <-time.After(controltest.DialWait):
 		t.Fatal("hook did not begin external effect")
 	}
 	c.Stop()
-	c = controltest.Start(t, root, control.Options{})
+	c = controltest.StartWith(t, root)
 	c.PassUntil(func() bool {
-		fields, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, run.Run.ID).Run)
+		fields, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, run.Run.ID).Run)
 		require.NoError(t, err)
 		return fields.State == domain.RunNeedsHuman
 	}, "unknown effect was not surfaced after restart")
-	assert.Empty(t, hookRun(t, c, run.Run.ID).Steps)
+	assert.Empty(t, showRun(t, c.Admin, run.Run.ID).Steps)
 	assert.EqualValues(t, 1, requests.Load())
 	var records []store.Record
 	c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID}, &records)
@@ -348,7 +344,7 @@ def handle(event, args):
 func TestHookAdmittedGenericDeliveryDeduplicatesAcrossRestart(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, routingHooks)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	spoolPath := filepath.Join(root.Dir, "events.db")
 	spool, err := ingest.OpenSpool(t.Context(), spoolPath)
 	require.NoError(t, err)
@@ -364,10 +360,10 @@ func TestHookAdmittedGenericDeliveryDeduplicatesAcrossRestart(t *testing.T) {
 	var runs []domain.Ticket
 	c.PassUntil(func() bool {
 		c.Call(rpc.MethodRunList, rpc.RunListParams{}, &runs)
-		return len(runs) == 1 && len(hookRun(t, c, runs[0].ID).Steps) == 1
+		return len(runs) == 1 && len(showRun(t, c.Admin, runs[0].ID).Steps) == 1
 	}, "admitted generic event did not start workflow")
 	c.Stop()
-	c = controltest.Start(t, root, control.Options{})
+	c = controltest.StartWith(t, root)
 	put()
 	c.Pass(3)
 	c.Call(rpc.MethodRunList, rpc.RunListParams{}, &runs)
@@ -388,16 +384,15 @@ func TestHookDocumentedCUEWorkflowFixture(t *testing.T) {
 	require.NoError(t, os.CopyFS(root.Dir, os.DirFS("../../config/testdata/cue-starlark-example")))
 	_, err := config.Load(root)
 	require.NoError(t, err)
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "demo-hooked", Vars: map[string]string{"task": "Add a verbose flag", "pool": "demo-dev"}}, &run)
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 1 }, "documented fixture did not create implementation step")
-	step := hookRun(t, c, run.Run.ID).Steps[0]
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "demo-hooked", Vars: map[string]string{"task": "Add a verbose flag", "pool": "demo-dev"}})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "documented fixture did not create implementation step")
+	step := showRun(t, c.Admin, run.Run.ID).Steps[0]
 	assert.Contains(t, step.Body, "Add a verbose flag")
 	assert.NotContains(t, step.Body, "{{")
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: step.ID, Outcome: "implemented", Output: map[string]any{"summary": "Verbose flag added"}}, nil)
-	c.PassUntil(func() bool { return hookRun(t, c, run.Run.ID).Run.Status == domain.StatusClosed }, "documented completion callback did not finish run")
-	fields, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, run.Run.ID).Run)
+	c.PassUntil(func() bool { return showRun(t, c.Admin, run.Run.ID).Run.Status == domain.StatusClosed }, "documented completion callback did not finish run")
+	fields, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, run.Run.ID).Run)
 	require.NoError(t, err)
 	assert.Equal(t, "Verbose flag added", fields.Automation.Output["summary"])
 }
@@ -415,8 +410,8 @@ def handle(event, args):
 	pack, err := os.ReadFile(path)
 	require.NoError(t, err)
 	pack = []byte(strings.Replace(string(pack), `    on: [{"source": "generic", "event": "tasks"}]`, `    when: {cron: "*/5 * * * *"}`, 1))
-	require.NoError(t, os.WriteFile(path, pack, 0o600))
-	c := controltest.Start(t, root, control.Options{})
+	testutil.WriteFile(t, path, pack, 0o600)
+	c := controltest.StartWith(t, root)
 	c.Clock.Advance(5 * time.Minute)
 	var records []store.Record
 	read := func() { c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Trigger: "custom"}, &records) }
@@ -448,16 +443,16 @@ def handle(event, args):
 	pack, err := os.ReadFile(path)
 	require.NoError(t, err)
 	pack = []byte(strings.Replace(string(pack), "  dynamic: {\n", "  dynamic: {\n    vars: [\"issue\"]\n", 1))
-	require.NoError(t, os.WriteFile(path, pack, 0o600))
-	c := controltest.Start(t, root, control.Options{})
+	testutil.WriteFile(t, path, pack, 0o600)
+	c := controltest.StartWith(t, root)
 	var batch rpc.BatchResult
 	c.Call(rpc.MethodBatchStart, rpc.BatchStartParams{Workflow: "dynamic", Key: "ordered", Issues: []string{"1", "2"}, Order: []string{"1>2"}}, &batch)
 	require.Len(t, batch.Runs, 2)
 	c.PassUntil(func() bool {
-		return len(hookRun(t, c, batch.Runs[0].Run.ID).Steps) == 1 && len(hookRun(t, c, batch.Runs[1].Run.ID).Steps) == 1
+		return len(showRun(t, c.Admin, batch.Runs[0].Run.ID).Steps) == 1 && len(showRun(t, c.Admin, batch.Runs[1].Run.ID).Steps) == 1
 	}, "batch hooks did not create source steps")
-	first := hookRun(t, c, batch.Runs[0].Run.ID).Steps[0]
-	second := hookRun(t, c, batch.Runs[1].Run.ID).Steps[0]
+	first := showRun(t, c.Admin, batch.Runs[0].Run.ID).Steps[0]
+	second := showRun(t, c.Admin, batch.Runs[1].Run.ID).Steps[0]
 	var ready []domain.Ticket
 	c.Call(rpc.MethodReady, rpc.ReadyParams{Pool: "dev"}, &ready)
 	require.Len(t, ready, 1)
@@ -485,16 +480,15 @@ def completed(run, step):
 def handle(event, args):
     return []
 `)
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &run)
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 1 }, "work step missing")
-	work := hookRun(t, c, run.Run.ID).Steps[0]
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "work step missing")
+	work := showRun(t, c.Admin, run.Run.ID).Steps[0]
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: work.ID, Output: map[string]any{"summary": "first attempt"}}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 2 }, "review step missing")
-	review := hookRun(t, c, run.Run.ID).Steps[1]
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 2 }, "review step missing")
+	review := showRun(t, c.Admin, run.Run.ID).Steps[1]
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: review.ID, Resolution: domain.ResolutionRequestChanges, Comment: "Add the missing validation"}, nil)
-	current := hookRun(t, c, run.Run.ID)
+	current := showRun(t, c.Admin, run.Run.ID)
 	assert.Equal(t, domain.StatusOpen, current.Steps[0].Status)
 	assert.Equal(t, domain.StatusOpen, current.Steps[1].Status)
 	fields, err := domain.DecodeFields[domain.StepFields](current.Steps[0])
@@ -508,9 +502,9 @@ def handle(event, args):
 		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID, State: "done"}, &records)
 		return len(records) == 3
 	}, "revised work callback did not complete")
-	assert.Len(t, hookRun(t, c, run.Run.ID).Steps, 2)
+	assert.Len(t, showRun(t, c.Admin, run.Run.ID).Steps, 2)
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: review.ID}, nil)
-	c.PassUntil(func() bool { return hookRun(t, c, run.Run.ID).Run.Status == domain.StatusClosed }, "review did not finish run")
+	c.PassUntil(func() bool { return showRun(t, c.Admin, run.Run.ID).Run.Status == domain.StatusClosed }, "review did not finish run")
 }
 
 // A callback run pins its code, grants and the references accepted at start,
@@ -552,13 +546,13 @@ def handle(event, args):
 			path := filepath.Join(root.Dir, "hooks.star")
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(path, append(data, []byte("# changed\n")...), 0o600))
+			testutil.WriteFile(t, path, append(data, []byte("# changed\n")...), 0o600)
 			return pack
 		}},
 		"capability grant": {next: "dev", pinChanged: true, edit: func(t *testing.T, root config.Root, pack string) string {
 			data, err := os.ReadFile(root.Config())
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600))
+			testutil.WriteFile(t, root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600)
 			return pack
 		}},
 	} {
@@ -569,29 +563,28 @@ def handle(event, args):
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			pack := strings.Replace(string(data), "pools: {\n", "pools: {\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir), 1)
-			require.NoError(t, os.WriteFile(path, []byte(pack), 0o600))
-			c := controltest.Start(t, root, control.Options{})
-			var run rpc.RunResult
-			c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"next": tc.next}}, &run)
-			c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 1 }, "first step not created")
-			first := hookRun(t, c, run.Run.ID).Steps[0]
+			testutil.WriteText(t, path, pack)
+			c := controltest.StartWith(t, root)
+			run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"next": tc.next}})
+			c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "first step not created")
+			first := showRun(t, c.Admin, run.Run.ID).Steps[0]
 			pack = strings.ReplaceAll(tc.edit(t, root, pack), "$ROOT", root.Dir)
-			require.NoError(t, os.WriteFile(path, []byte(pack), 0o600))
+			testutil.WriteText(t, path, pack)
 			c.Call(rpc.MethodReload, struct{}{}, nil)
 			c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
 			if tc.done {
-				c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 2 }, "second step not created after reload")
-				c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: hookRun(t, c, run.Run.ID).Steps[1].ID}, nil)
-				c.PassUntil(func() bool { return hookRun(t, c, run.Run.ID).Run.Status == domain.StatusClosed }, "run did not finish after unrelated reload")
+				c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 2 }, "second step not created after reload")
+				c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: showRun(t, c.Admin, run.Run.ID).Steps[1].ID}, nil)
+				c.PassUntil(func() bool { return showRun(t, c.Admin, run.Run.ID).Run.Status == domain.StatusClosed }, "run did not finish after unrelated reload")
 				return
 			}
 			needsHuman := func() bool {
-				f, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, run.Run.ID).Run)
+				f, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, run.Run.ID).Run)
 				require.NoError(t, err)
 				return f.State == domain.RunNeedsHuman
 			}
 			c.PassUntil(needsHuman, "changed authority did not stop the run")
-			assert.Len(t, hookRun(t, c, run.Run.ID).Steps, 1)
+			assert.Len(t, showRun(t, c.Admin, run.Run.ID).Steps, 1)
 			err = c.Admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: run.Run.ID}, nil)
 			if tc.pinChanged {
 				assert.Error(t, err, "resume must not adopt the changed pin")
@@ -599,7 +592,7 @@ def handle(event, args):
 			}
 			require.NoError(t, err)
 			c.PassUntil(needsHuman, "retried action outside the accepted scope did not fail again")
-			assert.Len(t, hookRun(t, c, run.Run.ID).Steps, 1)
+			assert.Len(t, showRun(t, c.Admin, run.Run.ID).Steps, 1)
 		})
 	}
 }
@@ -622,12 +615,12 @@ def handle(event, args):
     runs = github.get("/repos/acme/widget/actions/runs", params={"branch": "master", "per_page": 1}).json()["workflow_runs"]
     return [start_run(workflow="dynamic", key="red-" + runs[0]["head_sha"])]
 `)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "gh-token"), []byte("ghp_first\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "gh-token"), "ghp_first\n")
 	data, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
 	extra := "automation: {github: true}\nidentities:\n  bot: {kind: github-token, token_file: " + filepath.Join(root.Dir, "gh-token") + ", api_url: " + server.URL + ", repos: [acme/widget]}\n"
-	require.NoError(t, os.WriteFile(root.Config(), append(data, []byte(extra)...), 0o600))
-	c := controltest.Start(t, root, control.Options{})
+	testutil.WriteFile(t, root.Config(), append(data, []byte(extra)...), 0o600)
+	c := controltest.StartWith(t, root)
 	spoolPath := filepath.Join(root.Dir, "events.db")
 	spool, err := ingest.OpenSpool(t.Context(), spoolPath)
 	require.NoError(t, err)
@@ -649,7 +642,7 @@ def handle(event, args):
 	assert.Equal(t, "red-abc123", rf.Key)
 	assert.Equal(t, "Bearer ghp_first", auth.Load())
 	// A rotated token file is picked up by the next call.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "gh-token"), []byte("ghp_second\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "gh-token"), "ghp_second\n")
 	put("d2")
 	c.PassUntil(func() bool { return auth.Load() == "Bearer ghp_second" }, "token was not read per call")
 	var invocations []store.Record
@@ -678,9 +671,8 @@ def handle(event, args):
         actions.append(comment(ticket=t["id"], body="seen by " + event.event))
     return result(actions=actions, output={"open": len(open), "runs": len(runs(workflow="dynamic"))})
 `)
-	c := controltest.Start(t, root, control.Options{})
-	var watched domain.Ticket
-	c.Call(rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "watched", Labels: []string{"watch"}}, &watched)
+	c := controltest.StartWith(t, root)
+	watched := createTicket(t, c.Admin, rpc.CreateParams{Project: "js", Title: "watched", Labels: []string{"watch"}})
 	spoolPath := filepath.Join(root.Dir, "events.db")
 	spool, err := ingest.OpenSpool(t.Context(), spoolPath)
 	require.NoError(t, err)
@@ -708,15 +700,13 @@ def handle(event, args):
 	c.PassUntil(done(1), "handler did not finish")
 	put("d2")
 	c.PassUntil(done(2), "second handler did not finish")
-	var planned []domain.Ticket
-	c.Call(rpc.MethodTicketList, rpc.ListParams{Label: "plan"}, &planned)
+	planned := listTickets(t, c.Admin, rpc.ListParams{Label: "plan"})
 	require.Len(t, planned, 1, "create_ticket must dedup on its key while the ticket is open")
 	assert.Equal(t, "dev", planned[0].Pool)
 	assert.Equal(t, 1, planned[0].Priority)
 	assert.Contains(t, planned[0].Body, "filed at ")
 	assert.Contains(t, string(planned[0].Meta), `"trigger":{"key":"custom/replan","name":"custom"}`)
-	var thread rpc.ShowResult
-	c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: watched.ID}, &thread)
+	thread := getTicket(t, c.Admin, watched.ID)
 	require.Len(t, thread.Comments, 2)
 	assert.Equal(t, "seen by tasks", thread.Comments[0].Body)
 	var trace rpc.AutomationResult
@@ -776,18 +766,17 @@ triggers: {
 }
 }
 `
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(`def finding(event, args):
+	testutil.WriteText(t, filepath.Join(root.Dir, "pack.cue"), strings.ReplaceAll(pack, "$ROOT", root.Dir))
+	testutil.WriteText(t, filepath.Join(root.Dir, "hooks.star"), `def finding(event, args):
     if event.source != "scan" or event.trigger != "scan":
         fail("not a finding event")
     p = event.payload
     return [start_run(workflow=args["workflow"], key="sc-" + p["subject"], inputs={"signal": p["signal"], "subject": p["subject"]})]
-`), 0o600))
+`)
 	_, err := config.Load(root)
 	require.NoError(t, err)
-	c := controltest.Start(t, root, control.Options{})
-	var blocked domain.Ticket
-	c.Call(rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "stuck", Labels: []string{"blocked"}}, &blocked)
+	c := controltest.StartWith(t, root)
+	blocked := createTicket(t, c.Admin, rpc.CreateParams{Project: "js", Title: "stuck", Labels: []string{"blocked"}})
 	c.Clock.Advance(2 * time.Hour)
 	var runs []domain.Ticket
 	c.PassUntil(func() bool {
@@ -836,10 +825,10 @@ def state(input, args):
 desk_commands:
   state: {handler: hooks.star:state, args: {dir: /srv}}
 `
-	require.NoError(t, os.WriteFile(root.Config(), append(data, []byte(extra)...), 0o600))
+	testutil.WriteFile(t, root.Config(), append(data, []byte(extra)...), 0o600)
 	_, err = config.Load(root)
 	require.NoError(t, err)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 
 	guard := func(target string) rpc.GuardResult {
 		var r rpc.GuardResult
@@ -929,18 +918,18 @@ workflows: {
 }
 `
 	writePack := func(pack string) {
-		require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
+		testutil.WriteText(t, filepath.Join(root.Dir, "pack.cue"), strings.ReplaceAll(pack, "$ROOT", root.Dir))
 	}
 	writePack(packBase)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "signals.star"), []byte(`def issues(args):
+	testutil.WriteText(t, filepath.Join(root.Dir, "signals.star"), `def issues(args):
     found = {"#7": "open, no run", "8": "open, no run"}
     for t in tickets(label=args["label"], status="open"):
         found[t["title"]] = "from the store"
     return found
-`), 0o600))
+`)
 	_, err := config.Load(root)
 	require.NoError(t, err)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "issue", Vars: map[string]string{"issue": "8"}}, nil)
 	writePack(packBase + scan)
 	c.Call(rpc.MethodReload, struct{}{}, nil)
@@ -983,20 +972,19 @@ def handle(event, args):
     return []
 `)
 	pinCallbacks(t, root)
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &run)
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 1 }, "first step not created")
-	first := hookRun(t, c, run.Run.ID).Steps[0]
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "first step not created")
+	first := showRun(t, c.Admin, run.Run.ID).Steps[0]
 	// The deploy: callback source changes and the controller reloads.
 	path := filepath.Join(root.Dir, "hooks.star")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, append(data, []byte("# deployed\n")...), 0o600))
+	testutil.WriteFile(t, path, append(data, []byte("# deployed\n")...), 0o600)
 	c.Call(rpc.MethodReload, struct{}{}, nil)
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
 	runState := func() string {
-		f, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, run.Run.ID).Run)
+		f, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, run.Run.ID).Run)
 		require.NoError(t, err)
 		return f.State
 	}
@@ -1007,17 +995,16 @@ def handle(event, args):
 	assert.Equal(t, domain.RunNeedsHuman, runState())
 
 	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: run.Run.ID, Repin: true}, nil))
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 2 }, "repinned run did not create its second step")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 2 }, "repinned run did not create its second step")
 	assert.Equal(t, domain.RunRunning, runState())
-	var shown rpc.ShowResult
-	c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: run.Run.ID}, &shown)
+	shown := getTicket(t, c.Admin, run.Run.ID)
 	var repinned bool
 	for _, cm := range shown.Comments {
 		repinned = repinned || strings.Contains(cm.Body, "Repinned to the live callback manifest")
 	}
 	assert.True(t, repinned, "the repin is logged as a run comment")
-	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: hookRun(t, c, run.Run.ID).Steps[1].ID}, nil)
-	c.PassUntil(func() bool { return hookRun(t, c, run.Run.ID).Run.Status == domain.StatusClosed }, "repinned run did not finish")
+	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: showRun(t, c.Admin, run.Run.ID).Steps[1].ID}, nil)
+	c.PassUntil(func() bool { return showRun(t, c.Admin, run.Run.ID).Run.Status == domain.StatusClosed }, "repinned run did not finish")
 }
 
 // TestHookReadsComments: runs(key=, comments=True) and
@@ -1039,15 +1026,13 @@ def handle(event, args):
     }
     return [comment(ticket=event.payload["sink"], body=json.encode(seen))]
 `)
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Key: "task-1"}, &started)
-	c.PassUntil(func() bool { return len(hookRun(t, c, started.Run.ID).Steps) == 1 }, "start hook did not create work")
-	step := hookRun(t, c, started.Run.ID).Steps[0]
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Key: "task-1"})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, started.Run.ID).Steps) == 1 }, "start hook did not create work")
+	step := showRun(t, c.Admin, started.Run.ID).Steps[0]
 	c.Call(rpc.MethodCommentAdd, rpc.CommentParams{ID: step.ID, Body: "first"}, nil)
 	c.Call(rpc.MethodCommentAdd, rpc.CommentParams{ID: step.ID, Body: "PR https://example.test/pr/1"}, nil)
-	var sink domain.Ticket
-	c.Call(rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "sink"}, &sink)
+	sink := createTicket(t, c.Admin, rpc.CreateParams{Project: "js", Title: "sink"})
 
 	spoolPath := filepath.Join(root.Dir, "events.db")
 	spool, err := ingest.OpenSpool(t.Context(), spoolPath)

@@ -1,8 +1,6 @@
 package postgres_test
 
 import (
-	"database/sql"
-	"os"
 	"testing"
 	"time"
 
@@ -20,10 +18,7 @@ import (
 func TestMemoryEditsMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s, name := openNamed(t, postgres.Options{})
-	db, err := sql.Open("pgx", withDB(os.Getenv(dsnEnv), name))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := openRaw(t)
 
 	require.NoError(t, postgres.MigrateDownTo(ctx, db, 5))
 	for _, q := range []string{
@@ -32,7 +27,7 @@ func TestMemoryEditsMigrate(t *testing.T) {
 		`INSERT INTO memory_edits (id, learnings, pools, merged_at, created_at, path, before, existed)
 		 VALUES (5, '[]', '[]', 2000, 2000, 'memory/global.md', 'old text', 1)`,
 	} {
-		_, err = db.ExecContext(ctx, q)
+		_, err := db.ExecContext(ctx, q)
 		require.NoError(t, err, q)
 	}
 	require.NoError(t, postgres.Migrate(ctx, db))

@@ -12,6 +12,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,13 +40,12 @@ func TestPreflightQuarantine(t *testing.T) {
 	}
 	root, start := poolRootOpt(t, "1m", control.Options{Preflight: check})
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n    sandbox: {backend: bubblewrap, network: pasta, deny: [10.0.0.0/8], dns_check: example.com}\n  plain:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n", os.Args[0], root.Dir, root.Dir)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	status := func() rpc.PoolStatusResult {
-		var st rpc.PoolStatusResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
+		st := poolStatus(t, admin)
 		return st
 	}
 
@@ -60,11 +61,9 @@ func TestPreflightQuarantine(t *testing.T) {
 	assert.Equal(t, []string{"10.0.0.0/8"}, seen.Load().Sandbox.Deny, "deny reaches Preflight for its nft check")
 	assert.Equal(t, int32(1), opts.Load(), "dns_check adds WithDNSCheck")
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	assert.Empty(t, sessions, "no spawn while quarantined")
-	var esc []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Label: "needs-human"}, &esc))
+	esc := listTickets(t, admin, rpc.ListParams{Label: "needs-human"})
 	require.Len(t, esc, 1)
 	assert.Contains(t, esc[0].Body, "fix: install passt")
 
@@ -101,7 +100,7 @@ func TestPreflightSharedParallel(t *testing.T) {
 	}
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n", os.Args[0]) +
 		pool("a", "10.0.0.0/8") + pool("b", "10.0.0.0/8") + pool("c", "192.168.0.0/16")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	pass(t, root.Dir, 1)
@@ -109,8 +108,7 @@ func TestPreflightSharedParallel(t *testing.T) {
 	assert.Equal(t, int32(2), calls.Load(), "a and b share one check, c has its own")
 	assert.True(t, overlapped.Load(), "distinct checks run in parallel")
 	admin := dial(t, root.AdminSocket())
-	var st rpc.PoolStatusResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
+	st := poolStatus(t, admin)
 	for _, p := range []string{"a", "b", "c"} {
 		assert.Contains(t, st.Quarantined[p], "FAIL network.pasta: pasta not found", p)
 	}
@@ -139,11 +137,11 @@ workflows:
 // both.
 func TestNonPRWork(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(root.Config(), fmt.Appendf(nil, nonPRWorkYAML, os.Args[0], root.Dir), 0o600))
+	testutil.WriteFile(t, root.Config(), fmt.Appendf(nil, nonPRWorkYAML, os.Args[0], root.Dir), 0o600)
 	_, err := config.LoadFile(root.Config())
 	require.NoError(t, err)
 	outcome := filepath.Join(root.Dir, "outcome")
-	require.NoError(t, os.WriteFile(outcome, []byte("done\n"), 0o600))
+	testutil.WriteText(t, outcome, "done\n")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -163,7 +161,7 @@ func TestNonPRWork(t *testing.T) {
 
 	// A code change: outcome pr opens both steps; the fake agent closes
 	// them in turn (it keeps closing with pr, which later steps ignore).
-	require.NoError(t, os.WriteFile(outcome, []byte("pr\n"), 0o600))
+	testutil.WriteText(t, outcome, "pr\n")
 	r = startRun(t, admin, rpc.RunStartParams{Workflow: "pr-work", Vars: map[string]string{"task": "fix a bug"}, Key: "pr"})
 	passEventually(t, root.Dir, finished(r.Run.ID), "run with outcome pr did not finish")
 	got = showRun(t, admin, r.Run.ID)

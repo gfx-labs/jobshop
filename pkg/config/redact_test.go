@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,15 +12,14 @@ import (
 // one off, and bad rules fail the load naming the rule.
 func TestRedactRules(t *testing.T) {
 	tok := "acme" + "_" + strings.Repeat("Zq8", 10) + "x9"
-	c, err := Parse([]byte(`redact:
+	c := MustParseConfig(t, `redact:
   rules:
     - id: acme-token
       description: ACME internal token
       regex: '\bacme_[A-Za-z0-9]{32}\b'
       keywords: [acme_]
   disabled_rules: [generic-api-key]
-`))
-	require.NoError(t, err)
+`)
 	sc := c.Redact.Scanner()
 	got := sc.Find("x " + tok)
 	require.Len(t, got, 1)
@@ -46,10 +44,7 @@ func TestRedactRules(t *testing.T) {
 
 // TestRedactNotInPacks: redact is host-only, like identities.
 func TestRedactNotInPacks(t *testing.T) {
-	dir := t.TempDir()
-	writePack(t, dir, `redact: disabled_rules: ["generic-api-key"]`, "")
-	cfgPath := filepath.Join(dir, FileName)
-	_, err := LoadFile(cfgPath)
+	_, err := loadPack(t, t.TempDir(), `redact: disabled_rules: ["generic-api-key"]`, "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redact")
 }

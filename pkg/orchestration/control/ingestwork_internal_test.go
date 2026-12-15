@@ -23,6 +23,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,9 +39,7 @@ func workerController(t *testing.T, hooks []config.AdmissionHook, edit func(*con
 	if edit != nil {
 		edit(&cfg.Ingest)
 	}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.started = c.now()
 	return c, clk
 }
@@ -249,7 +248,7 @@ func intakeController(t *testing.T, hook string) (*Controller, *fakeLinear) {
 	t.Helper()
 	c, _, _ := subController(t)
 	tokFile := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(tokFile, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"ENG"}}}
 	cfg.Workflows = map[string]config.Workflow{"lw": {
@@ -260,9 +259,7 @@ func intakeController(t *testing.T, hook string) (*Controller, *fakeLinear) {
 	if hook != "" {
 		cfg.Hooks = []config.Hook{{On: config.HookIntake, Command: hook}}
 	}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
 	f := &fakeLinear{}
 	c.linearURL = f.serve(t).URL
@@ -279,8 +276,7 @@ func startLinearRun(t *testing.T, c *Controller) error {
 
 func runCount(t *testing.T, c *Controller) int {
 	t.Helper()
-	rs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
+	rs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 	return len(rs)
 }
 
@@ -291,8 +287,7 @@ func TestIntakeNoHookAllows(t *testing.T) {
 	assert.Equal(t, 1, runCount(t, c))
 	assert.Zero(t, f.reads, "no hook: the issue is not read")
 	assert.Equal(t, 1, f.titles, "the run title is read")
-	rs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
+	rs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 	require.Len(t, rs, 1)
 	assert.Equal(t, "Fix login", rs[0].Title, "the run is titled with the issue's title")
 	assert.Equal(t, "ENG-5", metaString(rs[0].Meta, "linear", "issue"), "the reference stays in meta")
@@ -340,8 +335,7 @@ func TestIntakeDeny(t *testing.T) {
 			require.Len(t, items, 1)
 			assert.Equal(t, "ENG-5", items[0].Ref)
 			if name == "ask" {
-				q, err := c.store.Get(t.Context(), items[0].ID)
-				require.NoError(t, err)
+				q := mustGet(t, c, items[0].ID)
 				assert.Contains(t, q.Labels, questionLabel)
 			}
 
@@ -351,8 +345,7 @@ func TestIntakeDeny(t *testing.T) {
 			items, err = c.attentionItems(t.Context(), c.config())
 			require.NoError(t, err)
 			require.Len(t, items, 1)
-			_, err = store.Close(t.Context(), c.store, "admin", items[0].ID, nil, "done")
-			require.NoError(t, err)
+			mustClose(t, c, "admin", items[0].ID, "done")
 			require.NoError(t, startLinearRun(t, c))
 			assert.Equal(t, 1, runCount(t, c))
 		})
@@ -376,9 +369,7 @@ func admissionController(t *testing.T, hooks []config.AdmissionHook, intake ...s
 	for _, cmd := range intake {
 		cfg.Hooks = append(cfg.Hooks, config.Hook{On: config.HookIntake, Command: cmd})
 	}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	return c, clk
 }
 
@@ -486,8 +477,7 @@ func TestAdmissionAskHumanHolds(t *testing.T) {
 	it := putInbox(t, c, domain.InboxItem{RepoOrTeam: "acme/app", Number: 7, Actor: "mallory"})
 	got, _ := admitOne(t, c, it.ID)
 	assert.Equal(t, domain.InboxHeld, got.State)
-	ts, err := c.store.List(t.Context(), store.Filter{MetaPack: hookMetaPack, MetaKey: "key", MetaValue: "admission/d1"})
-	require.NoError(t, err)
+	ts := mustList(t, c, store.Filter{MetaPack: hookMetaPack, MetaKey: "key", MetaValue: "admission/d1"})
 	require.Len(t, ts, 1)
 	assert.Contains(t, ts[0].Labels, needsHumanLabel)
 	assert.Contains(t, ts[0].Body, "unsure")
@@ -515,11 +505,9 @@ func TestAdmissionHeldReleased(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, domain.InboxHeld, got.State)
 
-			ts, err := c.store.List(t.Context(), store.Filter{MetaPack: hookMetaPack, MetaKey: "key", MetaValue: "admission/d1"})
-			require.NoError(t, err)
+			ts := mustList(t, c, store.Filter{MetaPack: hookMetaPack, MetaKey: "key", MetaValue: "admission/d1"})
 			require.Len(t, ts, 1)
-			_, err = store.Close(t.Context(), c.store, "human", ts[0].ID, nil, tc.resolution)
-			require.NoError(t, err)
+			mustClose(t, c, "human", ts[0].ID, tc.resolution)
 
 			require.NoError(t, c.releaseAnswered(t.Context()))
 			got, err = ingest.InboxGet(t.Context(), c.store, it.ID)
@@ -631,7 +619,7 @@ func TestAdmissionURLSignature(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	secret := []byte("topsecret")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "sec"), append(secret, '\n'), 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, "sec"), append(secret, '\n'), 0o600)
 	var deliveries []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -669,7 +657,7 @@ func TestAdmissionURLSignature(t *testing.T) {
 	assert.Equal(t, []string{"d1"}, deliveries)
 
 	// A wrong secret is refused by the server, which denies under fail.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "sec"), []byte("other"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "sec"), "other")
 	it2 := putInbox(t, c, domain.InboxItem{DeliveryID: "d2"})
 	got, rs := admitOne(t, c, it2.ID)
 	assert.Equal(t, domain.InboxDenied, got.State)

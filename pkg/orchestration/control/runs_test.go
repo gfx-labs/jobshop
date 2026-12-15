@@ -16,8 +16,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -33,14 +35,12 @@ func runRoot(t *testing.T) *rpc.Client {
 func runRootLease(t *testing.T, lease string, clk clock.Clock) *rpc.Client {
 	t.Helper()
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js") // short path for the unix socket
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "impl.md"), []byte("Implement #{{.issue}} in {{.repo}}.\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	testutil.WriteText(t, filepath.Join(pack, "prompts", "impl.md"), "Implement #{{.issue}} in {{.repo}}.\n")
+	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {repo: "/src", review_pool: "refinery", dev_pool: "refinery"}
@@ -189,11 +189,11 @@ func runRootLease(t *testing.T, lease string, clk clock.Clock) *rpc.Client {
 		}
 	}
 }
-`), 0o600))
+`)
 	// A second pack instance's pool: a run var naming it fails the start (#880).
 	other := filepath.Join(dir, "ox")
 	require.NoError(t, os.MkdirAll(other, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ox.cue"), fmt.Appendf(nil, `packs: ox: {path: "ox", prefix: "", pools: "ox-dev": {project: "js", agent: "fake", max_sessions: 0, dir: %q}}`, dir), 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, "ox.cue"), fmt.Appendf(nil, `packs: ox: {path: "ox", prefix: "", pools: "ox-dev": {project: "js", agent: "fake", max_sessions: 0, dir: %q}}`, dir), 0o600)
 	cfg := fmt.Sprintf(`pack: pack.cue
 lease: %q
 resources:
@@ -210,7 +210,7 @@ pools:
   dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
   refinery: {project: js, agent: fake, max_sessions: 0, dir: %q}
 `, lease, os.Args[0], dir, dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
@@ -626,13 +626,11 @@ func TestSelfdevDrill(t *testing.T) {
 func selfdevRoot(t *testing.T) *rpc.Client {
 	t.Helper()
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js") // short path for the unix socket
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(dir, "pack")
 	require.NoError(t, os.MkdirAll(pack, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pack: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pack: {
 	path:   "pack"
 	prefix: ""
 	let V = vars
@@ -706,9 +704,9 @@ func selfdevRoot(t *testing.T) *rpc.Client {
 		}
 	}
 }
-`), 0o600))
+`)
 	cfg := fmt.Sprintf("pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: %q}}\n", os.Args[0])
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()

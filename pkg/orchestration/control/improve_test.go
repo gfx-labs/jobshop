@@ -13,8 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -79,10 +80,10 @@ func TestImprovementSession(t *testing.T) {
 		if name == "pack.cue" {
 			path = filepath.Join(root.Dir, name)
 		}
-		require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(body, "$CHECKOUT", repo)), 0o600))
+		testutil.WriteText(t, path, strings.ReplaceAll(body, "$CHECKOUT", repo))
 	}
 	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n", os.Args[0])
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	ctx := t.Context()

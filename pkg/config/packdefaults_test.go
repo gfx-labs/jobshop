@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,18 +25,16 @@ const routedPack = `
 }
 `
 
+const routedInstances = `packs: gh: #Pack
+packs: gz: #Pack & {prefix: "gz-"}`
+
 func loadRouted(t *testing.T, instances string) *Config {
 	t.Helper()
-	dir := t.TempDir()
-	writePack(t, dir, routedPack+instances, "")
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
-	return c
+	return mustLoadPack(t, t.TempDir(), routedPack+instances, "")
 }
 
 func TestPackDefaultPrefix(t *testing.T) {
-	c := loadRouted(t, `packs: gh: #Pack
-packs: gz: #Pack & {prefix: "gz-"}`)
+	c := loadRouted(t, routedInstances)
 	for _, tc := range []struct{ workflow, want string }{
 		{"pr-work", "dev"},
 		{"gz-pr-work", "gz-dev"},
@@ -60,8 +57,7 @@ packs: gz: #Pack & {prefix: "gz-"}`)
 }
 
 func TestCheckInstancePool(t *testing.T) {
-	c := loadRouted(t, `packs: gh: #Pack
-packs: gz: #Pack & {prefix: "gz-"}`)
+	c := loadRouted(t, routedInstances)
 	require.NoError(t, c.CheckInstancePool("gz-pr-work", "gz-dev"))
 	require.NoError(t, c.CheckInstancePool("pr-work", "dev-sonnet"))
 	require.NoError(t, c.CheckInstancePool("gz-pr-work", "host-pool"))

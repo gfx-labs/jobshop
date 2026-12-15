@@ -3,13 +3,13 @@ package control
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -21,7 +21,7 @@ func TestOperatorGrant(t *testing.T) {
 	// A prefixed repo instance and an operator chat pool with admin grants.
 	packs := t.TempDir()
 	packFile := filepath.Join(packs, "pack.cue")
-	require.NoError(t, os.WriteFile(packFile, []byte(`packs: {
+	testutil.WriteText(t, packFile, `packs: {
   gh: {
     path: "."
     prefix: "acphost-"
@@ -45,7 +45,7 @@ func TestOperatorGrant(t *testing.T) {
     }
   }
 }
-`), 0o600))
+`)
 	c, _ := rulesController(t, fmt.Sprintf(`projects:
   js: {}
 agents:

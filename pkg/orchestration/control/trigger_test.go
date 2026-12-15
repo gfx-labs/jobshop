@@ -14,7 +14,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,10 +34,10 @@ agents:
 pools:
   dev:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
   plan:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
 triggers:
   replan:
     when:
@@ -67,18 +69,13 @@ func triggerController(t *testing.T, root config.Root, clk *clock.Fake) func() {
 
 func TestTriggers(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, triggerYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, triggerYAML)
 	clk := newClock()
 	stop := triggerController(t, root, clk)
 
 	admin := dial(t, root.AdminSocket())
 	byTrigger := func(name string) []domain.Ticket {
-		var all []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{}, &all))
+		all := listTickets(t, admin, rpc.ListParams{})
 		var out []domain.Ticket
 		for _, tk := range all {
 			if string(tk.Meta) == `{"trigger":{"name":"`+name+`"}}` {
@@ -159,7 +156,7 @@ agents:
 pools:
   dev:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
 triggers:
   red:
     when:
@@ -171,23 +168,17 @@ triggers:
 
 func TestTriggerCheck(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, checkYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, checkYAML)
 	clk := newClock()
 	stop := triggerController(t, root, clk)
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	list := func() []domain.Ticket {
-		var all []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{}, &all))
-		return all
+		return listTickets(t, admin, rpc.ListParams{})
 	}
 	settle := func() { pass(t, root.Dir, 3) }
 	setSHA := func(s string) {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "sha"), []byte(s+"\n"), 0o600))
+		testutil.WriteText(t, filepath.Join(root.Dir, "sha"), s+"\n")
 	}
 
 	settle()
@@ -216,11 +207,7 @@ func TestTriggerCheck(t *testing.T) {
 // selfdev loop does and checks that trace links all of it.
 func TestTicketTrace(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, triggerYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, triggerYAML)
 	clk := newClock()
 	stop := triggerController(t, root, clk)
 	defer stop()
@@ -229,8 +216,7 @@ func TestTicketTrace(t *testing.T) {
 
 	var plan domain.Ticket
 	passUntil(t, root.Dir, func() bool {
-		var l []domain.Ticket
-		require.NoError(t, admin.Call(ctx, rpc.MethodTicketList, rpc.ListParams{Pool: "plan"}, &l))
+		l := listTickets(t, admin, rpc.ListParams{Pool: "plan"})
 		if len(l) == 0 {
 			return false
 		}
@@ -239,8 +225,7 @@ func TestTicketTrace(t *testing.T) {
 	}, "plan ticket filed")
 
 	// Planner session claims the plan ticket and files a dev ticket.
-	var ps rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "fake", Pool: "plan"}, &ps))
+	ps := newSession(t, admin, rpc.SessionNewParams{Agent: "fake", Pool: "plan"})
 	p := dial(t, ps.Socket)
 	require.NoError(t, p.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: plan.ID}, nil))
 	var dev domain.Ticket
@@ -254,8 +239,7 @@ func TestTicketTrace(t *testing.T) {
 	require.NoError(t, p.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "later", Pool: "dev"}, nil))
 
 	// Dev session claims it and records the PR.
-	var ds rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "fake", Pool: "dev"}, &ds))
+	ds := newSession(t, admin, rpc.SessionNewParams{Agent: "fake", Pool: "dev"})
 	d := dial(t, ds.Socket)
 	require.NoError(t, d.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: dev.ID}, nil))
 	require.NoError(t, d.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{Body: "PR https://github.com/gfx-labs/jobshop/pull/71 head abc"}, nil))
@@ -291,7 +275,7 @@ agents:
 pools:
   dev:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
 workflows:
   fix:
     vars: [sha]
@@ -310,11 +294,7 @@ triggers:
 // A check trigger with run: starts one run per check output.
 func TestTriggerRun(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, runTriggerYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, runTriggerYAML)
 	clk := newClock()
 	stop := triggerController(t, root, clk)
 	defer stop()
@@ -326,13 +306,12 @@ func TestTriggerRun(t *testing.T) {
 	}
 	settle := func() { pass(t, root.Dir, 3) }
 	setSHA := func(s string) {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "sha"), []byte(s+"\nextra\n"), 0o600))
+		testutil.WriteText(t, filepath.Join(root.Dir, "sha"), s+"\nextra\n")
 	}
 
 	setSHA("abc")
 	passUntil(t, root.Dir, func() bool { return len(runs()) == 1 }, "trigger")
-	var r rpc.RunResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunShow, rpc.IDParams{ID: runs()[0].ID}, &r))
+	r := showRun(t, admin, runs()[0].ID)
 	assert.Contains(t, string(r.Run.Meta), `"key":"red/abc`)
 	require.Len(t, r.Steps, 1)
 	assert.Equal(t, "Fix abc", r.Steps[0].Title, "first line of the output")
@@ -358,7 +337,7 @@ agents:
 pools:
   learn:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
 workflows:
   curate:
     steps:
@@ -377,11 +356,7 @@ triggers:
 // after the run closes counts only learnings newer than that run.
 func TestTriggerLearnings(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, curateTriggerYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, curateTriggerYAML)
 	clk := newClock()
 	stop := triggerController(t, root, clk)
 	defer stop()
@@ -424,7 +399,7 @@ agents:
 pools:
   learn:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
 learnings:
   kinds: [friction, "review-*"]
 workflows:
@@ -445,11 +420,7 @@ triggers:
 // do not fire it. learnings.kinds admits custom and glob kinds.
 func TestTriggerLearningsFiltered(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, scopedCurateYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, scopedCurateYAML)
 	stop := triggerController(t, root, newClock())
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -461,7 +432,7 @@ func TestTriggerLearningsFiltered(t *testing.T) {
 	learn := func(kind, scope string) error {
 		return admin.Call(t.Context(), rpc.MethodLearnAdd, rpc.LearnParams{Kind: kind, Summary: kind + " " + scope, Scope: scope}, nil)
 	}
-	err = learn("blocker", "global")
+	err := learn("blocker", "global")
 	require.ErrorContains(t, err, "friction, review-*", "unlisted kind names the patterns")
 	require.ErrorIs(t, learn("workaround", "global"), domain.ErrInvalid, "set kinds replace the defaults")
 	require.NoError(t, learn("correction", "repo:acme/widget"), "the controller's kinds stay allowed")
@@ -483,10 +454,10 @@ agents:
 pools:
   dev:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
   plan:
     agent: fake
-    dir: %[1]q
+    dir: "$ROOT"
 triggers:
   replan:
     when:
@@ -504,11 +475,7 @@ triggers:
 // the wait to the plain cooldown (JOB-229).
 func TestTriggerCooldownMax(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, backoffYAML, dir), 0o600))
-	root := config.Root{Dir: dir}
+	root := controltest.NewRoot(t, backoffYAML)
 	clk := newClock()
 	stop := triggerController(t, root, clk)
 	defer stop()
@@ -571,14 +538,13 @@ func TestTriggerCheckOutsideTick(t *testing.T) {
     when: {check: "true"}
     ticket: {title: fast-fired, pool: dev}
 `, fifo))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	titles := func() []string {
 		t.Helper()
-		var ts []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindTask}, &ts))
+		ts := listTickets(t, admin, rpc.ListParams{Kind: domain.KindTask})
 		var out []string
 		for _, tk := range ts {
 			out = append(out, tk.Title)
@@ -632,7 +598,7 @@ func TestTriggerCheckRunsOnce(t *testing.T) {
     when: {check: "echo x >> %s; read x < %s; exit 1", check_timeout: 5m}
     ticket: {title: never, pool: dev}
 `, runs, fifo))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 

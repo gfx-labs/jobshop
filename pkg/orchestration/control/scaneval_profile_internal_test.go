@@ -23,6 +23,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // Opt-in profile of scan evaluation on a copy of a real database (#1412).
@@ -267,7 +268,7 @@ func openProfileController(t *testing.T, dbPath, cfgPath, sessionsDir string) *C
 	rootDir := t.TempDir()
 	raw, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(rootDir, config.FileName), raw, 0o600))
+	testutil.WriteFile(t, filepath.Join(rootDir, config.FileName), raw, 0o600)
 	require.NoError(t, os.Symlink(sessionsDir, filepath.Join(rootDir, "sessions")))
 	root := config.Root{Dir: rootDir}
 	cfg, err := config.Load(root)
@@ -319,7 +320,7 @@ func TestScanEvalProfileFixture(t *testing.T) {
 	t.Parallel()
 	c, _, _ := scanController(t)
 	for range 3 {
-		mkTicket(t, c, store.NewTicket{Title: "x", Pool: "dev"})
+		devTask(t, c, "x")
 	}
 	var out strings.Builder
 	profileScanEval(t, c, 2, &out)

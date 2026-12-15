@@ -1,10 +1,8 @@
 package postgres_test
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -22,13 +20,10 @@ import (
 func TestInboxMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s, name := openNamed(t, postgres.Options{})
-	db, err := sql.Open("pgx", withDB(os.Getenv(dsnEnv), name))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	s, db := openRaw(t)
 
 	require.NoError(t, postgres.MigrateDownTo(ctx, db, 7))
-	_, err = db.ExecContext(ctx, `INSERT INTO inbox (id, source, delivery_id, kind, received_at, payload, admitted, state, hook_results, holder, lease_until, attempts, updated_at, natural_key)
+	_, err := db.ExecContext(ctx, `INSERT INTO inbox (id, source, delivery_id, kind, received_at, payload, admitted, state, hook_results, holder, lease_until, attempts, updated_at, natural_key)
 		VALUES (40, 'github', 'd40', 'issue_comment', 5000, '{"x":1}', '{"ok":true}', 'admitted', '[{"name":"h"}]', 'w', 9000, 2, 6000, 'nk')`)
 	require.NoError(t, err)
 	require.NoError(t, postgres.Migrate(ctx, db))

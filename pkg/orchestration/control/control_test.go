@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -19,30 +18,78 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// startAdmin keeps the real clock for tests that exercise wall-time filters.
+func startAdmin(t *testing.T, root config.Root) *rpc.Client {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-done)
+	})
+	return dial(t, root.AdminSocket())
+}
+
+func createTicket(t *testing.T, client *rpc.Client, p rpc.CreateParams) domain.Ticket {
+	t.Helper()
+	var ticket domain.Ticket
+	require.NoError(t, client.Call(t.Context(), rpc.MethodTicketCreate, p, &ticket))
+	return ticket
+}
+
+func getTicket(t *testing.T, client *rpc.Client, id string) rpc.ShowResult {
+	t.Helper()
+	var r rpc.ShowResult
+	require.NoError(t, client.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &r))
+	return r
+}
+
+func listTickets(t *testing.T, client *rpc.Client, params rpc.ListParams) []domain.Ticket {
+	t.Helper()
+	var tickets []domain.Ticket
+	require.NoError(t, client.Call(t.Context(), rpc.MethodTicketList, params, &tickets))
+	return tickets
+}
+
+func sessionTickets(t *testing.T, client *rpc.Client) []domain.Ticket {
+	t.Helper()
+	return listTickets(t, client, rpc.ListParams{Kind: domain.KindSession})
+}
+
+func listSessions(t *testing.T, client *rpc.Client, params rpc.SessionListParams) []rpc.SessionInfo {
+	t.Helper()
+	var sessions []rpc.SessionInfo
+	require.NoError(t, client.Call(t.Context(), rpc.MethodSessionList, params, &sessions))
+	return sessions
+}
+
+func newSession(t *testing.T, client *rpc.Client, params rpc.SessionNewParams) rpc.SessionNewResult {
+	t.Helper()
+	var session rpc.SessionNewResult
+	require.NoError(t, client.Call(t.Context(), rpc.MethodSessionNew, params, &session))
+	return session
+}
+
+func poolStatus(t *testing.T, client *rpc.Client) rpc.PoolStatusResult {
+	t.Helper()
+	var status rpc.PoolStatusResult
+	require.NoError(t, client.Call(t.Context(), rpc.MethodPoolList, nil, &status))
+	return status
+}
+
 // TestSessionScope drives a real controller over its sockets: a session can
 // only act as itself, and closing the session frees its claims.
 func TestSessionScope(t *testing.T) {
 	t.Parallel()
-	// Short path: unix socket paths are limited to 108 bytes.
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\n"), 0o600))
-	root := config.Root{Dir: dir}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-
-	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 
 	s := dial(t, sess.Socket)
-	err = s.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{Holder: "someone-else"}, nil)
+	err := s.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{Holder: "someone-else"}, nil)
 	assert.ErrorIs(t, err, rpc.ErrForbidden)
 	err = s.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "x", Holder: sess.Ticket.ID}, nil)
 	assert.ErrorIs(t, err, rpc.ErrForbidden, "sessions cannot assign")
@@ -54,15 +101,11 @@ func TestSessionScope(t *testing.T) {
 	err = s.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{}, &cl)
 	require.NoError(t, err, "claim --next resumes held work")
 
-	var follow domain.Ticket
-	require.NoError(t, s.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "follow-up"}, &follow))
+	follow := createTicket(t, s, rpc.CreateParams{Title: "follow-up"})
 	assert.Equal(t, "dev", follow.Pool, "a session's task with no pool goes to its own pool")
 
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: sess.Ticket.ID}, nil))
-	var got domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: task.ID}, &struct {
-		Ticket *domain.Ticket `json:"ticket"`
-	}{&got}))
+	got := getTicket(t, admin, task.ID).Ticket
 	assert.Equal(t, domain.StatusOpen, got.Status, "closing a session releases its claims")
 	_, err = os.Stat(sess.Socket)
 	assert.ErrorIs(t, err, os.ErrNotExist, "session socket is removed")
@@ -86,53 +129,6 @@ func dial(t *testing.T, path string) *rpc.Client {
 	return c
 }
 
-// TestSessionListEnded filters closed sessions by resolution and close time,
-// the one-command evidence the gasserver runbook uses.
-func TestSessionListEnded(t *testing.T) {
-	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\n"), 0o600))
-	root := config.Root{Dir: dir}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-
-	admin := dial(t, root.AdminSocket())
-	newSess := func(resolution string) string {
-		var s rpc.SessionNewResult
-		require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &s))
-		if resolution != "" {
-			require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: s.Ticket.ID, Resolution: resolution}, nil))
-		}
-		return s.Ticket.ID
-	}
-	crashed := newSess("crashed")
-	newSess("done")
-	newSess("")
-
-	ids := func(p rpc.SessionListParams) []string {
-		var infos []rpc.SessionInfo
-		require.NoError(t, admin.Call(ctx, rpc.MethodSessionList, p, &infos))
-		out := []string{}
-		for _, i := range infos {
-			out = append(out, i.ID)
-		}
-		return out
-	}
-	assert.Equal(t, []string{crashed}, ids(rpc.SessionListParams{State: "crashed"}))
-	assert.Equal(t, []string{crashed}, ids(rpc.SessionListParams{State: "crashed", Since: time.Hour}))
-	assert.Len(t, ids(rpc.SessionListParams{Since: time.Hour}), 2, "closed sessions only")
-	assert.Empty(t, ids(rpc.SessionListParams{State: "crashed", Since: time.Nanosecond}))
-	assert.Len(t, ids(rpc.SessionListParams{All: true}), 3)
-
-	err = admin.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{Since: -time.Hour}, nil)
-	assert.ErrorIs(t, err, domain.ErrInvalid)
-}
-
 // Session lists have no cursor, so old history must not hide newer chats.
 func TestSessionListBeyondDefaultPage(t *testing.T) {
 	t.Parallel()
@@ -150,11 +146,9 @@ func TestSessionListBeyondDefaultPage(t *testing.T) {
 		_, err := st.Apply(t.Context(), "test", g)
 		require.NoError(t, err)
 	})
-	c := controltest.Start(t, root, control.Options{})
-	var newest rpc.SessionNewResult
-	c.Call(rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &newest)
-	var sessions []rpc.SessionInfo
-	c.Call(rpc.MethodSessionList, rpc.SessionListParams{All: true}, &sessions)
+	c := controltest.StartWith(t, root)
+	newest := newSession(t, c.Admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
+	sessions := listSessions(t, c.Admin, rpc.SessionListParams{All: true})
 	require.Len(t, sessions, store.DefaultLimit+1)
 	ids := make([]string, 0, len(sessions))
 	for _, session := range sessions {
@@ -166,21 +160,11 @@ func TestSessionListBeyondDefaultPage(t *testing.T) {
 // TestMetaPacks checks that meta keys must be built-in or listed packs.
 func TestMetaPacks(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\nmeta_packs: [gx]\n"), 0o600))
-	root := config.Root{Dir: dir}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-
-	admin := dial(t, root.AdminSocket())
-	var tk domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Meta: []byte(`{"github":{"n":1},"gx":{}}`)}, &tk))
-	err = admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Meta: []byte(`{"gihtub":{}}`)}, nil)
+	root := controltest.NewRoot(t, "projects:\n  js: {}\nmeta_packs: [gx]\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
+	tk := createTicket(t, admin, rpc.CreateParams{Title: "a", Meta: []byte(`{"github":{"n":1},"gx":{}}`)})
+	err := admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Meta: []byte(`{"gihtub":{}}`)}, nil)
 	require.ErrorContains(t, err, "unknown pack")
 	err = admin.Call(ctx, rpc.MethodTicketUpdate, rpc.UpdateParams{ID: tk.ID, Meta: []byte(`{"nope":{}}`)}, nil)
 	require.ErrorContains(t, err, "unknown pack")
@@ -190,38 +174,27 @@ func TestMetaPacks(t *testing.T) {
 // and history records it; a session socket cannot.
 func TestMetaActor(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\n"), 0o600))
-	root := config.Root{Dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-
-	admin := dial(t, root.AdminSocket())
+	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
 	actx := rpc.WithActor(ctx, "desk:alice")
 	var task domain.Ticket
 	require.NoError(t, admin.Call(actx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
 	assert.Equal(t, "desk:alice", task.CreatedBy)
 	require.NoError(t, admin.Call(actx, rpc.MethodCommentAdd, rpc.CommentParams{ID: task.ID, Body: "hi"}, nil))
-	var plain domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "u", Pool: "dev"}, &plain))
+	plain := createTicket(t, admin, rpc.CreateParams{Title: "u", Pool: "dev"})
 	assert.Equal(t, "admin", plain.CreatedBy, "no actor: unchanged")
 
-	var show rpc.ShowResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: task.ID}, &show))
+	show := getTicket(t, admin, task.ID)
 	require.NotEmpty(t, show.History)
 	assert.Equal(t, "desk:alice", show.History[0].Actor)
 	require.Len(t, show.Comments, 1)
 	assert.Equal(t, "desk:alice", show.Comments[0].Author)
 
-	err = admin.Call(rpc.WithActor(ctx, "bad\x00name"), rpc.MethodWhoami, struct{}{}, nil)
+	err := admin.Call(rpc.WithActor(ctx, "bad\x00name"), rpc.MethodWhoami, struct{}{}, nil)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	s := dial(t, sess.Socket)
 	err = s.Call(rpc.WithActor(ctx, "desk:alice"), rpc.MethodWhoami, struct{}{}, nil)
 	require.ErrorIs(t, err, rpc.ErrForbidden, "a session socket cannot set the actor")
@@ -239,8 +212,7 @@ func TestTicketListFilters(t *testing.T) {
 
 	list := func(p rpc.ListParams) []string {
 		t.Helper()
-		var ts []domain.Ticket
-		require.NoError(t, admin.Call(ctx, rpc.MethodTicketList, p, &ts))
+		ts := listTickets(t, admin, p)
 		out := make([]string, len(ts))
 		for i, tk := range ts {
 			out[i] = tk.ID
@@ -265,16 +237,9 @@ func TestTicketListFilters(t *testing.T) {
 // clears (#577). A later report opens a new one.
 func TestTicketUpsert(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\n"), 0o600))
-	root := config.Root{Dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-	admin := dial(t, root.AdminSocket())
+	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
 
 	up := func(p rpc.UpsertParams) rpc.UpsertResult {
 		t.Helper()
@@ -310,7 +275,7 @@ func TestTicketUpsert(t *testing.T) {
 	assert.Equal(t, "created", next.Op)
 	assert.NotEqual(t, first.Ticket.ID, next.Ticket.ID)
 
-	err = admin.Call(ctx, rpc.MethodTicketUpsert, rpc.UpsertParams{Key: "k"}, nil)
+	err := admin.Call(ctx, rpc.MethodTicketUpsert, rpc.UpsertParams{Key: "k"}, nil)
 	require.ErrorContains(t, err, "needs a title")
 }
 
@@ -330,7 +295,7 @@ func TestTicketGraph(t *testing.T) {
 		_, err := st.Apply(t.Context(), "test", g)
 		require.NoError(t, err)
 	})
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	ctx := t.Context()
 	create := func(p rpc.CreateParams) domain.Ticket {
 		t.Helper()
@@ -396,7 +361,7 @@ workflows:
         run: 'true'
         title: 'Route review of oku-trade/trade#{{.subject}}'
 `)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	ctx := t.Context()
 	var run rpc.RunResult
 	require.NoError(t, c.Admin.Call(ctx, rpc.MethodRunStart, rpc.RunStartParams{
@@ -427,7 +392,7 @@ workflows:
 func TestTicketGraphWhole(t *testing.T) {
 	t.Parallel()
 	root := controltest.NewRoot(t, "default_project: js\nprojects:\n  js: {}\n  ox: {}\n")
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	ctx := t.Context()
 	create := func(by string, p rpc.CreateParams) domain.Ticket {
 		t.Helper()

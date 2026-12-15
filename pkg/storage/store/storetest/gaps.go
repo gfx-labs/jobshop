@@ -76,12 +76,10 @@ func testReopenReady(t *testing.T, s store.Store, _ *Clock) {
 	}
 	_, err := s.Apply(ctx, "test", store.Graph{Tickets: []store.NewTicket{run, step}})
 	require.NoError(t, err)
-	_, cl, err := s.Claim(ctx, "js-st", "s1", lease)
-	require.NoError(t, err)
+	cl := claimTicket(t, s, "js-st", "s1")
 	_, err = store.Close(ctx, s, "s1", "js-st", &cl, "done")
 	require.NoError(t, err)
-	_, err = store.Close(ctx, s, "test", "js-run", nil, "done")
-	require.NoError(t, err)
+	closeDone(t, s, "js-run")
 
 	r, err := store.Reopen(ctx, s, "test", "js-run")
 	require.NoError(t, err)
@@ -116,22 +114,14 @@ func testTracksDoesNotGate(t *testing.T, s store.Store, _ *Clock) {
 
 // testListMoreFilters: Holder, ParentID, PoolNotIn and Statuses.
 func testListMoreFilters(t *testing.T, s store.Store, _ *Clock) {
-	ctx := t.Context()
 	parent := task(t, s, "parent", "")
 	kid := task(t, s, "kid", "dev", func(n *store.NewTicket) { n.ParentID = parent.ID })
-	held := task(t, s, "held", "ops", func(n *store.NewTicket) { n.Holder = "s1" })
+	held := task(t, s, "held", "ops", withHolder("s1"))
 	done := task(t, s, "done", "ops")
-	_, err := store.Close(ctx, s, "test", done.ID, nil, "done")
-	require.NoError(t, err)
-	_, _, err = s.Claim(ctx, kid.ID, "s2", lease)
-	require.NoError(t, err)
+	closeDone(t, s, done.ID)
+	claimTicket(t, s, kid.ID, "s2")
 
-	list := func(f store.Filter) []string {
-		t.Helper()
-		l, err := s.List(ctx, f)
-		require.NoError(t, err)
-		return ids(l)
-	}
+	list := listIDs(t, s)
 	assert.Equal(t, []string{held.ID}, list(store.Filter{Holder: "s1"}))
 	assert.Equal(t, []string{kid.ID}, list(store.Filter{Holder: "s2"}))
 	assert.Equal(t, []string{kid.ID}, list(store.Filter{ParentID: parent.ID}))

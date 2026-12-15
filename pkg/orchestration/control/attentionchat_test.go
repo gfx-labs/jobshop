@@ -13,7 +13,9 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,17 +25,16 @@ import (
 // attention.prestart_max 1.
 func prestartRoot(t *testing.T) (config.Root, func() func()) {
 	root, start := poolRoot(t, "1m")
-	b, err := os.ReadFile(filepath.Join(root.Dir, config.FileName))
+	b, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
 	cfg := string(b) + "  operator:\n    project: js\n    agent: fake\n    type: chat\n    max_sessions: 3\n    dir: " + root.Dir + "\nattention:\n  prestart_max: 1\n"
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	return root, start
 }
 
 func attentionSessions(t *testing.T, admin *rpc.Client) map[string]domain.Ticket {
 	t.Helper()
-	var all []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &all))
+	all := sessionTickets(t, admin)
 	out := map[string]domain.Ticket{}
 	for _, s := range all {
 		f, err := domain.DecodeFields[domain.SessionFields](s)
@@ -111,8 +112,7 @@ func TestAttentionPrestart(t *testing.T) {
 	f, err = domain.DecodeFields[domain.SessionFields](getTicket(t, admin, s1.ID).Ticket)
 	require.NoError(t, err)
 	assert.False(t, f.ReadOnly)
-	var made domain.Ticket
-	require.NoError(t, sock.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "follow-up"}, &made))
+	createTicket(t, sock, rpc.CreateParams{Title: "follow-up"})
 
 	// Resolving the item closes its chat once nothing keeps it (JOB-52).
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: q1.ID}, nil))
@@ -140,10 +140,10 @@ func escChatRoot(t *testing.T, chat string) (config.Root, func() func()) {
 	root, start := poolRoot(t, "1m")
 	pack := filepath.Join(root.Dir, "pk")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "esc.md"), []byte("ESC-RUN {{.ticket}} run {{.run}} wf {{.workflow}} step {{.step}} held {{.held}} ({{.held_title}}) cause {{.cause}}: {{.reason}} site {{.site}}; read {{.issue_ref}}.\n{{.body}}\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "hold.md"), []byte("ESC-HOLD {{.ticket}} ({{.title}}) cause {{.cause}} held {{.held}} ({{.held_title}}) worker {{.worker}} site {{.site}}: {{.reason}}\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "pool.md"), []byte("ESC-POOL {{.ticket}} pool {{.pool}} site {{.site}}: {{.quarantine}}\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), fmt.Appendf(nil, `packs: pk: {
+	testutil.WriteText(t, filepath.Join(pack, "prompts", "esc.md"), "ESC-RUN {{.ticket}} run {{.run}} wf {{.workflow}} step {{.step}} held {{.held}} ({{.held_title}}) cause {{.cause}}: {{.reason}} site {{.site}}; read {{.issue_ref}}.\n{{.body}}\n")
+	testutil.WriteText(t, filepath.Join(pack, "prompts", "hold.md"), "ESC-HOLD {{.ticket}} ({{.title}}) cause {{.cause}} held {{.held}} ({{.held_title}}) worker {{.worker}} site {{.site}}: {{.reason}}\n")
+	testutil.WriteText(t, filepath.Join(pack, "prompts", "pool.md"), "ESC-POOL {{.ticket}} pool {{.pool}} site {{.site}}: {{.quarantine}}\n")
+	testutil.WriteFile(t, filepath.Join(root.Dir, packpkg.CUEFileName), fmt.Appendf(nil, `packs: pk: {
   path: "pk"
   prefix: ""
   vars: {site: "acme"}
@@ -156,7 +156,7 @@ func escChatRoot(t *testing.T, chat string) (config.Root, func() func()) {
     steps: [{id: "implement", pool: "dev", retries: 1, prompt: "Implement #{{.issue}}", title: "Implement #{{.issue}}"}]
   }
 }
-`, chat), 0o600))
+`, chat), 0o600)
 	missing := filepath.Join(root.Dir, "no-such-repo")
 	cfg := fmt.Sprintf(`pack: pack.cue
 projects:
@@ -174,7 +174,7 @@ pools:
   bad: {project: js, agent: fake, max_sessions: 1, idle_timeout: 1m, repo: %q}
   escalations: {project: js, agent: fake, type: chat, dir: %q, admin: [ticket-release]}
 `, os.Args[0], root.Dir, root.Dir, missing, root.Dir)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	return root, start
 }
 
@@ -187,8 +187,7 @@ const escChatBlock = `    escalate: {
 
 func chatSessions(t *testing.T, admin *rpc.Client) []domain.Ticket {
 	t.Helper()
-	var all []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &all))
+	all := sessionTickets(t, admin)
 	var out []domain.Ticket
 	for _, s := range all {
 		if s.Pool == "escalations" {
@@ -298,8 +297,7 @@ func TestEscalationChatPool(t *testing.T) {
 	// Test controllers tick hourly (#433): a pass spawns the session that
 	// quarantines the pool.
 	passUntil(t, root.Dir, func() bool {
-		var all []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Label: "needs-human"}, &all))
+		all := listTickets(t, admin, rpc.ListParams{Label: "needs-human"})
 		if len(all) != 1 {
 			return false
 		}
@@ -318,15 +316,13 @@ func TestEscalationChatPool(t *testing.T) {
 // holdTask files a task as session sess (a worker) and returns its id.
 func holdTask(t *testing.T, sess *rpc.Client, title string) string {
 	t.Helper()
-	var tk domain.Ticket
-	require.NoError(t, sess.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: title}, &tk))
+	tk := createTicket(t, sess, rpc.CreateParams{Title: title})
 	return tk.ID
 }
 
 func newWorker(t *testing.T, admin *rpc.Client) (rpc.SessionNewResult, *rpc.Client) {
 	t.Helper()
-	var s rpc.SessionNewResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &s))
+	s := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	return s, dial(t, s.Socket)
 }
 
@@ -449,7 +445,7 @@ func TestQuestionOptions(t *testing.T) {
 	root, start := poolRoot(t, "1m")
 	// A chat pool session claims nothing on its own, so the asked ticket
 	// stays held while the question is open.
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(f, "  ask:\n    project: js\n    agent: fake\n    type: chat\n    max_sessions: 2\n    dir: %q\n", root.Dir)
 	require.NoError(t, err)
@@ -464,8 +460,7 @@ func TestQuestionOptions(t *testing.T) {
 		Title: "Pick a base branch", Meta: json.RawMessage(`{"github":{"repo":"acme/widget","issue":7}}`),
 	}, &task))
 	require.NoError(t, admin.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{ID: task.ID, Body: "tests pass on both branches"}, nil))
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Pool: "ask"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Pool: "ask"})
 	w := dial(t, sess.Socket)
 	require.NoError(t, w.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: task.ID}, nil))
 

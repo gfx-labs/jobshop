@@ -12,6 +12,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -29,16 +30,14 @@ func TestRedactOnWrite(t *testing.T) {
 
 	_, err := c.comment(ctx, sc, rpc.CommentParams{Body: "token " + fakeGHToken})
 	require.NoError(t, err)
-	cms, err := store.Comments(ctx, c.store, step.ID)
-	require.NoError(t, err)
+	cms := mustComments(t, c, step.ID)
 	last := cms[len(cms)-1].Body
 	assert.NotContains(t, last, fakeGHToken)
 	assert.Contains(t, last, redact.Mask)
 
 	_, err = c.report(ctx, sc, rpc.ReportParams{State: rpc.ReportProgress, Note: "used " + fakeGHToken})
 	require.NoError(t, err)
-	got, err := c.store.Get(ctx, step.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, step.ID)
 	assert.NotContains(t, string(got.Meta), fakeGHToken)
 
 	out, err := c.learnAdd(ctx, sc, rpc.LearnParams{Kind: domain.LearningWorkaround, Summary: "set " + fakeGHToken, Fix: "unset " + fakeGHToken})
@@ -58,9 +57,9 @@ func TestRedactArtifact(t *testing.T) {
 	c, _, _ := scanController(t)
 	sc, _ := artifactSession(t, c)
 	txt := filepath.Join(c.root.SessionDir(sc.session), "work", "log.txt")
-	require.NoError(t, os.WriteFile(txt, []byte("line\nkey "+fakeGHToken+"\n"), 0o600))
+	testutil.WriteText(t, txt, "line\nkey "+fakeGHToken+"\n")
 	bin := filepath.Join(c.root.SessionDir(sc.session), "work", "blob.bin")
-	require.NoError(t, os.WriteFile(bin, []byte("\x00"+fakeGHToken), 0o600))
+	testutil.WriteText(t, bin, "\x00"+fakeGHToken)
 
 	out, err := c.artifactDeliver(t.Context(), sc, rpc.ArtifactDeliverParams{Title: "r", Body: "b " + fakeGHToken, Files: []string{txt, bin}})
 	require.NoError(t, err)

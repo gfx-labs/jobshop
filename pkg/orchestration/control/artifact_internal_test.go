@@ -1,7 +1,6 @@
 package control
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -23,9 +23,8 @@ func artifactSession(t *testing.T, c *Controller) (scope, domain.Ticket) {
 	res, err := c.startRun(ctx, c.config(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "work", Vars: map[string]string{"n": "1"}, Key: "w1"}, nil)
 	require.NoError(t, err)
 	step := res.(rpc.RunResult).Steps[0]
-	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
-	_, _, err = c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	sess := fakeAgentSession(t, c)
+	mustClaim(t, c, step.ID, sess.ID)
 	require.NoError(t, os.MkdirAll(filepath.Join(c.root.SessionDir(sess.ID), "work"), 0o700))
 	return scope{actor: sess.ID, session: sess.ID, project: "js", pool: "dev"}, step
 }
@@ -33,7 +32,7 @@ func artifactSession(t *testing.T, c *Controller) (scope, domain.Ticket) {
 func writeSessionFile(t *testing.T, c *Controller, sc scope, name string, size int) string {
 	t.Helper()
 	p := filepath.Join(c.root.SessionDir(sc.session), "work", name)
-	require.NoError(t, os.WriteFile(p, []byte(strings.Repeat("x", size)), 0o600))
+	testutil.WriteText(t, p, strings.Repeat("x", size))
 	return p
 }
 
@@ -59,8 +58,7 @@ func TestArtifactDeliverAck(t *testing.T) {
 	edges, err := store.Edges(ctx, c.store, a.Ticket.ID)
 	require.NoError(t, err)
 	assert.Contains(t, edges, domain.Edge{From: a.Ticket.ID, To: step.ID, Kind: domain.EdgeTracks, CreatedAt: edges[0].CreatedAt})
-	cms, err := store.Comments(ctx, c.store, step.ID)
-	require.NoError(t, err)
+	cms := mustComments(t, c, step.ID)
 	assert.Equal(t, "artifact delivered: "+a.Ticket.ID+" Weekly report", cms[len(cms)-1].Body)
 	assert.Empty(t, runnerInbox(t, c, sc.session), "the artifact is not delivered to any session")
 
@@ -116,8 +114,7 @@ func TestArtifactDeliverAck(t *testing.T) {
 	clk.advance(91 * 24 * time.Hour)
 	c.pruneArtifacts(t.Context(), c.config())
 	assert.NoDirExists(t, c.artifactDir(b.Ticket.ID))
-	pt, err := c.store.Get(ctx, b.Ticket.ID)
-	require.NoError(t, err)
+	pt := mustGet(t, c, b.Ticket.ID)
 	am, ok := artifactOf(pt)
 	require.True(t, ok)
 	for _, f := range am.Files {
@@ -136,7 +133,7 @@ func TestArtifactDeliverRefused(t *testing.T) {
 
 	// Outside the session dir, directly and through a symlink.
 	outside := filepath.Join(dir, "secret.txt")
-	require.NoError(t, os.WriteFile(outside, []byte("s"), 0o600))
+	testutil.WriteText(t, outside, "s")
 	_, err := c.artifactDeliver(ctx, sc, rpc.ArtifactDeliverParams{Title: "x", Files: []string{outside}})
 	require.ErrorIs(t, err, rpc.ErrForbidden)
 	link := filepath.Join(c.root.SessionDir(sc.session), "work", "link.txt")

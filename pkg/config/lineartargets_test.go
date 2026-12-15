@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,9 +37,7 @@ func TestLinearIntakeSkipsTargets(t *testing.T) {
 	dir := t.TempDir()
 	load := func(instance string) []string {
 		t.Helper()
-		writePack(t, dir, intakePack+instance, "")
-		c, err := LoadFile(filepath.Join(dir, FileName))
-		require.NoError(t, err)
+		c := mustLoadPack(t, dir, intakePack+instance, "")
 		sigs := c.Triggers["scan"].When.Scan
 		require.Len(t, sigs, 1)
 		assert.Equal(t, "ENG", sigs[0].Team)
@@ -53,8 +50,7 @@ func TestLinearIntakeSkipsTargets(t *testing.T) {
 func TestLinearIntakeStart(t *testing.T) {
 	dir := t.TempDir()
 	load := func(start string) (*Config, error) {
-		writePack(t, dir, intakePack+`packs: app: #Pack & {prefix: "app-", vars: {linear_team: "ENG", start: "`+start+`"}}`, "")
-		return LoadFile(filepath.Join(dir, FileName))
+		return loadPack(t, dir, intakePack+`packs: app: #Pack & {prefix: "app-", vars: {linear_team: "ENG", start: "`+start+`"}}`, "")
 	}
 	c, err := load("work")
 	require.NoError(t, err)

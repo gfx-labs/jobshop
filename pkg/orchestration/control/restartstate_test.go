@@ -18,9 +18,10 @@ import (
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/acphost/pkg/cgroup"
 	"github.com/gfx-labs/acphost/pkg/proc"
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,8 +34,7 @@ import (
 // sessionFieldsOf reads a session's stored fields.
 func sessionFieldsOf(t *testing.T, admin *rpc.Client, id string) domain.SessionFields {
 	t.Helper()
-	var got rpc.ShowResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
+	got := getTicket(t, admin, id)
 	f, err := domain.DecodeFields[domain.SessionFields](got.Ticket)
 	require.NoError(t, err)
 	return f
@@ -64,7 +64,7 @@ func TestRestartKeepsBackoff(t *testing.T) {
 	root, start := poolRootOpt(t, "1m", control.Options{
 		Hosts: realHosts{}, Log: slog.New(backoffLog{testLog(t).Handler(), backoffs}),
 	})
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "ratelimit"), []byte("1"), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "ratelimit"), "1")
 	stop := start()
 	defer func() { stop() }()
 	admin := dial(t, root.AdminSocket())
@@ -74,8 +74,7 @@ func TestRestartKeepsBackoff(t *testing.T) {
 	// Passes only, no clock steps: the backoff must not run out here.
 	var id string
 	passUntil(t, root.Dir, func() bool {
-		var list []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &list))
+		list := sessionTickets(t, admin)
 		if len(list) != 1 {
 			return false
 		}
@@ -90,12 +89,10 @@ func TestRestartKeepsBackoff(t *testing.T) {
 	admin = dial(t, root.AdminSocket())
 	// The restarted runner reads the stored backoff and shows it.
 	passUntil(t, root.Dir, func() bool {
-		var list []rpc.SessionInfo
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &list))
+		list := listSessions(t, admin, rpc.SessionListParams{})
 		return len(list) == 1 && list[0].BackoffUntil != nil
 	}, "backoff read after restart")
-	var list []rpc.SessionInfo
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &list))
+	list := listSessions(t, admin, rpc.SessionListParams{})
 	assert.True(t, list[0].BackoffUntil.Equal(until), "same backoff end: %s vs %s", list[0].BackoffUntil, until)
 	pass(t, root.Dir, 5)
 	assert.Len(t, promptLog(t, root.Dir), 1, "no prompt while the backoff runs")
@@ -111,7 +108,7 @@ func TestRestartKeepsBackoff(t *testing.T) {
 // messages: the second turn does not carry the pool prompt again.
 func TestRestartKeepsChatPoolPrompt(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    prompt: CHAT-POOL-PROMPT\n    dir: %q\nprompt_rules:\n  - {name: chat-always, text: CHAT-ALWAYS, at: before, inject: always, match: {pools: [chat]}}\n", root.Dir)
 	require.NoError(t, err)
@@ -157,14 +154,13 @@ func TestRestartKeepsRecoveryAndSummary(t *testing.T) {
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "first ticket not closed")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
 	sdir := root.SessionDir(id)
 	pid := hostPidOf(t, sdir)
 
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "loadfail"), nil, 0o600))
+	writeMarker(t, root, "loadfail")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, nil))
 	passEventually(t, root.Dir, func() bool {
 		p := hostPidOf(t, sdir)
@@ -232,8 +228,7 @@ func TestOrphanedTickets(t *testing.T) {
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "gone", Pool: "gone"}, &gone))
 
 	orphaned := func(project string) []string {
-		var out []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Orphaned: true, Project: project}, &out))
+		out := listTickets(t, admin, rpc.ListParams{Orphaned: true, Project: project})
 		ids := []string{}
 		for _, o := range out {
 			ids = append(ids, o.ID)
@@ -313,8 +308,8 @@ limits:
   cgroup_driver: systemd
   sessions_slice: %s
 `, os.Args[0], root.Dir, slice)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	controltest.WriteConfig(t, root, cfg)
+	writeMarker(t, root, "block")
 	stop := start()
 	admin := dial(t, root.AdminSocket())
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
@@ -324,8 +319,7 @@ limits:
 		return err == nil
 	}, "limited agent started its turn")
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	iso, ok, err := host.ReadIsolation(sdir)
@@ -374,12 +368,9 @@ limits:
 	}
 	defer func() { stop() }()
 
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool {
-		var got domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: task.ID}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
+		got := getTicket(t, admin, task.ID).Ticket
 		return got.Status == domain.StatusClosed
 	}, "the adopted turn closes the ticket")
 	pid2, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))

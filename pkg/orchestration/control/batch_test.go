@@ -54,17 +54,6 @@ func TestBatchStartOrder(t *testing.T) {
 	require.ErrorContains(t, claimID(t, admin, c.Steps[0].ID), "blocked")
 }
 
-// TestBatchStartSameKey returns the open batch without new runs.
-func TestBatchStartSameKey(t *testing.T) {
-	admin := runRoot(t)
-	r1 := startBatch(t, admin, rpc.BatchStartParams{Key: "k", Workflow: "pr", Issues: []string{"1", "2"}})
-	r2 := startBatch(t, admin, rpc.BatchStartParams{Key: "k", Workflow: "pr", Issues: []string{"1", "2", "9"}})
-	assert.True(t, r2.Existing)
-	assert.Equal(t, r1.Batch.ID, r2.Batch.ID)
-	require.Len(t, r2.Runs, 2)
-	assert.Equal(t, r1.Runs[0].Run.ID, r2.Runs[0].Run.ID)
-}
-
 // TestBatchStartAdopts re-parents an open issue-<n> run instead of
 // starting another, and wires the order edge to it.
 func TestBatchStartAdopts(t *testing.T) {
@@ -136,11 +125,22 @@ func finishRun(t *testing.T, admin *rpc.Client, r rpc.RunResult) {
 	}
 }
 
-// TestBatchStateDone: open, running on first claim, blocked-by shown,
-// done and closed with the last run.
-func TestBatchStateDone(t *testing.T) {
+func TestBatchLifecycle(t *testing.T) {
 	admin := runRoot(t)
 	r := startBatch(t, admin, rpc.BatchStartParams{Key: "track", Workflow: "pr", Issues: []string{"1", "2"}, Order: []string{"1>2"}})
+	t.Run("same key returns original runs", func(t *testing.T) {
+		r2 := startBatch(t, admin, rpc.BatchStartParams{Key: "track", Workflow: "pr", Issues: []string{"1", "2", "9"}})
+		assert.True(t, r2.Existing)
+		assert.Equal(t, r.Batch.ID, r2.Batch.ID)
+		require.Len(t, r2.Runs, 2)
+		assert.Equal(t, r.Runs[0].Run.ID, r2.Runs[0].Run.ID)
+	})
+	t.Run("list open", func(t *testing.T) {
+		var open []domain.Ticket
+		require.NoError(t, admin.Call(t.Context(), rpc.MethodBatchList, rpc.BatchListParams{}, &open))
+		require.Len(t, open, 1)
+		assert.Equal(t, r.Batch.ID, open[0].ID)
+	})
 	a, b := r.Runs[0], r.Runs[1]
 
 	s := showBatch(t, admin, "track")
@@ -183,8 +183,7 @@ func TestBatchStateNeedsHuman(t *testing.T) {
 	assert.Equal(t, domain.BatchNeedsHuman, batchState(t, s))
 	assert.Equal(t, domain.StatusOpen, s.Batch.Status)
 
-	var esc []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Project: "js", Label: "needs-human"}, &esc))
+	esc := listTickets(t, admin, rpc.ListParams{Project: "js", Label: "needs-human"})
 	require.Len(t, esc, 1, "one escalation, for the run only")
 	assert.Equal(t, "Escalate run "+a.Run.ID, esc[0].Title)
 
@@ -201,14 +200,4 @@ func TestBatchStateFailed(t *testing.T) {
 	assert.Equal(t, domain.BatchFailed, batchState(t, s))
 	assert.Equal(t, domain.StatusClosed, s.Batch.Status)
 	assert.Equal(t, "failed", s.Batch.Resolution)
-}
-
-// TestBatchList lists open batches only.
-func TestBatchList(t *testing.T) {
-	admin := runRoot(t)
-	r := startBatch(t, admin, rpc.BatchStartParams{Key: "k", Workflow: "pr", Issues: []string{"1"}})
-	var open []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodBatchList, rpc.BatchListParams{}, &open))
-	require.Len(t, open, 1)
-	assert.Equal(t, r.Batch.ID, open[0].ID)
 }

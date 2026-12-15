@@ -14,6 +14,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	isolation "github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,9 +26,9 @@ func TestPoolSandboxOverlay(t *testing.T) {
 	h := t.TempDir()
 	t.Setenv("HOME", h)
 	base, top := t.TempDir(), t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(base, "f"), []byte("agent"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(base, "only-base"), []byte("b"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(top, "f"), []byte("pool"), 0o644))
+	testutil.WriteFile(t, filepath.Join(base, "f"), []byte("agent"), 0o644)
+	testutil.WriteFile(t, filepath.Join(base, "only-base"), []byte("b"), 0o644)
+	testutil.WriteFile(t, filepath.Join(top, "f"), []byte("pool"), 0o644)
 	c, _, dir := scanControllerYAML(t, `projects:
   js: {}
 agents:
@@ -123,7 +124,7 @@ func TestPoolSandboxGuidance(t *testing.T) {
 	t.Setenv("HOME", h)
 	require.NoError(t, os.MkdirAll(filepath.Join(h, ".agents"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(h, ".jcode"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(h, ".jcode", "prompt-overlay.md"), []byte("x"), 0o644))
+	testutil.WriteFile(t, filepath.Join(h, ".jcode", "prompt-overlay.md"), []byte("x"), 0o644)
 	c, _, dir := scanControllerYAML(t, `projects:
   js: {}
 agents:

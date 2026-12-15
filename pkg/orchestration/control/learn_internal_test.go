@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,7 +17,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -34,16 +33,13 @@ func startWork(t *testing.T, c *Controller, key string) (domain.Ticket, domain.T
 	t.Helper()
 	ctx := t.Context()
 	if c.metrics == nil {
-		m, err := telemetry.NewMetrics()
-		require.NoError(t, err)
-		c.metrics = m
+		c.metrics = testMetrics(t)
 	}
 	res, err := c.startRun(ctx, c.config(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "work", Vars: map[string]string{"n": "1"}, Key: key}, nil)
 	require.NoError(t, err)
 	step := res.(rpc.RunResult).Steps[0]
-	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
-	_, _, err = c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	sess := fakeAgentSession(t, c)
+	mustClaim(t, c, step.ID, sess.ID)
 	return step, sess, scope{actor: sess.ID, session: sess.ID, project: "js", pool: "dev"}
 }
 
@@ -164,8 +160,7 @@ func TestLearnReviewFinding(t *testing.T) {
 	// The reviewer holds its own ticket and comments the finding there.
 	rev := mkTicket(t, c, store.NewTicket{Title: "review", Pool: "plan"})
 	rs := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "plan", Fields: json.RawMessage(`{"agent":"fake"}`)})
-	_, _, err = c.store.Claim(ctx, rev.ID, rs.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, rev.ID, rs.ID)
 	_, err = store.AddComment(ctx, c.store, rs.ID, rev.ID, "missing tests for the error path")
 	require.NoError(t, err)
 	rsc := scope{actor: rs.ID, session: rs.ID, project: "js", pool: "plan"}
@@ -216,20 +211,15 @@ func triageRun(t *testing.T, c *Controller, dir string) (domain.Ticket, domain.T
 	t.Helper()
 	ctx := t.Context()
 	if c.metrics == nil {
-		m, err := telemetry.NewMetrics()
-		require.NoError(t, err)
-		c.metrics = m
+		c.metrics = testMetrics(t)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "issues"), []byte("issue-7 no run\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "issues"), "issue-7 no run\n")
 	c.runTriggers(ctx, c.config())
-	runs, err := c.store.List(ctx, store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
+	runs := mustList(t, c, store.Filter{Kind: domain.KindRun})
 	require.Len(t, runs, 1)
-	steps, err := store.Children(ctx, c.store, runs[0].ID)
-	require.NoError(t, err)
+	steps := mustChildren(t, c, runs[0].ID)
 	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "plan", Fields: json.RawMessage(`{"agent":"fake"}`)})
-	_, _, err = c.store.Claim(ctx, steps[0].ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, steps[0].ID, sess.ID)
 	return runs[0], steps[0], scope{actor: sess.ID, session: sess.ID, project: "js", pool: "plan"}
 }
 
@@ -279,8 +269,7 @@ func TestLearnFinding(t *testing.T) {
 
 func runStateOf(t *testing.T, c *Controller, id string) string {
 	t.Helper()
-	r, err := c.store.Get(t.Context(), id)
-	require.NoError(t, err)
+	r := mustGet(t, c, id)
 	f, err := domain.DecodeFields[domain.RunFields](r)
 	require.NoError(t, err)
 	return f.State

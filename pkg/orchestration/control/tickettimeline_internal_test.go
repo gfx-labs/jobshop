@@ -62,11 +62,10 @@ func TestTimelineSegments(t *testing.T) {
 	t0 := c.now()
 
 	clk.advance(time.Minute)
-	_, _, err := c.store.Claim(ctx, a.ID, s1.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, a.ID, s1.ID)
 	clk.advance(2 * time.Minute)
 	prs.set(recPR, `[[]]`, recChecks)
-	_, err = c.waitAdd(ctx, sessScope(s1), rpc.WaitAddParams{
+	_, err := c.waitAdd(ctx, sessScope(s1), rpc.WaitAddParams{
 		Conds:  []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Required: true}},
 		Reason: "CI on PR 5", Resume: true,
 	})
@@ -149,11 +148,10 @@ func TestTimelineHumanAndConflict(t *testing.T) {
 	require.NoError(t, store.RemoveLabel(ctx, c.store, "admin", q.ID, needsHumanLabel))
 	clk.advance(time.Minute)
 
-	blocker := mkTicket(t, c, store.NewTicket{Title: "blocker", Pool: "dev"})
-	blocked := mkTicket(t, c, store.NewTicket{Title: "blocked", Pool: "dev"})
+	blocker := devTask(t, c, "blocker")
+	blocked := devTask(t, c, "blocked")
 	clk.advance(time.Minute)
-	_, _, err := c.store.Claim(ctx, blocked.ID, s1.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, blocked.ID, s1.ID)
 	require.NoError(t, store.AddEdge(ctx, c.store, "admin", domain.Edge{From: blocked.ID, To: blocker.ID, Kind: domain.EdgeBlocks}))
 	require.NoError(t, store.AddEdge(ctx, c.store, "admin", domain.Edge{From: q.ID, To: blocker.ID, Kind: domain.EdgeWaitsFor}))
 
@@ -174,7 +172,7 @@ func TestTimelineDeferral(t *testing.T) {
 	c, clk, _, _ := waitController(t)
 	ctx := t.Context()
 	s1 := mkSession(t, c)
-	task := mkTicket(t, c, store.NewTicket{Title: "later", Pool: "dev"})
+	task := devTask(t, c, "later")
 	_, cl, err := c.store.Claim(ctx, task.ID, s1.ID, time.Hour)
 	require.NoError(t, err)
 	clk.advance(time.Minute)
@@ -213,16 +211,15 @@ func TestTimelineMarkers(t *testing.T) {
 	c, clk, _, _ := waitController(t)
 	ctx := t.Context()
 	s1 := mkSession(t, c)
-	tk := mkTicket(t, c, store.NewTicket{Title: "t", Pool: "dev"})
-	other := mkTicket(t, c, store.NewTicket{Title: "o", Pool: "dev"})
+	tk := devTask(t, c, "t")
+	other := devTask(t, c, "o")
 	clk.advance(time.Minute)
 	cm, err := store.AddComment(ctx, c.store, "alice", tk.ID, "first line\nsecond line")
 	require.NoError(t, err)
 	clk.advance(time.Minute)
 	require.NoError(t, store.AddLabel(ctx, c.store, "admin", tk.ID, "blocked-upstream"))
 	clk.advance(time.Minute)
-	_, _, err = c.store.Claim(ctx, tk.ID, s1.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, s1.ID)
 	clk.advance(time.Minute)
 	require.NoError(t, store.AddEdge(ctx, c.store, "admin", domain.Edge{From: tk.ID, To: other.ID, Kind: domain.EdgeWaitsFor}))
 	clk.advance(time.Minute)

@@ -15,8 +15,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,14 +45,14 @@ func TestSandboxedSession(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
 	other := filepath.Join(root.Dir, "sessions", "js-other")
 	require.NoError(t, os.MkdirAll(other, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(other, "secret"), []byte("x"), 0o600))
+	testutil.WriteText(t, filepath.Join(other, "secret"), "x")
 	work := filepath.Join(root.Dir, "work")
 	require.NoError(t, os.MkdirAll(work, 0o700))
 	// The test binary (host and agent) lives in a temp dir that the
 	// sandbox must see; it is bound through the agent command's dir.
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n    env: {SANDBOX_PROBE: %q}\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n    sandbox: {backend: bubblewrap, ro: %s}\n",
 		os.Args[0], root.Dir+"|"+other, work, testSystemRO)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -88,8 +90,7 @@ func TestSandboxedSession(t *testing.T) {
 	assert.Contains(t, probe, "other: hidden")
 	assert.Contains(t, probe, "pid: 2")
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.NotEmpty(t, sessions)
 	var res rpc.SessionSandboxResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionSandbox, rpc.SessionSandboxParams{ID: sessions[0].ID}, &res))
@@ -166,9 +167,7 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 	// PATH for the controller: only sh's dir, with no jobshop in it.
 	t.Setenv("PATH", filepath.Dir(sh))
 
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o750))
@@ -176,7 +175,7 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 	require.NoError(t, os.Symlink(os.Args[0], exe))
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -194,9 +193,9 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 		}
 	}
 }
-`), 0o600))
+`)
 	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}\n", os.Args[0], dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

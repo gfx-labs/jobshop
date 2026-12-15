@@ -10,7 +10,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
 
 // listCounter counts List calls, the query the per-pass reads used to
@@ -30,9 +29,7 @@ func (l *listCounter) List(ctx context.Context, f store.Filter) ([]domain.Ticket
 func passListCalls(t *testing.T, n int) int64 {
 	t.Helper()
 	c, _, _ := scanController(t)
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	ctx := t.Context()
 	counter := &listCounter{Store: c.store}
 	c.store = counter

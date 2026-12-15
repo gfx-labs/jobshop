@@ -22,6 +22,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -104,7 +106,7 @@ func isolatedRoot(t *testing.T) (config.Root, func() func(), string) {
 	b, err := os.ReadFile(os.Args[0])
 	require.NoError(t, err)
 	p := filepath.Join(dir, "agent.test")
-	require.NoError(t, os.WriteFile(p, b, 0o755))
+	testutil.WriteFile(t, p, b, 0o755)
 	root, start := poolRootOpt(t, "1m", control.Options{Hosts: realHosts{}, HostExe: p})
 	return root, start, p
 }
@@ -157,7 +159,7 @@ pools:
       user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q]}
       limits: {memory: 64M, pids: 256}
 `, exe, ln.Addr().String(), work, testSystemRO, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -256,7 +258,7 @@ pools:
     isolation:
       user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q], per_session: {range: 2}}
 `, exe, repo, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -293,8 +295,8 @@ pools:
 	// Each per-slot home (JOB-28) gets a secret too; the probe reads the
 	// peer's through peer-home, written before peer-go.
 	for i, h := range homes {
-		require.NoError(t, os.WriteFile(filepath.Join(h, "secret"), []byte("s"), 0o660))
-		require.NoError(t, os.WriteFile(filepath.Join(work[i], "peer-home"), []byte(filepath.Join(homes[1-i], "secret")), 0o660))
+		testutil.WriteFile(t, filepath.Join(h, "secret"), []byte("s"), 0o660)
+		testutil.WriteFile(t, filepath.Join(work[i], "peer-home"), []byte(filepath.Join(homes[1-i], "secret")), 0o660)
 	}
 
 	// Each worktree gets a secret, then a go file naming the other's
@@ -302,8 +304,8 @@ pools:
 	// 0660: with a default ACL the create mode's group bits are the mask,
 	// so 0600 would shut out the session's own uid.
 	for i, w := range work {
-		require.NoError(t, os.WriteFile(filepath.Join(w, "secret"), []byte("s"), 0o660))
-		require.NoError(t, os.WriteFile(filepath.Join(w, "peer-go"), []byte(filepath.Join(work[1-i], "secret")), 0o660))
+		testutil.WriteFile(t, filepath.Join(w, "secret"), []byte("s"), 0o660)
+		testutil.WriteFile(t, filepath.Join(w, "peer-go"), []byte(filepath.Join(work[1-i], "secret")), 0o660)
 	}
 	uids := map[uint32]bool{}
 	for _, w := range work {
@@ -323,8 +325,7 @@ pools:
 
 	// Closing the sessions frees their slots and deletes their homes, so
 	// the next session in a slot cannot read what the last one left.
-	var open []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Status: domain.StatusOpen, Kind: domain.KindSession}, &open))
+	open := listTickets(t, admin, rpc.ListParams{Status: domain.StatusOpen, Kind: domain.KindSession})
 	for _, s := range open {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: s.ID}, nil))
 	}
@@ -399,7 +400,7 @@ func TestMappedUserHome(t *testing.T) {
 	// sandbox binds as the controller (JOB-53), so the mapped uid needs
 	// no way through it.
 	require.NoError(t, os.Chmod(home, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".agent", "auth.json"), []byte("login"), 0o600))
+	testutil.WriteText(t, filepath.Join(home, ".agent", "auth.json"), "login")
 	work := filepath.Join(root.Dir, "work")
 	require.NoError(t, os.MkdirAll(work, 0o770))
 	cfg := fmt.Sprintf(`projects:
@@ -421,7 +422,7 @@ pools:
     isolation:
       user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q]}
 `, exe, sub, sub, work, testSystemRO, sub, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	require.NoError(t, shareWith(work, os.Getegid()))
 	stop := start()
 	defer stop()

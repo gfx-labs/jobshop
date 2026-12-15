@@ -11,24 +11,11 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func createTicket(t *testing.T, admin *rpc.Client, p rpc.CreateParams) domain.Ticket {
-	t.Helper()
-	var ticket domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, p, &ticket))
-	return ticket
-}
-
-func getTicket(t *testing.T, admin *rpc.Client, id string) rpc.ShowResult {
-	t.Helper()
-	var r rpc.ShowResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &r))
-	return r
-}
 
 func failures(t *testing.T, tk domain.Ticket) int {
 	t.Helper()
@@ -40,8 +27,7 @@ func failures(t *testing.T, tk domain.Ticket) int {
 // escalations lists escalation tickets for run.
 func escalations(t *testing.T, admin *rpc.Client, run string) []domain.Ticket {
 	t.Helper()
-	var all []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Label: "needs-human"}, &all))
+	all := listTickets(t, admin, rpc.ListParams{Label: "needs-human"})
 	var out []domain.Ticket
 	for _, x := range all {
 		if x.Title == "Escalate run "+run {
@@ -80,8 +66,7 @@ func TestStepFailureSources(t *testing.T) {
 	assert.Contains(t, got.Comments[len(got.Comments)-1].Body, "Attempt 1 of 3 failed (closed failed)")
 
 	// 2. CLI release while holding.
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	s := dial(t, sess.Socket)
 	var cl rpc.ClaimResult
 	require.NoError(t, s.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{}, &cl))
@@ -112,8 +97,7 @@ func TestStepFailureSources(t *testing.T) {
 func TestStepFailureDeadSession(t *testing.T) {
 	admin := runRoot(t)
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "5"}})
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	claimAs(t, admin, r.Steps[0].ID, sess.Ticket.ID)
 	// Pre-assign step 2 to the same session: never claimed, so no failure.
 	holder := sess.Ticket.ID
@@ -182,8 +166,7 @@ func TestStepCloseFreeText(t *testing.T) {
 	admin := runRoot(t)
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "92"}})
 	step := r.Steps[0].ID
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	s := dial(t, sess.Socket)
 	var cl rpc.ClaimResult
 	require.NoError(t, s.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{}, &cl))
@@ -256,11 +239,11 @@ workflows:
 // needs_human.
 func TestRequestChanges(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(root.Config(), fmt.Appendf(nil, requestChangesYAML, os.Args[0], root.Dir, root.Dir), 0o600))
+	testutil.WriteFile(t, root.Config(), fmt.Appendf(nil, requestChangesYAML, os.Args[0], root.Dir, root.Dir), 0o600)
 	_, err := config.LoadFile(root.Config())
 	require.NoError(t, err)
 	rounds := filepath.Join(root.Dir, "request_changes")
-	require.NoError(t, os.WriteFile(rounds, []byte("1"), 0o600))
+	testutil.WriteText(t, rounds, "1")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -298,7 +281,7 @@ func TestRequestChanges(t *testing.T) {
 	assert.Contains(t, deliverTurns[1], "finding 1: handle the empty case")
 
 	// Over the cap: rounds 1 and 2 reopen deliver, round 3 escalates.
-	require.NoError(t, os.WriteFile(rounds, []byte("10"), 0o600))
+	testutil.WriteText(t, rounds, "10")
 	r = startRun(t, admin, rpc.RunStartParams{Workflow: "pr-work", Vars: map[string]string{"task": "endless"}, Key: "endless"})
 	// The controller sets needs_human, then files the escalation ticket in
 	// a later write, so wait for both (#923).
@@ -363,8 +346,7 @@ func TestHandoff(t *testing.T) {
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
 
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	s := dial(t, sess.Socket)
 	var cl rpc.ClaimResult
 	require.NoError(t, s.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: a.ID}, &cl))

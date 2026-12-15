@@ -17,7 +17,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,11 +33,10 @@ func TestWaitWebhookResume(t *testing.T) {
 	c.waitWake = make(chan struct{}, 1)
 	ctx := t.Context()
 	sess := mkSession(t, c)
-	step := mkTicket(t, c, store.NewTicket{Title: "implement", Pool: "dev"})
-	_, _, err := c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	step := devTask(t, c, "implement")
+	mustClaim(t, c, step.ID, sess.ID)
 	prs.set(recPR, `[[]]`, recChecks)
-	_, err = c.waitAdd(ctx, sessScope(sess), rpc.WaitAddParams{
+	_, err := c.waitAdd(ctx, sessScope(sess), rpc.WaitAddParams{
 		Conds: []domain.WaitCond{
 			{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success"},
 			{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "failure"},
@@ -137,7 +135,7 @@ func TestWaitWakeTargeted(t *testing.T) {
 	prs.pr["acme/widget#6"], prs.checks["acme/widget#6"] = recPR, green
 	prs.mu.Unlock()
 	park := func(n int) domain.Ticket {
-		tk := mkTicket(t, c, store.NewTicket{Title: "t", Pool: "dev"})
+		tk := devTask(t, c, "t")
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: "ci", Conds: []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: n, State: "success"}}})
 		require.NoError(t, err)
 		return tk
@@ -172,7 +170,7 @@ func TestWaitNextTime(t *testing.T) {
 	t.Parallel()
 	c, clk, _, _ := waitController(t)
 	at := clk.now().Add(30 * time.Second)
-	tk := mkTicket(t, c, store.NewTicket{Title: "t", Pool: "dev"})
+	tk := devTask(t, c, "t")
 	_, err := c.waitAdd(t.Context(), scope{admin: true, actor: "admin"}, rpc.WaitAddParams{ID: tk.ID, Reason: "later", Conds: []domain.WaitCond{{Type: domain.WaitTime, At: at}}})
 	require.NoError(t, err)
 	assert.Equal(t, 30*time.Second, c.untilNextTime(t.Context()))
@@ -187,7 +185,7 @@ func TestWaitStaleSnapshot(t *testing.T) {
 	c, _, prs, threads := waitController(t)
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
-	tk := mkTicket(t, c, store.NewTicket{Title: "ci", Pool: "dev"})
+	tk := devTask(t, c, "ci")
 	prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"pass"}]`)
 	park := func(reason string) {
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: reason, Conds: []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success"}}})
@@ -249,7 +247,7 @@ func TestWaitEventKinds(t *testing.T) {
 
 	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "dep", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
 	park := func(title string, cd domain.WaitCond) domain.Ticket {
-		tk := mkTicket(t, c, store.NewTicket{Title: title, Pool: "dev"})
+		tk := devTask(t, c, title)
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: title, Conds: []domain.WaitCond{cd}})
 		require.NoError(t, err)
 		return tk
@@ -271,11 +269,10 @@ func TestWaitEventKinds(t *testing.T) {
 	prs.issues["compare:aaaa1111...dddd0000"] = "ahead"
 	c.pollWaits(ctx, prs, threads)
 	assert.ElementsMatch(t, []string{tag.ID, dep.ID}, readyIDs(t, c))
-	cs, err := store.Comments(ctx, c.store, dep.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, dep.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "deployed dddd000 contains aaaa111")
 
-	_, err = c.store.Update(ctx, "controller", run.ID, store.Update{Fields: json.RawMessage(`{"workflow":"w","state":"done"}`)})
+	_, err := c.store.Update(ctx, "controller", run.ID, store.Update{Fields: json.RawMessage(`{"workflow":"w","state":"done"}`)})
 	require.NoError(t, err)
 	lin.set("ENG-1", "Done", "completed", "Blocked")
 	c.pollWaits(ctx, prs, threads)
@@ -295,18 +292,16 @@ func TestWaitRunCancelled(t *testing.T) {
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
 	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "dep", Fields: json.RawMessage(`{"workflow":"w","state":"cancelled"}`)})
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
-	b := mkTicket(t, c, store.NewTicket{Title: "b", Pool: "dev"})
+	a := devTask(t, c, "a")
+	b := devTask(t, c, "b")
 	for id, state := range map[string]string{a.ID: "done", b.ID: "closed"} {
 		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: id, Reason: "dep", Conds: []domain.WaitCond{{Type: domain.WaitRun, Run: run.ID, State: state}}})
 		require.NoError(t, err)
 	}
 	c.pollWaits(ctx, prs, threads)
-	cs, err := store.Comments(ctx, c.store, a.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, a.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "invalidated: run "+run.ID+" was cancelled")
-	cs, err = store.Comments(ctx, c.store, b.ID)
-	require.NoError(t, err)
+	cs = mustComments(t, c, b.ID)
 	assert.Contains(t, cs[len(cs)-1].Body, "condition met: run "+run.ID+" ended (cancelled)")
 }
 
@@ -315,7 +310,7 @@ func TestWaitRunCancelled(t *testing.T) {
 func TestWaitDeployNoCommit(t *testing.T) {
 	t.Parallel()
 	c, _, _, _ := waitController(t)
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
+	a := devTask(t, c, "a")
 	_, err := c.waitAdd(t.Context(), scope{admin: true, actor: "admin"}, rpc.WaitAddParams{
 		ID: a.ID, Reason: "deploy",
 		Conds: []domain.WaitCond{{Type: domain.WaitDeploy, Repo: "acme/widget", SHA: "aaaa1111"}},
@@ -372,8 +367,7 @@ func questionStep(t *testing.T, c *Controller, wait bool) (step, sess domain.Tic
 		Fields: json.RawMessage(`{"run":"` + run.ID + `","step":"await","index":0,"retries":3,"failures":0}`),
 	})
 	sess = mkSession(t, c)
-	_, _, err := c.store.Claim(ctx, step.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, step.ID, sess.ID)
 	out, err := c.report(ctx, sessScope(sess), rpc.ReportParams{
 		State: rpc.ReportWaiting, Note: "sign-off", Question: "Approve the funds-risk change?",
 		Context: "Reviewing the change.\nIt moves funds.", Wait: wait,
@@ -428,8 +422,7 @@ func TestWaitQuestionAnswered(t *testing.T) {
 	assert.Nil(t, waitOf(got))
 	assert.Equal(t, sess.ID, got.Holder, "resume hands the step to the parking session")
 	assert.Equal(t, []string{step.ID}, readyIDs(t, c))
-	cs, err := store.Comments(ctx, c.store, step.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, step.ID)
 	var bodies []string
 	for _, cm := range cs {
 		bodies = append(bodies, cm.Body)
@@ -471,9 +464,7 @@ func TestWaitQuestionDismissed(t *testing.T) {
 	t.Parallel()
 	c, _, prs, threads := waitController(t)
 	ctx := t.Context()
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
-	c.metrics = m
+	c.metrics = testMetrics(t)
 	admin := scope{admin: true, actor: "admin"}
 	for _, resolution := range []string{"dismissed", "cancelled", "withdrawn"} {
 		step, sess, q := questionStep(t, c, false)
@@ -489,8 +480,7 @@ func TestWaitQuestionDismissed(t *testing.T) {
 		pumpQuestionWake(t, c, prs, threads)
 		got := mustGet(t, c, step.ID)
 		assert.Nil(t, waitOf(got), resolution)
-		cs, err := store.Comments(ctx, c.store, step.ID)
-		require.NoError(t, err)
+		cs := mustComments(t, c, step.ID)
 		assert.Contains(t, cs[len(cs)-1].Body, "question "+q.ID+" closed ("+resolution+")")
 	}
 }
@@ -559,8 +549,7 @@ func TestReportWaitingWait(t *testing.T) {
 	assert.Equal(t, sess.ID, got.Holder)
 
 	// Refusals leave no question behind.
-	before, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage})
-	require.NoError(t, err)
+	before := mustList(t, c, store.Filter{Kind: domain.KindMessage})
 	sc := sessScope(sess)
 	for _, p := range []rpc.ReportParams{
 		{State: rpc.ReportProgress, Note: "x", Wait: true},
@@ -570,8 +559,7 @@ func TestReportWaitingWait(t *testing.T) {
 		_, err := c.report(ctx, sc, p)
 		require.ErrorIs(t, err, domain.ErrInvalid, "%+v", p)
 	}
-	after, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage})
-	require.NoError(t, err)
+	after := mustList(t, c, store.Filter{Kind: domain.KindMessage})
 	assert.Len(t, after, len(before))
 }
 
@@ -604,7 +592,7 @@ func TestGraphWaitEdges(t *testing.T) {
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
 	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r", Fields: []byte(`{"workflow":"w","state":"running"}`)})
-	a := mkTicket(t, c, store.NewTicket{Title: "a", Pool: "dev"})
+	a := devTask(t, c, "a")
 	prs.set(recPR, `[[]]`, recChecks)
 	_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{
 		ID: a.ID, Reason: "CI and run", Any: true,
@@ -668,7 +656,7 @@ func TestGraphWaitEdges(t *testing.T) {
 	assert.Equal(t, "cleared", states["run CI and run"])
 
 	// A wait that is met says so.
-	b := mkTicket(t, c, store.NewTicket{Title: "b", Pool: "dev"})
+	b := devTask(t, c, "b")
 	_, err = c.waitAdd(ctx, admin, rpc.WaitAddParams{
 		ID: b.ID, Reason: "merge",
 		Conds: []domain.WaitCond{{Type: domain.WaitPR, Repo: "acme/widget", PR: 5, State: "merged"}},

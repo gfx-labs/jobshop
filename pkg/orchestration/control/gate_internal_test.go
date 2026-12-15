@@ -11,7 +11,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -30,7 +29,7 @@ func TestCuratorGate(t *testing.T) {
 	assert.Equal(t, "no pending memory edits", why)
 
 	// Before the merge: a dev step failing twice, and the learning cited.
-	step := mkTicket(t, c, store.NewTicket{Kind: domain.KindTask, Title: "x", Pool: "dev"})
+	step := devTask(t, c, "x")
 	l1, err := c.learnAdd(ctx, admin, rpc.LearnParams{Kind: domain.LearningFailure, Summary: "go vet failed on shadowed err variable", Ticket: step.ID})
 	require.NoError(t, err)
 	id1 := l1.(domain.Learning).ID

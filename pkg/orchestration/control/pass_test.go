@@ -2,9 +2,7 @@ package control_test
 
 import (
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -163,20 +161,9 @@ pools: {
     dir: "$ROOT"
   }
 }
-workflows: {
-  dynamic: {
-    project: "js"
-    on_start: "hooks.star:begin"
-    on_step_completed: "hooks.star:completed"
-  }
-}
-}
+` + dynamicWorkflow + `}
 `
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(script), 0o600))
-	_, err := config.Load(root)
-	require.NoError(t, err)
-	return root
+	return loadHookRoot(t, root, pack, script)
 }
 
 // TestCallbackStepsStartWithoutTicker (JOB-193): the ticker never fires
@@ -195,15 +182,14 @@ def completed(run, step):
     return [finish_run(outcome="done")]
 `)
 	// The fake clock never advances, so no ticker or poll timer fires.
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &started)
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
 
 	require.Eventually(t, func() bool {
-		return hookRun(t, c, started.Run.ID).Run.Status == domain.StatusClosed
+		return showRun(t, c.Admin, started.Run.ID).Run.Status == domain.StatusClosed
 	}, controltest.DialWait, 10*time.Millisecond, "callback steps did not run without a ticker")
 
-	run := hookRun(t, c, started.Run.ID)
+	run := showRun(t, c.Admin, started.Run.ID)
 	assert.Equal(t, "done", run.Run.Resolution)
 	require.Len(t, run.Steps, 2)
 	for _, step := range run.Steps {
@@ -229,10 +215,9 @@ def completed(run, step):
 func TestIdleRunAppliesNoInvocationPerPass(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, routingHooks)
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Key: "idle", Inputs: map[string]any{"task": "x"}}, &started)
-	c.PassUntil(func() bool { return len(hookRun(t, c, started.Run.ID).Steps) == 1 }, "start hook did not create work")
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Key: "idle", Inputs: map[string]any{"task": "x"}})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, started.Run.ID).Steps) == 1 }, "start hook did not create work")
 	records := func() []store.Record {
 		var out []store.Record
 		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: started.Run.ID}, &out)

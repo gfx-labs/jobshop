@@ -12,6 +12,7 @@ import (
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -20,7 +21,7 @@ import (
 // setRules rewrites the root's prompt_rules section.
 func setRules(t *testing.T, root config.Root, base []byte, rules string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(root.Config(), append(append([]byte{}, base...), []byte("prompt_rules:\n"+rules)...), 0o600))
+	testutil.WriteFile(t, root.Config(), append(append([]byte{}, base...), []byte("prompt_rules:\n"+rules)...), 0o600)
 }
 
 // TestPromptRules runs a dev session with a global system rule, a dev-only
@@ -100,7 +101,7 @@ func TestPromptRules(t *testing.T) {
 	assert.Equal(t, [][]string{{"global", "dev-only", "hook"}, nil}, applied, "unchanged rules are not resent (#397)")
 
 	// session prompt: the next ready ticket, labeled, nothing claimed.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	var next domain.Ticket
 	stop()
 	stop = start()
@@ -130,14 +131,14 @@ func TestPromptRules(t *testing.T) {
 
 	// Respawn whose session/load fails: a new conversation gets everything
 	// again. (A load that works keeps the record: see the turn above.)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "loadfail"), nil, 0o600))
+	writeMarker(t, root, "loadfail")
 	pid := hostPidOf(t, sdir)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id, Now: true}, nil))
 	passEventually(t, root.Dir, func() bool {
 		p := hostPidOf(t, sdir)
 		return p != 0 && p != pid && hostRunning(sdir)
 	}, "condition not met after supervisor passes")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(next.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	p = prompts()
 	last := p[len(p)-1]

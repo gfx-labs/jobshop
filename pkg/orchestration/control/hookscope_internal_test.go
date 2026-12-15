@@ -24,23 +24,57 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func hookPackRoot(t *testing.T) (config.Root, func(string, string)) {
+	t.Helper()
+	root := config.Root{Dir: t.TempDir()}
+	write := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(root.Dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		testutil.WriteText(t, path, body)
+	}
+	return root, write
+}
+
+func loadHookPack(t *testing.T, root config.Root) *liveConfig {
+	t.Helper()
+	accepted, err := newLiveConfig(loadConfig(t, root), root)
+	require.NoError(t, err)
+	return accepted
+}
+
+func startHookRun(t *testing.T, root config.Root, accepted *liveConfig) (*Controller, domain.Ticket, domain.RunFields) {
+	t.Helper()
+	db, err := sqlite.Open(t.Context(), root.DB(), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	c := &Controller{store: db, root: root, live: new(atomic.Pointer[liveConfig])}
+	c.live.Store(accepted)
+	params := rpc.RunStartParams{Workflow: "work"}
+	rp, err := c.planRun(t.Context(), accepted.cfg, scope{admin: true}, params)
+	require.NoError(t, err)
+	graph, err := c.buildRun(accepted.cfg, rp, params, nil, "")
+	require.NoError(t, err)
+	created, err := db.Apply(t.Context(), "test", graph)
+	require.NoError(t, err)
+	run := created[0]
+	fields, err := domain.DecodeFields[domain.RunFields](run)
+	require.NoError(t, err)
+	return c, run, fields
+}
 
 // A journaled plan applies only while its callback's references still
 // resolve inside the scope its run accepted. Moving a pool to another pack
 // instance, same name and project, revokes it for an unapplied plan.
 func TestHookPreparedPlanRespectsRevokedInstanceScope(t *testing.T) {
 	t.Parallel()
-	root := config.Root{Dir: t.TempDir()}
-	write := func(name, body string) {
-		t.Helper()
-		path := filepath.Join(root.Dir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	}
+	root, write := hookPackRoot(t)
 	write("jobshop.yaml", "pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: \"false\"}}\n")
 	write("cue.mod/module.cue", `module: "jobshop.test/scopes@v0"
 language: version: "v0.17.0"`)
@@ -56,25 +90,8 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 	write("two/pack.cue", `package two
 #Pack: {path: "two", prefix: "", pools: {}}`)
 	write("one/hooks.star", "def begin(run):\n    return [start_step(id=\"work\",pool=\"dev\",prompt=\"work\")]\ndef completed(run, step):\n    return []\n")
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
-	accepted, err := newLiveConfig(cfg, root)
-	require.NoError(t, err)
-	db, err := sqlite.Open(t.Context(), root.DB(), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c := &Controller{store: db, root: root, live: new(atomic.Pointer[liveConfig])}
-	c.live.Store(accepted)
-	params := rpc.RunStartParams{Workflow: "work"}
-	rp, err := c.planRun(t.Context(), accepted.cfg, scope{admin: true}, params)
-	require.NoError(t, err)
-	graph, err := c.buildRun(accepted.cfg, rp, params, nil, "")
-	require.NoError(t, err)
-	created, err := db.Apply(t.Context(), "test", graph)
-	require.NoError(t, err)
-	run := created[0]
-	fields, err := domain.DecodeFields[domain.RunFields](run)
-	require.NoError(t, err)
+	accepted := loadHookPack(t, root)
+	c, run, fields := startHookRun(t, root, accepted)
 	in := hooks.Invocation{
 		Run: run.ID, RunInput: &hooks.Run{ID: run.ID, Workflow: "work", Project: "js", State: domain.RunRunning},
 		ReadSet: map[string]int64{run.ID: run.Revision}, Entry: fields.Automation.OnStart, Digest: fields.Automation.Digest,
@@ -90,14 +107,9 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 
 	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+workflow+"}\n")
 	write("two/pack.cue", "package two\n#Pack: {path: \"two\", prefix: \"\"\n"+pool+"}\n")
-	moved, err := config.Load(root)
-	require.NoError(t, err)
-	current, err := newLiveConfig(moved, root)
-	require.NoError(t, err)
-	c.live.Store(current)
+	c.live.Store(loadHookPack(t, root))
 	require.Error(t, c.applyPlannedHook(t.Context(), "plan", in), "a prepared graph must not apply a now cross-instance step")
-	children, err := store.Children(t.Context(), db, run.ID)
-	require.NoError(t, err)
+	children := mustChildren(t, c, run.ID)
 	assert.Empty(t, children)
 }
 
@@ -105,13 +117,7 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 // nothing, even a finish with no references; its pin also names its instance.
 func TestHookRunWithoutAcceptedScopeFailsClosed(t *testing.T) {
 	t.Parallel()
-	root := config.Root{Dir: t.TempDir()}
-	write := func(name, body string) {
-		t.Helper()
-		path := filepath.Join(root.Dir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	}
+	root, write := hookPackRoot(t)
 	pack := `workflows: work: {project: "js", pin_callbacks: true, on_start: "hooks.star:begin", on_step_completed: "hooks.star:completed"}` + "\n"
 	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+pack+"}\n")
 	write("one/hooks.star", "def begin(run):\n    return [finish_run(outcome=\"done\")]\ndef completed(run, step):\n    return []\n")
@@ -120,11 +126,7 @@ func TestHookRunWithoutAcceptedScopeFailsClosed(t *testing.T) {
 		write("cue.mod/module.cue", `module: "jobshop.test/scopes@v0"
 language: version: "v0.17.0"`)
 		write("pack.cue", work)
-		cfg, err := config.Load(root)
-		require.NoError(t, err)
-		lc, err := newLiveConfig(cfg, root)
-		require.NoError(t, err)
-		return lc
+		return loadHookPack(t, root)
 	}
 	// Same script, selectors and roots, but no instance bounds its references.
 	hostLevel := load(`workflows: work: {project: "js", pin_callbacks: true, on_start: "one/hooks.star:begin", on_step_completed: "one/hooks.star:completed"}`)
@@ -133,21 +135,7 @@ import onepack "jobshop.test/scopes/one"
 packs: one: onepack.#Pack`)
 	require.NotEqual(t, accepted.cfg.HookRunPins["work"], hostLevel.cfg.HookRunPins["work"], "moving a workflow out of its instance changes its run pin")
 
-	db, err := sqlite.Open(t.Context(), root.DB(), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c := &Controller{store: db, root: root, live: new(atomic.Pointer[liveConfig])}
-	c.live.Store(accepted)
-	params := rpc.RunStartParams{Workflow: "work"}
-	rp, err := c.planRun(t.Context(), accepted.cfg, scope{admin: true}, params)
-	require.NoError(t, err)
-	graph, err := c.buildRun(accepted.cfg, rp, params, nil, "")
-	require.NoError(t, err)
-	created, err := db.Apply(t.Context(), "test", graph)
-	require.NoError(t, err)
-	run := created[0]
-	fields, err := domain.DecodeFields[domain.RunFields](run)
-	require.NoError(t, err)
+	c, run, fields := startHookRun(t, root, accepted)
 	require.True(t, hooks.ScopedRunPin(fields.Automation.Digest))
 	in := hooks.Invocation{
 		Run: run.ID, RunInput: &hooks.Run{ID: run.ID, Workflow: "work", Project: "js", State: domain.RunRunning},
@@ -162,7 +150,7 @@ packs: one: onepack.#Pack`)
 	fields.Automation.Scope = nil
 	data, err := json.Marshal(fields)
 	require.NoError(t, err)
-	run, err = db.Update(t.Context(), "test", run.ID, store.Update{Fields: data, IfRevision: run.Revision})
+	run, err = c.store.Update(t.Context(), "test", run.ID, store.Update{Fields: data, IfRevision: run.Revision})
 	require.NoError(t, err)
 	in.ReadSet = map[string]int64{run.ID: run.Revision}
 
@@ -173,8 +161,7 @@ packs: one: onepack.#Pack`)
 	assert.ErrorContains(t, c.applyPlannedHook(t.Context(), "plan", in), "accepted reference scope", "prepared apply")
 	_, err = c.resumeHook(t.Context(), "test", run, fields)
 	assert.ErrorContains(t, err, "accepted reference scope", "resume")
-	after, err := db.Get(t.Context(), run.ID)
-	require.NoError(t, err)
+	after := mustGet(t, c, run.ID)
 	assert.NotEqual(t, domain.StatusClosed, after.Status)
 }
 
@@ -182,13 +169,7 @@ packs: one: onepack.#Pack`)
 // another project since planning keeps the prepared graph from applying.
 func TestHookPreparedStaticChildRejectsRetryProjectDrift(t *testing.T) {
 	t.Parallel()
-	root := config.Root{Dir: t.TempDir()}
-	write := func(name, body string) {
-		t.Helper()
-		path := filepath.Join(root.Dir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	}
+	root, write := hookPackRoot(t)
 	write("jobshop.yaml", "pack: pack.cue\nprojects: {js: {}, other: {}}\ndefault_project: js\nagents: {fake: {command: \"false\"}}\n")
 	write("cue.mod/module.cue", `module: "jobshop.test/scopes@v0"
 language: version: "v0.17.0"`)
@@ -212,25 +193,8 @@ workflows: {
 	}
 	write("one/pack.cue", pack("js"))
 	write("one/hooks.star", "def begin(run):\n    return [start_run(workflow=\"child\",key=\"child\")]\ndef completed(run, step):\n    return []\n")
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
-	accepted, err := newLiveConfig(cfg, root)
-	require.NoError(t, err)
-	db, err := sqlite.Open(t.Context(), root.DB(), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c := &Controller{store: db, root: root, live: new(atomic.Pointer[liveConfig])}
-	c.live.Store(accepted)
-	params := rpc.RunStartParams{Workflow: "work"}
-	rp, err := c.planRun(t.Context(), accepted.cfg, scope{admin: true}, params)
-	require.NoError(t, err)
-	graph, err := c.buildRun(accepted.cfg, rp, params, nil, "")
-	require.NoError(t, err)
-	created, err := db.Apply(t.Context(), "test", graph)
-	require.NoError(t, err)
-	run := created[0]
-	fields, err := domain.DecodeFields[domain.RunFields](run)
-	require.NoError(t, err)
+	accepted := loadHookPack(t, root)
+	c, run, fields := startHookRun(t, root, accepted)
 	in := hooks.Invocation{
 		Run: run.ID, RunInput: &hooks.Run{ID: run.ID, Workflow: "work", Project: "js", State: domain.RunRunning},
 		ReadSet: map[string]int64{run.ID: run.Revision}, Entry: fields.Automation.OnStart, Digest: fields.Automation.Digest,
@@ -243,13 +207,9 @@ workflows: {
 	in.Plan = &planned
 
 	write("one/pack.cue", pack("other"))
-	moved, err := config.Load(root)
-	require.NoError(t, err)
-	current, err := newLiveConfig(moved, root)
-	require.NoError(t, err)
-	c.live.Store(current)
+	c.live.Store(loadHookPack(t, root))
 	assert.ErrorContains(t, c.applyPlannedHook(t.Context(), "plan", in), "planned pool retry changed")
-	_, err = store.OpenRun(t.Context(), db, "child", "child")
+	_, err = store.OpenRun(t.Context(), c.store, "child", "child")
 	assert.ErrorIs(t, err, domain.ErrNotFound, "no child run may be written")
 }
 
@@ -257,7 +217,7 @@ func TestHookURLControllerConfiguration(t *testing.T) {
 	t.Parallel()
 	c, _, _ := subController(t)
 	secret := []byte("topsecret")
-	require.NoError(t, os.WriteFile(filepath.Join(c.root.Dir, "sec"), secret, 0o600))
+	testutil.WriteFile(t, filepath.Join(c.root.Dir, "sec"), secret, 0o600)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if !hmac.Equal([]byte(r.Header.Get("X-Jobshop-Signature-256")), []byte(hookSignature(secret, body))) {
@@ -269,9 +229,7 @@ func TestHookURLControllerConfiguration(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cfg := *c.config()
 	cfg.Hooks = []config.Hook{{On: config.HookAction, URL: srv.URL, SecretFile: config.SecretPath("sec")}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	got := c.runHooks(t.Context(), c.config(), hooks.GuardEvent{On: config.HookAction, Action: "push"})
 	assert.Equal(t, hooks.Answer{Decision: domain.GuardDeny, Reason: "remote says no"}, got)
 }
@@ -286,7 +244,7 @@ func TestHookSandboxed(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	secret := filepath.Join(t.TempDir(), "secret")
-	require.NoError(t, os.WriteFile(secret, []byte("s3cret"), 0o600))
+	testutil.WriteText(t, secret, "s3cret")
 	cfgYAML := fmt.Sprintf(`projects:
   js: {}
 agents:
@@ -297,7 +255,7 @@ hooks:
   - on: action
     command: 'if cat %s >/dev/null 2>&1; then r=read; else r=hidden; fi; echo "{\"decision\":\"deny\",\"reason\":\"$r\"}"'
 `, dir, "[/nix/store, /etc, /run/current-system, /bin, /usr/bin, /lib, /lib64, /usr/lib, /usr/lib64]", secret)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(cfgYAML), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfgYAML)
 	root := config.Root{Dir: dir}
 	cfg, err := config.Load(root)
 	require.NoError(t, err)
@@ -338,13 +296,13 @@ func TestHookAcceptedManifestBindsAuthority(t *testing.T) {
 			cfg.Automation.Shell = true
 		},
 		"credential": func(t *testing.T, root config.Root, _ *config.Config) {
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "credential"), []byte("rotated"), 0o600))
+			testutil.WriteText(t, filepath.Join(root.Dir, "credential"), "rotated")
 		},
 		"source": func(t *testing.T, root config.Root, _ *config.Config) {
 			path := filepath.Join(root.Dir, "pack", "hooks.star")
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(path, append(data, []byte("\n# changed\n")...), 0o600))
+			testutil.WriteFile(t, path, append(data, []byte("\n# changed\n")...), 0o600)
 		},
 		"asset_root": func(t *testing.T, root config.Root, _ *config.Config) {
 			path := filepath.Join(root.Dir, "pack")
@@ -352,7 +310,7 @@ func TestHookAcceptedManifestBindsAuthority(t *testing.T) {
 			require.NoError(t, os.Mkdir(path+"-replacement", 0o700))
 			data, err := os.ReadFile(filepath.Join(path+"-original", "hooks.star"))
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(filepath.Join(path+"-replacement", "hooks.star"), data, 0o600))
+			testutil.WriteFile(t, filepath.Join(path+"-replacement", "hooks.star"), data, 0o600)
 			require.NoError(t, os.Symlink(path+"-replacement", path))
 		},
 		"root": nil,
@@ -381,10 +339,10 @@ workflows: dynamic: {
 }
 }`
 			script := "def begin(run):\n    return []\ndef alternate(run):\n    return []\ndef completed(run, step):\n    return []\n"
-			require.NoError(t, os.WriteFile(root.Config(), []byte(host), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(pack), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack", "hooks.star"), []byte(script), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "credential"), []byte("accepted"), 0o600))
+			testutil.WriteText(t, root.Config(), host)
+			testutil.WriteText(t, filepath.Join(root.Dir, "pack.cue"), pack)
+			testutil.WriteText(t, filepath.Join(root.Dir, "pack", "hooks.star"), script)
+			testutil.WriteText(t, filepath.Join(root.Dir, "credential"), "accepted")
 			cfg, err := config.Load(root)
 			require.NoError(t, err)
 			accepted, err := newLiveConfig(cfg, root)
@@ -399,7 +357,7 @@ workflows: dynamic: {
 			}
 			if name == "root" {
 				newRoot := config.Root{Dir: t.TempDir()}
-				require.NoError(t, os.WriteFile(filepath.Join(newRoot.Dir, "credential"), []byte("accepted"), 0o600))
+				testutil.WriteText(t, filepath.Join(newRoot.Dir, "credential"), "accepted")
 				root = newRoot
 			}
 			_, err = newLiveConfig(saved, root)

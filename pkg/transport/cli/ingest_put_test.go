@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/gfx-labs/jobshop/pkg/config"
 )
 
 // TestIngestPut: `ingest put` spools a generic delivery, prints
@@ -44,4 +44,16 @@ ingest:
 	// A spool path that is a directory cannot be opened.
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "bad.db"), 0o700))
 	require.Error(t, put(ingestPutCmd{Endpoint: "hints", Spool: "bad.db"}))
+}
+
+// TestIngestDrainOnce: `ingest drain --once` against a running controller
+// exits 0 with an empty spool and reports nothing moved (#335).
+func TestIngestDrainOnce(t *testing.T) {
+	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
+	controltest.StartWith(t, root)
+
+	buf := captureStdout(t)
+
+	require.NoError(t, ingestDrainCmd{Once: true}.Run(&Globals{Socket: root.AdminSocket()}))
+	assert.Equal(t, "moved 0 (new 0), bad 0\n", buf.String())
 }

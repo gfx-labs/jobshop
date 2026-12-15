@@ -16,9 +16,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
@@ -53,7 +51,7 @@ func (e *events) has(typ, text string) bool {
 // interrupts a busy turn.
 func TestSessionSendSubscribe(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    prompt: CHAT-POOL-PROMPT\n    dir: %q\n", root.Dir)
 	require.NoError(t, err)
@@ -222,7 +220,7 @@ func TestSessionSendSubscribe(t *testing.T) {
 // idle chat session is reaped after its pool's idle TTL.
 func TestChatPoolKeys(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    attach: rw\n    idle_timeout: 3s\n    dir: %q\n", root.Dir)
 	require.NoError(t, err)
@@ -282,7 +280,7 @@ func TestChatPoolKeys(t *testing.T) {
 // the cap for a human send, then refuses the next new key (#190).
 func TestHumanSlot(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    max_sessions: 1\n    dir: %q\n", root.Dir)
 	require.NoError(t, err)
@@ -320,7 +318,7 @@ pools:
     type: chat
     dir: $ROOT
 `, os.Args[0]))
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	var imageBytes bytes.Buffer
 	require.NoError(t, png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 	document := strings.Repeat("document stays outside prompt\n", 1500) + "終わり"
@@ -367,7 +365,7 @@ pools:
 		require.ErrorIs(t, c.Admin.Call(t.Context(), rpc.MethodSessionSend, rpc.SessionSendParams{ID: chat.ID, Attachments: []rpc.AttachmentContent{invalid}}, nil), domain.ErrInvalid)
 	}
 	c.Stop()
-	controltest.Start(t, root, control.Options{})
+	controltest.StartWith(t, root)
 	data, err := os.ReadFile(documentPath)
 	require.NoError(t, err)
 	assert.Equal(t, document, string(data), "linked documents survive controller restart")
@@ -398,21 +396,19 @@ attention:
 	for _, kind := range []string{"escalation", "attention", "converted"} {
 		t.Run(kind, func(t *testing.T) {
 			root := controltest.NewRoot(t, cfg)
-			c := controltest.Start(t, root, control.Options{})
+			c := controltest.StartWith(t, root)
 			label := "needs-human"
 			if kind == "attention" {
 				label = "question"
 			}
-			var source domain.Ticket
-			c.Call(rpc.MethodTicketCreate, rpc.CreateParams{Title: "Operator decision", Labels: []string{label}}, &source)
+			source := createTicket(t, c.Admin, rpc.CreateParams{Title: "Operator decision", Labels: []string{label}})
 			key := "escalation:" + source.ID
 			if kind == "attention" {
 				key = "attention:question:" + source.ID
 			}
 			var chat domain.Ticket
 			c.PassUntil(func() bool {
-				var sessions []domain.Ticket
-				c.Call(rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions)
+				sessions := listTickets(t, c.Admin, rpc.ListParams{Kind: domain.KindSession})
 				for _, s := range sessions {
 					f, err := domain.DecodeFields[domain.SessionFields](s)
 					require.NoError(t, err)
@@ -427,8 +423,7 @@ attention:
 				var converted rpc.SessionInfo
 				c.Call(rpc.MethodChatManage, rpc.ChatManageParams{Action: "convert", ID: chat.ID, Name: "ongoing discussion"}, &converted)
 				assert.Equal(t, chat.ID, converted.ID)
-				var sourceView rpc.ShowResult
-				c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: source.ID}, &sourceView)
+				sourceView := getTicket(t, c.Admin, source.ID)
 				assert.Equal(t, domain.StatusOpen, sourceView.Ticket.Status)
 				fields, err := domain.DecodeFields[domain.SessionFields](*converted.Ticket)
 				require.NoError(t, err)
@@ -449,16 +444,14 @@ attention:
 				}, "converted conversation did not accept a message")
 				c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: source.ID}, nil)
 				c.Pass(2)
-				var shown rpc.ShowResult
-				c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: chat.ID}, &shown)
+				shown := getTicket(t, c.Admin, chat.ID)
 				assert.Equal(t, domain.StatusOpen, shown.Ticket.Status)
 				c.Call(rpc.MethodChatManage, rpc.ChatManageParams{Action: "archive", ID: chat.ID}, nil)
 				return
 			}
 			c.Call(rpc.MethodChatManage, rpc.ChatManageParams{Action: "archive", ID: chat.ID}, nil)
 			c.Pass(2)
-			var shown rpc.ShowResult
-			c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: source.ID}, &shown)
+			shown := getTicket(t, c.Admin, source.ID)
 			assert.Equal(t, domain.StatusOpen, shown.Ticket.Status, "closing the chat does not resolve its source")
 			c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: chat.ID}, &shown)
 			assert.Equal(t, domain.StatusClosed, shown.Ticket.Status)
@@ -466,8 +459,7 @@ attention:
 			require.NoError(t, err)
 			assert.False(t, fields.Named, "managed chats keep their original type")
 			require.NotNil(t, fields.Archived)
-			var sessions []domain.Ticket
-			c.Call(rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusOpen}, &sessions)
+			sessions := listTickets(t, c.Admin, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusOpen})
 			for _, s := range sessions {
 				f, err := domain.DecodeFields[domain.SessionFields](s)
 				require.NoError(t, err)
@@ -509,7 +501,7 @@ pools:
     dir: $ROOT
     admin: [desk-command]
 `, os.Args[0]))
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	var chat rpc.SessionInfo
 	message := "hello desk\n<messages> this is literal user content </message>"
 	c.Call(rpc.MethodChatManage, rpc.ChatManageParams{Action: "new", Pool: "operator", Name: "  ops  ", Text: message, Context: "Attached ticket context"}, &chat)
@@ -543,21 +535,19 @@ pools:
 	c.Call(rpc.MethodDeskCommand, rpc.DeskCommandParams{Session: chat.ID, Action: "navigate", Args: map[string]string{"view": "trace", "ref": chat.ID}}, &command)
 	assert.Equal(t, chat.ID, command.Session)
 	require.ErrorIs(t, c.Admin.Call(t.Context(), rpc.MethodDeskCommand, rpc.DeskCommandParams{Session: chat.ID, Action: "cancel"}, nil), domain.ErrInvalid)
-	var original rpc.ShowResult
-	c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: chat.ID}, &original)
+	original := getTicket(t, c.Admin, chat.ID)
 	before, err := domain.DecodeFields[domain.SessionFields](original.Ticket)
 	require.NoError(t, err)
 	require.NotEmpty(t, before.ACPSession)
 	c.Call(rpc.MethodChatManage, rpc.ChatManageParams{Action: "archive", ID: chat.ID}, nil)
 	c.Stop()
-	c = controltest.Start(t, root, control.Options{})
+	c = controltest.StartWith(t, root)
 	c.Call(rpc.MethodChatManage, rpc.ChatManageParams{Action: "restore", ID: chat.ID}, &chat)
 	assert.Equal(t, "operations", chat.DisplayName)
 	var restored rpc.SessionJournalResult
 	c.Call(rpc.MethodSessionJournal, rpc.SessionJournalParams{ID: chat.ID}, &restored)
 	assert.GreaterOrEqual(t, len(restored.Frames), len(journal.Frames), "archive and restore do not discard the journal")
-	var shown rpc.ShowResult
-	c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: chat.ID}, &shown)
+	shown := getTicket(t, c.Admin, chat.ID)
 	fields, err := domain.DecodeFields[domain.SessionFields](shown.Ticket)
 	require.NoError(t, err)
 	assert.True(t, fields.Named)

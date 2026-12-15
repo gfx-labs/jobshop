@@ -26,6 +26,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // fakeHost is a ship.Host over fixed tickets and a temp dir.
@@ -101,7 +102,7 @@ func writeFrames(t *testing.T, dir string, n int) {
 	for i := 1; i <= n; i++ {
 		fmt.Fprintf(&b, `{"seq":%d,"t":%d,"from":"agent","msg":{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk"}}}}`+"\n", i, 1000+i)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, host.JournalFile), []byte(b.String()), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, host.JournalFile), b.String())
 }
 
 func setup(t *testing.T) (*fakeHost, *fakeVL, *journal.Client, *ship.Shipper) {

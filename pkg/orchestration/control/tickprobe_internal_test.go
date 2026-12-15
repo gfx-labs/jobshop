@@ -16,6 +16,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 const quietYAML = `projects:
@@ -30,7 +31,7 @@ pools:
 func writeFile(t *testing.T, dir, name, body string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, name), body)
 }
 
 func psi(total int) string {

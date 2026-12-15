@@ -8,15 +8,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +27,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -52,6 +49,10 @@ type fakeThreads struct {
 	cs    map[string][]threads.Comment
 	since map[string]time.Time
 	pr    map[string]bool
+}
+
+func newFakeThreads() *fakeThreads {
+	return &fakeThreads{cs: map[string][]threads.Comment{}, since: map[string]time.Time{}, pr: map[string]bool{}}
 }
 
 func (f *fakeThreads) add(key string, cm github.Comment) {
@@ -77,47 +78,30 @@ func (f *fakeThreads) Comments(_ context.Context, th threads.Thread, since time.
 func subController(t *testing.T) (*Controller, *scanClock, *fakeThreads) {
 	t.Helper()
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, subYAML, dir), 0o600))
+	testutil.WriteFile(t, filepath.Join(dir, config.FileName), fmt.Appendf(nil, subYAML, dir), 0o600)
 	root := config.Root{Dir: dir}
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	live := new(atomic.Pointer[liveConfig])
-	live.Store(lc)
 	clk := newScanClock(time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC))
 	// Commits kick the hub as in production; no pumpEvents runs, so a
 	// test can wait on events.wake for the next write (JOB-84).
-	ev := newHub(0)
-	st, err := sqlite.Open(t.Context(), filepath.Join(dir, "db"), sqlite.Options{Now: clk.now, Prefix: func(p string) string { return p }, OnCommit: ev.kick})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	c := &Controller{
-		root: root, live: live, store: st, opt: Options{Clock: clk}, log: slog.New(slog.DiscardHandler),
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{}, events: ev,
-	}
-	c.ctx = t.Context()
+	c := fixtureController(t, root, loadConfig(t, root), clk, newHub(0))
 	// Cleanups run last in, first out: wait for goroutines the controller
 	// started (t.Context is already done) before the store closes and
 	// TempDir is removed, or one still writing makes RemoveAll fail with
 	// "directory not empty" (#1131).
 	t.Cleanup(c.wg.Wait)
-	src := &fakeThreads{cs: map[string][]threads.Comment{}, since: map[string]time.Time{}, pr: map[string]bool{}}
-	return c, clk, src
+	return c, clk, newFakeThreads()
 }
 
 func threadsOf(t *testing.T, c *Controller, id string) []threads.Thread {
 	t.Helper()
-	tk, err := c.store.Get(t.Context(), id)
-	require.NoError(t, err)
+	tk := mustGet(t, c, id)
 	sm, _ := threads.DecodeMeta(tk.Meta)
 	return sm.Threads
 }
 
 func messagesTo(t *testing.T, c *Controller, to string) []domain.Ticket {
 	t.Helper()
-	msgs, err := c.store.List(t.Context(), store.Filter{Kind: domain.KindMessage})
-	require.NoError(t, err)
+	msgs := mustList(t, c, store.Filter{Kind: domain.KindMessage})
 	var out []domain.Ticket
 	for _, m := range msgs {
 		f, err := domain.DecodeFields[domain.MessageFields](m)
@@ -145,9 +129,8 @@ func TestSubscriptionsWorkingSession(t *testing.T) {
 	ctx := t.Context()
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"github":{"repo":"acme/widget","issue":7}}`)})
-	_, _, err := c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
-	_, err = store.AddComment(ctx, c.store, sess.ID, tk.ID, "PR https://github.com/other/lib/pull/12 head abc")
+	mustClaim(t, c, tk.ID, sess.ID)
+	_, err := store.AddComment(ctx, c.store, sess.ID, tk.ID, "PR https://github.com/other/lib/pull/12 head abc")
 	require.NoError(t, err)
 
 	c.pollSubscriptions(ctx, src)
@@ -176,8 +159,7 @@ func TestSubscriptionsWorkingSession(t *testing.T) {
 	f, err := domain.DecodeFields[domain.MessageFields](msgs[0])
 	require.NoError(t, err)
 	assert.True(t, f.Interrupt)
-	cs, err := store.Comments(ctx, c.store, tk.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, tk.ID)
 	assert.Equal(t, "github:alice", cs[len(cs)-1].Author)
 
 	c.pollSubscriptions(ctx, src)
@@ -203,8 +185,7 @@ func TestSubscriptionsResume(t *testing.T) {
 	clk.advance(time.Hour)
 	src.add("acme/widget#3", github.Comment{Author: "bob", Body: "one more thing", At: clk.now()})
 	c.pollSubscriptions(ctx, src)
-	got, err := c.store.Get(ctx, tk.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, tk.ID)
 	assert.Equal(t, domain.StatusOpen, got.Status)
 	assert.Equal(t, sess.ID, got.Holder, "same session resumes it")
 
@@ -215,8 +196,7 @@ func TestSubscriptionsResume(t *testing.T) {
 	clk.advance(25 * time.Hour)
 	src.add("acme/widget#3", github.Comment{Author: "bob", Body: "late", At: clk.now()})
 	c.pollSubscriptions(ctx, src)
-	got, err = c.store.Get(ctx, tk.ID)
-	require.NoError(t, err)
+	got = mustGet(t, c, tk.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status, "outside the window")
 }
 
@@ -226,11 +206,10 @@ func TestSubscribeMethod(t *testing.T) {
 	c, clk, src := subController(t)
 	ctx := t.Context()
 	sess := mkSession(t, c)
-	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev"})
-	_, _, err := c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	tk := devTask(t, c, "work")
+	mustClaim(t, c, tk.ID, sess.ID)
 	sc := scope{actor: sess.ID, session: sess.ID, project: "js", pool: "dev"}
-	_, err = c.subscribe(ctx, sc, rpc.SubscribeParams{Repo: "bad", Number: 1})
+	_, err := c.subscribe(ctx, sc, rpc.SubscribeParams{Repo: "bad", Number: 1})
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	_, err = c.subscribe(ctx, sc, rpc.SubscribeParams{Repo: "x/y", Number: 9})
 	require.NoError(t, err)
@@ -264,12 +243,10 @@ func TestSubscriptionsLinear(t *testing.T) {
 	c, clk, gh := subController(t)
 	ctx := t.Context()
 	tokFile := filepath.Join(t.TempDir(), "tok")
-	require.NoError(t, os.WriteFile(tokFile, []byte("lin_api_x\n"), 0o600))
+	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"ENG"}}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
 
 	var mu sync.Mutex
@@ -298,8 +275,7 @@ func TestSubscriptionsLinear(t *testing.T) {
 
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"linear":{"workspace":"acme","issue":"ENG-5"},"github":{"repo":"acme/app"}}`)})
-	_, _, err = c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 	addNode("old", "Ann", false, clk.now().Add(-time.Hour))
 
 	c.pollSubscriptions(ctx, src)
@@ -321,8 +297,7 @@ func TestSubscriptionsLinear(t *testing.T) {
 	assert.Contains(t, msgs[0].Body, "New on Linear issue ENG-5")
 	assert.Contains(t, msgs[0].Body, "please also fix logout")
 	assert.Contains(t, msgs[0].Body, "https://linear.app/acme/issue/ENG-5")
-	cs, err := store.Comments(ctx, c.store, tk.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, tk.ID)
 	assert.Equal(t, "linear:Ann", cs[len(cs)-1].Author)
 
 	c.pollSubscriptions(ctx, src)
@@ -337,7 +312,7 @@ func TestSubscriptionsGitHubTokenSelf(t *testing.T) {
 	c, clk, src := subController(t)
 	ctx := t.Context()
 	pat := filepath.Join(t.TempDir(), "pat")
-	require.NoError(t, os.WriteFile(pat, []byte("ghp_x\n"), 0o600))
+	testutil.WriteText(t, pat, "ghp_x\n")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer ghp_x", r.Header.Get("Authorization"))
 		_, _ = w.Write([]byte(`{"login":"Alice"}`))
@@ -345,15 +320,12 @@ func TestSubscriptionsGitHubTokenSelf(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cfg := *c.config()
 	cfg.Identities = map[string]config.Identity{"me": {Kind: config.IdentityGitHubToken, TokenFile: config.SecretPath(pat), Repos: []string{"acme/*"}, APIURL: srv.URL}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
 
 	sess := mkSession(t, c)
 	tk := mkTicket(t, c, store.NewTicket{Title: "work", Pool: "dev", Meta: json.RawMessage(`{"github":{"repo":"acme/widget","issue":7}}`)})
-	_, _, err = c.store.Claim(ctx, tk.ID, sess.ID, time.Hour)
-	require.NoError(t, err)
+	mustClaim(t, c, tk.ID, sess.ID)
 	c.pollSubscriptions(ctx, src)
 
 	at := clk.now().Add(time.Minute)
@@ -419,9 +391,7 @@ func TestSubscriptionsBots(t *testing.T) {
 		Kind: config.IdentityGitHubApp, AppID: 1, PrivateKeyFile: config.SecretPath(writeRSAKey(t)), Repos: []string{"acme/*"},
 		Installations: map[string]int64{"acme": 2}, APIURL: srv.URL,
 	}}
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 	c.minter = identity.NewMinter()
 
 	sess := mkSession(t, c)
@@ -446,8 +416,7 @@ func TestSubscriptionsBots(t *testing.T) {
 	f, err := domain.DecodeFields[domain.MessageFields](msgs[0])
 	require.NoError(t, err)
 	assert.True(t, f.Interrupt)
-	cs, err := store.Comments(ctx, c.store, tk.ID)
-	require.NoError(t, err)
+	cs := mustComments(t, c, tk.ID)
 	assert.Equal(t, "github:kody[bot]", cs[len(cs)-1].Author)
 
 	_, err = store.Close(ctx, c.store, sess.ID, tk.ID, &cl, "done")
@@ -455,8 +424,7 @@ func TestSubscriptionsBots(t *testing.T) {
 	clk.advance(time.Hour)
 	src.add("acme/widget#4", github.Comment{Author: "kody[bot]", Bot: true, Kind: "review comment", Body: "one more", At: clk.now()})
 	c.pollSubscriptions(ctx, src)
-	got, err := c.store.Get(ctx, tk.ID)
-	require.NoError(t, err)
+	got := mustGet(t, c, tk.ID)
 	assert.Equal(t, domain.StatusOpen, got.Status, "a listed bot resumes the ticket")
 }
 
@@ -465,6 +433,6 @@ func writeRSAKey(t *testing.T) string {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	p := filepath.Join(t.TempDir(), "key.pem")
-	require.NoError(t, os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600))
+	testutil.WriteFile(t, p, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600)
 	return p
 }

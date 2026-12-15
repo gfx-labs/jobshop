@@ -14,6 +14,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
 	"github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // TestLastGood: a merged config round-trips through the last good file,
@@ -38,9 +39,12 @@ func TestLastGood(t *testing.T) {
 	assert.Equal(t, c.Workflows["pr-work"].PackVars, lg.Workflows["pr-work"].PackVars)
 	assert.Equal(t, c.Instances, lg.Instances)
 
+	writeBrokenPrompt := func() {
+		writePack(t, dir, `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", prompt_file: "p.md"}}`, "")
+		WriteFiles(t, dir, map[string]string{"p.md": "hi {{.who}}"})
+	}
 	// A pack with a var this binary does not set: last good, plus the error.
-	writePack(t, dir, `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", prompt_file: "p.md"}}`, "")
-	writeFiles(t, dir, map[string]string{"p.md": "hi {{.who}}"})
+	writeBrokenPrompt()
 	got, err := LoadOrLastGood(r)
 	require.ErrorIs(t, err, pack.ErrPack)
 	assert.ErrorContains(t, err, `var "who" is not set`)
@@ -54,7 +58,7 @@ func TestLastGood(t *testing.T) {
 	require.NotNil(t, got)
 
 	// Host errors still fail.
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "bogus: 1\n"})
+	WriteFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "bogus: 1\n"})
 	got, err = LoadOrLastGood(r)
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, pack.ErrPack))
@@ -62,19 +66,42 @@ func TestLastGood(t *testing.T) {
 
 	// No last good: the pack error fails the start.
 	require.NoError(t, os.Remove(r.LastGood()))
-	writePack(t, dir, `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", prompt_file: "p.md"}}`, "")
-	writeFiles(t, dir, map[string]string{"p.md": "hi {{.who}}"})
+	writeBrokenPrompt()
 	got, err = LoadOrLastGood(r)
 	require.ErrorIs(t, err, pack.ErrPack)
 	assert.Nil(t, got)
 }
 
+const fixtureHooks = "def begin(run):\n    return []\ndef completed(run, step):\n    return []\ndef handle(event, args):\n    return []\n"
+
+func acceptFixtureHooks(t *testing.T, c *Config) {
+	t.Helper()
+	// Last-good snapshots require accepted hook identities, not only parsed config.
+	c.HookDigests = map[string]string{}
+	accept := func(entry string) {
+		if entry == "" || c.HookDigests[entry] != "" {
+			return
+		}
+		file, function, _ := strings.Cut(entry, ":")
+		engine, err := automation.Load(context.Background(), filepath.Dir(file), []string{filepath.Base(file) + ":" + function}, automation.Options{})
+		require.NoError(t, err)
+		c.HookDigests[entry] = engine.Digest()
+	}
+	for _, workflow := range c.Workflows {
+		accept(workflow.OnStart)
+		accept(workflow.OnStepCompleted)
+	}
+	for _, trigger := range c.Triggers {
+		accept(trigger.Handler)
+	}
+}
+
 func TestLastGoodHookMetadata(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"app/hooks.star": "def begin(run):\n    return []\ndef completed(run, step):\n    return []\ndef handle(event, args):\n    return []\n",
+	WriteFiles(t, dir, map[string]string{
+		"app/hooks.star": fixtureHooks,
 	})
-	writePack(t, dir, `
+	c := mustLoadPack(t, dir, `
 #Pack: {
  path: "app"
  pools: dev: {agent: "a", dir: "/w"}
@@ -84,15 +111,10 @@ func TestLastGoodHookMetadata(t *testing.T) {
 packs: first: #Pack
 packs: second: #Pack
 `, "")
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
-	c.HookDigests = map[string]string{}
-	for _, entry := range []string{c.Workflows["first-change"].OnStart, c.Workflows["first-change"].OnStepCompleted, c.Triggers["first-incoming"].Handler} {
-		file, fn, _ := strings.Cut(entry, ":")
-		engine, err := automation.Load(context.Background(), filepath.Dir(file), []string{filepath.Base(file) + ":" + fn}, automation.Options{})
-		require.NoError(t, err)
-		c.HookDigests[entry] = engine.Digest()
-	}
+	require.NotEmpty(t, c.Workflows["first-change"].OnStart)
+	require.NotEmpty(t, c.Workflows["first-change"].OnStepCompleted)
+	require.NotEmpty(t, c.Triggers["first-incoming"].Handler)
+	acceptFixtureHooks(t, c)
 	root := Root{Dir: dir}
 	require.NoError(t, SaveLastGood(root.LastGood(), c))
 
@@ -139,7 +161,7 @@ packs: second: #Pack
 			tc.mutate(snapshot)
 			data, err := yaml.Marshal(snapshot)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(root.LastGood(), data, 0o600))
+			testutil.WriteFile(t, root.LastGood(), data, 0o600)
 			_, err = LoadLastGood(root.LastGood())
 			require.Error(t, err)
 		})
@@ -149,12 +171,12 @@ packs: second: #Pack
 	flat.Pack = ""
 	legacy, err := yaml.Marshal(&flat)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(root.LastGood(), legacy, 0o600))
+	testutil.WriteFile(t, root.LastGood(), legacy, 0o600)
 	_, err = LoadLastGood(root.LastGood())
 	require.ErrorContains(t, err, "metadata")
 
 	// An incomplete accepted manifest cannot replace the previously saved snapshot.
-	require.NoError(t, os.WriteFile(root.LastGood(), saved, 0o600))
+	testutil.WriteFile(t, root.LastGood(), saved, 0o600)
 	delete(c.HookDigests, c.Triggers["first-incoming"].Handler)
 	require.Error(t, SaveLastGood(root.LastGood(), c))
 	unchanged, err := os.ReadFile(root.LastGood())
@@ -174,7 +196,7 @@ func TestLastGoodLegacyWithoutHooks(t *testing.T) {
 	require.NoError(t, err)
 	for name, data := range map[string][]byte{"flat": legacy, "envelope": snapshot} {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, os.WriteFile(path, data, 0o600))
+			testutil.WriteFile(t, path, data, 0o600)
 			c, err := LoadLastGood(path)
 			require.NoError(t, err)
 			assert.Equal(t, "first line\nsecond line\n", c.Pools["dev"].Prompt)
@@ -183,7 +205,7 @@ func TestLastGoodLegacyWithoutHooks(t *testing.T) {
 	definitions["packs"] = []any{map[string]any{"path": "missing"}}
 	unresolved, err := yaml.Marshal(definitions)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, unresolved, 0o600))
+	testutil.WriteFile(t, path, unresolved, 0o600)
 	_, err = LoadLastGood(path)
 	require.ErrorContains(t, err, "packs")
 }

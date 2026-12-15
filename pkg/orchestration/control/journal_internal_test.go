@@ -19,6 +19,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,7 +44,7 @@ func writeJournal(t *testing.T, c *Controller, id string, n int) {
 		}
 		fmt.Fprintf(&b, `{"seq":%d,"t":%d,"from":%q,"msg":%s}`+"\n", i, 1000+i, from, msg)
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "journal.ndjson"), []byte(b.String()), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "journal.ndjson"), b.String())
 }
 
 func TestSessionJournal(t *testing.T) {
@@ -51,7 +52,7 @@ func TestSessionJournal(t *testing.T) {
 	c, _, _ := scanControllerYAML(t, journalYAML)
 	ctx := t.Context()
 	admin := scope{admin: true, actor: "admin"}
-	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+	sess := fakeAgentSession(t, c)
 	writeJournal(t, c, sess.ID, 10)
 
 	page := func(sc scope, p rpc.SessionJournalParams) rpc.SessionJournalResult {
@@ -97,7 +98,7 @@ func TestSessionJournal(t *testing.T) {
 	// A session reads its own; another session without the grant is refused.
 	own := scope{actor: sess.ID, session: sess.ID, project: "js", pool: "dev"}
 	assert.Len(t, page(own, rpc.SessionJournalParams{ID: sess.ID}).Frames, 10)
-	other := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+	other := fakeAgentSession(t, c)
 	_, err := c.sessionJournal(ctx, scope{actor: other.ID, session: other.ID, project: "js", pool: "dev"}, rpc.SessionJournalParams{ID: sess.ID})
 	require.ErrorIs(t, err, rpc.ErrForbidden)
 
@@ -110,8 +111,7 @@ func TestSessionJournal(t *testing.T) {
 	require.ErrorIs(t, err, rpc.ErrForbidden)
 
 	// An ended session's journal is still readable.
-	_, err = store.Close(ctx, c.store, "admin", sess.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "admin", sess.ID, "done")
 	assert.Len(t, page(admin, rpc.SessionJournalParams{ID: sess.ID}).Frames, 10)
 
 	// Not a session.
@@ -167,21 +167,17 @@ func TestJournalCompressSweep(t *testing.T) {
 	cfg := *c.config()
 	cfg.Journal.Compress.After = "24h"
 	cfg.Journal.Compress.Level = 3
-	lc, err := newLiveConfig(&cfg)
-	require.NoError(t, err)
-	c.live.Store(lc)
+	installConfig(t, c, &cfg)
 
 	mk := func() domain.Ticket {
-		s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+		s := fakeAgentSession(t, c)
 		writeJournal(t, c, s.ID, 10)
 		return s
 	}
 	old, newer, open := mk(), mk(), mk()
-	_, err = store.Close(ctx, c.store, "controller", old.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "controller", old.ID, "done")
 	clk.advance(23 * time.Hour)
-	_, err = store.Close(ctx, c.store, "controller", newer.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "controller", newer.ID, "done")
 	clk.advance(2 * time.Hour)
 
 	c.maybeCompressJournals(t.Context(), c.config())
@@ -248,14 +244,13 @@ func TestJournalCompressSweep(t *testing.T) {
 func TestJournalCompressOff(t *testing.T) {
 	t.Parallel()
 	c, clk, _ := scanControllerYAML(t, journalYAML)
-	s := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+	s := fakeAgentSession(t, c)
 	writeJournal(t, c, s.ID, 3)
-	_, err := store.Close(t.Context(), c.store, "controller", s.ID, nil, "done")
-	require.NoError(t, err)
+	mustClose(t, c, "controller", s.ID, "done")
 	clk.advance(1000 * time.Hour)
 	c.maybeCompressJournals(t.Context(), c.config())
 	c.wg.Wait()
-	_, err = os.Stat(filepath.Join(c.root.SessionDir(s.ID), host.JournalFile))
+	_, err := os.Stat(filepath.Join(c.root.SessionDir(s.ID), host.JournalFile))
 	require.NoError(t, err)
 	assert.True(t, c.compressor().LastSweep().IsZero())
 }

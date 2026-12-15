@@ -2,8 +2,6 @@ package control_test
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -11,9 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -67,16 +64,9 @@ func subscribe(ctx context.Context, t *testing.T, sock string, p rpc.EventsSubsc
 
 func TestEventsSubscribe(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\ndefault_project: js\n"), 0o600))
-	root := config.Root{Dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-	admin := dial(t, root.AdminSocket())
+	root := controltest.NewRoot(t, "projects:\n  js: {}\ndefault_project: js\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
 
 	all, _ := subscribe(ctx, t, root.AdminSocket(), rpc.EventsSubscribeParams{})
 	labeled, _ := subscribe(ctx, t, root.AdminSocket(), rpc.EventsSubscribeParams{Labels: []string{"needs-human"}})
@@ -91,8 +81,7 @@ func TestEventsSubscribe(t *testing.T) {
 	require.NoError(t, admin.Call(ctx, rpc.MethodRelease, rpc.ReleaseParams{ID: a.ID}, nil))
 	require.NoError(t, admin.Call(ctx, rpc.MethodLabelRemove, rpc.LabelParams{ID: a.ID, Label: "needs-human"}, nil))
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: a.ID}, nil))
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: sess.Ticket.ID}, nil))
 
 	for _, op := range []string{"create", "label_add", "comment", "claim", "release", "label_remove", "close"} {
@@ -140,8 +129,7 @@ func TestEventsSubscribe(t *testing.T) {
 	assert.True(t, replay.has(rpc.EventKindSession, rpc.OpSessionStop, sess.Ticket.ID))
 
 	// Session sockets cannot subscribe.
-	var s2 rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"}, &s2))
-	_, err = dial(t, s2.Socket).Events(ctx, rpc.EventsSubscribeParams{}, func(rpc.Event) {})
+	s2 := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
+	_, err := dial(t, s2.Socket).Events(ctx, rpc.EventsSubscribeParams{}, func(rpc.Event) {})
 	assert.ErrorIs(t, err, rpc.ErrForbidden)
 }

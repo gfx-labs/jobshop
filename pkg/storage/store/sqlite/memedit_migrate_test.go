@@ -18,27 +18,17 @@ import (
 func TestMemoryEditsMigrate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
+	path := migrationPath(t)
 
-	db, err := openAt21(t, path)
-	require.NoError(t, err)
-	for _, q := range []string{
+	seedAt21(t, path,
 		"DROP INDEX ru_memory_edits_pr",
-		"CREATE TABLE memory_edits (id INTEGER PRIMARY KEY, pr TEXT NOT NULL DEFAULT '', learnings TEXT NOT NULL DEFAULT '[]', pools TEXT NOT NULL DEFAULT '[]', merged_at INTEGER NOT NULL, baseline TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'pending', after TEXT NOT NULL DEFAULT '{}', reason TEXT NOT NULL DEFAULT '', evaluated_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, path TEXT NOT NULL DEFAULT '', before TEXT NOT NULL DEFAULT '', existed INTEGER NOT NULL DEFAULT 0)",
+		legacyMemoryEdits,
 		"DELETE FROM goose_db_version WHERE version_id = 21",
 		`INSERT INTO memory_edits VALUES (3, 'https://x/pull/1', '[7,8]', '["dev"]', 1000, '{"runs":4,"steps":9}', 'helped', '{"runs":5}', 'fewer retries', 5000, 900, '', '', 0)`,
 		`INSERT INTO memory_edits VALUES (5, '', '[]', '[]', 2000, '{}', 'pending', '{}', '', 0, 2000, 'memory/global.md', 'old text', 1)`,
-	} {
-		_, err = db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	require.NoError(t, db.Close())
+	)
 
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s := openAt(t, path, sqlite.Options{})
 	defer func() { _ = s.Close() }()
 
 	e, err := knowledge.GetEdit(ctx, s, 3)

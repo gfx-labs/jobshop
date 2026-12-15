@@ -80,8 +80,7 @@ func testProviderSlots(t *testing.T, s store.Store, c *Clock) {
 	assert.Empty(t, ready(), "the only slot is held")
 
 	// Re-claim of the holder's own ticket keeps the slot, takes no other.
-	_, _, err = s.Claim(ctx, "js-a", "s1", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-a", "s1")
 
 	// The claim ends: releasing, then reset ok -> ready.
 	rel, err := s.ReleaseSlots(ctx)
@@ -99,8 +98,7 @@ func testProviderSlots(t *testing.T, s store.Store, c *Clock) {
 	assert.Equal(t, []string{"js-b"}, ready())
 
 	// Unhealthy while held: requeued, failures not counted, slot gone.
-	_, _, err = s.Claim(ctx, "js-b", "s2", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-b", "s2")
 	_, reopened, err := slotUnhealthy(ctx, s, "provider", "emu", "e1", "adb offline")
 	require.NoError(t, err)
 	assert.Equal(t, "js-b", reopened)
@@ -116,8 +114,7 @@ func testProviderSlots(t *testing.T, s store.Store, c *Clock) {
 	// Add brings a gone slot back; a failed reset makes it gone.
 	_, err = addSlot(ctx, s, "emu", "e1", nil)
 	require.NoError(t, err)
-	_, cb, err := s.Claim(ctx, "js-b", "s2", lease)
-	require.NoError(t, err)
+	cb := claimTicket(t, s, "js-b", "s2")
 	_, err = s.Release(ctx, "", cb.TicketID, &cb, store.Outcome{Reason: "later", Until: c.T.Add(time.Hour)})
 	require.NoError(t, err)
 	_, err = s.ReleaseSlots(ctx)
@@ -129,8 +126,7 @@ func testProviderSlots(t *testing.T, s store.Store, c *Clock) {
 	_, err = addSlot(ctx, s, "emu", "e1", nil)
 	require.NoError(t, err)
 	c.Advance(2 * time.Hour)
-	_, _, err = s.Claim(ctx, "js-b", "s3", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-b", "s3")
 	_, err = removeSlot(ctx, s, "emu", "e1")
 	require.NoError(t, err)
 	assert.True(t, slotState(t, s, "emu", "e1").Removing)
@@ -180,8 +176,7 @@ func testSlotHealth(t *testing.T, s store.Store, _ *Clock) {
 
 	// The claim takes e2, the only ready slot; a late failed check on it
 	// leaves the claim alone.
-	_, _, err = s.Claim(ctx, "js-h", "s1", lease)
-	require.NoError(t, err)
+	claimTicket(t, s, "js-h", "s1")
 	sl, err = slotHealthFailed(ctx, s, "emu", "e2")
 	require.NoError(t, err)
 	assert.Equal(t, domain.SlotHeld, sl.State)

@@ -43,8 +43,8 @@ func undo00015() []string {
 		"DROP INDEX IF EXISTS ru_memory_edits_pr",
 		"DELETE FROM goose_db_version WHERE version_id = 21",
 		// 00020 (#579) moved write_keys and poll_cursors into records.
-		"CREATE TABLE write_keys (key TEXT PRIMARY KEY, op TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', done INTEGER NOT NULL DEFAULT 0, actor TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
-		"CREATE TABLE poll_cursors (poller TEXT NOT NULL, repo TEXT NOT NULL, stream TEXT NOT NULL, since INTEGER NOT NULL DEFAULT 0, etag TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, PRIMARY KEY (poller, repo, stream))",
+		legacyWriteKeys,
+		legacyPollCursors,
 		"DELETE FROM goose_db_version WHERE version_id = 20",
 		// 00019 (#579) only adds records.
 		"DROP TABLE records", "DELETE FROM goose_db_version WHERE version_id = 19",
@@ -68,8 +68,7 @@ func TestPortableColumnsBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s := openAt(t, path, sqlite.Options{})
 	rf, _ := json.Marshal(domain.RunFields{Workflow: "w", Key: "k1", State: domain.RunRunning})
 	meta := json.RawMessage(`{"trigger":{"name":"nightly","n":3}}`)
 	run, err := store.Create(ctx, s, "admin", store.NewTicket{Project: "p", Kind: domain.KindRun, Title: "r", Fields: rf, Meta: meta})
@@ -87,16 +86,9 @@ func TestPortableColumnsBackfill(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	db, err := openAt21(t, path)
-	require.NoError(t, err)
-	for _, q := range undo00013() {
-		_, err = db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	require.NoError(t, db.Close())
+	seedAt21(t, path, undo00013()...)
 
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s = openAt(t, path, sqlite.Options{})
 	defer func() { _ = s.Close() }()
 	got, err := store.OpenRun(ctx, s, "w", "k1")
 	require.NoError(t, err)
@@ -126,8 +118,7 @@ func TestTicketResourcesBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	path := testPath(t)
-	s, err := sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s := openAt(t, path, sqlite.Options{})
 	require.NoError(t, s.SetResources(ctx, domain.ResourceConfig{Caps: map[string]int{"pr": 1}}))
 	rf, _ := json.Marshal(domain.RunFields{Workflow: "w", State: domain.RunRunning})
 	run, err := store.Create(ctx, s, "admin", store.NewTicket{Project: "p", Kind: domain.KindRun, Title: "r", Fields: rf})
@@ -143,16 +134,9 @@ func TestTicketResourcesBackfill(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	db, err := openAt21(t, path)
-	require.NoError(t, err)
-	for _, q := range undo00015() {
-		_, err = db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	require.NoError(t, db.Close())
+	seedAt21(t, path, undo00015()...)
 
-	s, err = sqlite.Open(ctx, path, sqlite.Options{})
-	require.NoError(t, err)
+	s = openAt(t, path, sqlite.Options{})
 	defer func() { _ = s.Close() }()
 	ready, err := s.List(ctx, store.Filter{Project: "p", Pool: "dev", Ready: true})
 	require.NoError(t, err)
