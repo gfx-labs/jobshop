@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -227,8 +226,8 @@ func (c *Controller) ingestDispatchMethod(ctx context.Context, sc scope, p rpc.I
 	if err := requireAdmin(sc, "ingest dispatch"); err != nil {
 		return nil, err
 	}
-	if p.Worker == "" {
-		return nil, fmt.Errorf("%w: worker is required", domain.ErrInvalid)
+	if err := rpc.ValidWorker(p.Worker); err != nil {
+		return nil, err
 	}
 	c.queue().Beat(p, false, false)
 	n, err := c.dispatchAll(ctx, queue.WorkerPrefix+p.Worker)

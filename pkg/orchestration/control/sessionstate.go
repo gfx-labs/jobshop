@@ -17,7 +17,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 // Session list state (JOB-32). session.list used to walk every session
@@ -197,21 +196,4 @@ func (c *Controller) scannedOrphans(ctx context.Context, open []domain.Ticket) [
 		return c.orphans(ctx, open)
 	}
 	return ids
-}
-
-// closedSessionInfo is a closed session's list entry from its ticket
-// alone: its host is stopped, so the saved Ended state is current.
-func closedSessionInfo(t domain.Ticket) rpc.SessionInfo {
-	info := rpc.SessionInfo{ID: t.ID}
-	if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil {
-		info.DisplayName = f.DisplayName
-		info.Model, info.Effort, info.Override = f.Model, f.Effort, f.Override
-		if e := f.Ended; e != nil {
-			info.HostPid, info.Seq, info.SeqTime, info.Exit = e.HostPid, e.Seq, e.SeqTime, e.Exit
-		}
-	}
-	if info.DisplayName == "" {
-		info.DisplayName = defaultDisplayName(t, nil)
-	}
-	return info
 }

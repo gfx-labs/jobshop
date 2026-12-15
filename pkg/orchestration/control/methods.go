@@ -1,7 +1,6 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,33 +159,27 @@ func (c *Controller) create(ctx context.Context, sc scope, p rpc.CreateParams) (
 	if err != nil {
 		return nil, err
 	}
-	switch p.Kind {
-	case "":
-		p.Kind = domain.KindTask
-	case domain.KindSession:
-		return nil, fmt.Errorf("%w: use session new to create sessions", domain.ErrInvalid)
-	case domain.KindRun, domain.KindStep:
-		return nil, fmt.Errorf("%w: use run start to create runs and steps", domain.ErrInvalid)
-	case domain.KindBatch:
-		return nil, fmt.Errorf("%w: use batch start to create batches", domain.ErrInvalid)
+	ticket, err := p.NewTicket(proj)
+	if err != nil {
+		return nil, err
 	}
 	var holder *string
-	if p.Holder != "" {
-		holder = &p.Holder
+	if ticket.Holder != "" {
+		holder = &ticket.Holder
 	}
-	if err := c.checkTicketWrite(ctx, sc, holder, p.Force, p.Meta); err != nil {
+	if err := c.checkTicketWrite(ctx, sc, holder, p.Force, ticket.Meta); err != nil {
 		return nil, err
 	}
 	// A session's follow-up task with no pool would never be claimed (#244);
 	// it goes to the creator's pool, which can reroute it.
-	if p.Kind == domain.KindTask && p.Pool == "" && !sc.admin {
-		p.Pool = sc.pool
+	if ticket.Kind == domain.KindTask && ticket.Pool == "" && !sc.admin {
+		ticket.Pool = sc.pool
 	}
-	if p.Kind == domain.KindMessage {
+	if ticket.Kind == domain.KindMessage {
 		// A message's sender is the caller; sessions cannot speak for others.
 		var f domain.MessageFields
-		if len(p.Fields) > 0 {
-			if err := json.Unmarshal(p.Fields, &f); err != nil {
+		if len(ticket.Fields) > 0 {
+			if err := json.Unmarshal(ticket.Fields, &f); err != nil {
 				return nil, fmt.Errorf("%w: message fields: %w", domain.ErrInvalid, err)
 			}
 		}
@@ -198,15 +191,11 @@ func (c *Controller) create(ctx context.Context, sc scope, p rpc.CreateParams) (
 				return nil, err
 			}
 		}
-		if p.Fields, err = json.Marshal(f); err != nil {
+		if ticket.Fields, err = json.Marshal(f); err != nil {
 			return nil, err
 		}
 	}
-	return store.Create(ctx, c.store, sc.actor, store.NewTicket{
-		Project: proj, Kind: p.Kind, Title: p.Title, Body: p.Body, Priority: p.Priority,
-		Pool: p.Pool, Holder: p.Holder, ParentID: p.ParentID, Labels: p.Labels,
-		Fields: p.Fields, Meta: p.Meta,
-	})
+	return store.Create(ctx, c.store, sc.actor, ticket)
 }
 
 func (c *Controller) show(ctx context.Context, sc scope, p rpc.IDParams) (any, error) {
@@ -228,30 +217,9 @@ func (c *Controller) list(ctx context.Context, sc scope, p rpc.ListParams) (any,
 	if p.Orphaned {
 		return c.orphaned(ctx, c.config(), p.Project, p.Limit)
 	}
-	f := store.Filter{
-		Query:   p.Query,
-		Project: p.Project, Kind: p.Kind, Status: p.Status, Pool: p.Pool,
-		Holder: p.Holder, ParentID: p.ParentID, Label: p.Label, Limit: p.Limit,
-		Workflow: p.Workflow, State: p.State, Since: p.Since, After: p.After,
-	}
-	if p.Run != "" {
-		if p.ParentID != "" && p.ParentID != p.Run {
-			return nil, fmt.Errorf("%w: run and parent_id differ", domain.ErrInvalid)
-		}
-		f.ParentID = p.Run
-	}
-	if p.Order != "" && p.Order != "priority" && p.Order != "newest" {
-		return nil, fmt.Errorf("%w: order %q: want priority or newest", domain.ErrInvalid, p.Order)
-	}
-	if p.Newest || p.Order == "newest" {
-		f.Order = store.OrderNewest
-	}
-	for _, k := range slices.Sorted(maps.Keys(p.Meta)) {
-		pack, key, ok := strings.Cut(k, ".")
-		if !ok || pack == "" || key == "" {
-			return nil, fmt.Errorf("%w: meta filter %q: want pack.key", domain.ErrInvalid, k)
-		}
-		f.Meta = append(f.Meta, store.MetaMatch{Pack: pack, Key: key, Value: p.Meta[k]})
+	f, err := p.Filter()
+	if err != nil {
+		return nil, err
 	}
 	if p.Report != "" {
 		f.MetaPack, f.MetaKey, f.MetaValue = reportMetaPack, "state", p.Report
@@ -277,7 +245,7 @@ func (c *Controller) checkTicketWrite(ctx context.Context, sc scope, holder *str
 			return err
 		}
 	}
-	return c.checkMetaPacks(meta)
+	return rpc.CheckMetaPacks(c.config(), meta)
 }
 
 func (c *Controller) update(ctx context.Context, sc scope, p rpc.UpdateParams) (any, error) {
@@ -289,14 +257,11 @@ func (c *Controller) update(ctx context.Context, sc scope, p rpc.UpdateParams) (
 		return nil, err
 	}
 	if !sc.admin && len(p.Fields) > 0 {
-		if p.IfRevision, err = c.checkCommandSpec(ctx, id, p.Fields, p.IfRevision); err != nil {
+		if p.IfRevision, err = c.checkCommandSpec(ctx, id, p); err != nil {
 			return nil, err
 		}
 	}
-	return c.store.Update(ctx, sc.actor, id, store.Update{
-		Title: p.Title, Body: p.Body, Priority: p.Priority, Pool: p.Pool, Holder: p.Holder,
-		DeferUntil: p.DeferUntil, Fields: p.Fields, Meta: p.Meta, IfRevision: p.IfRevision,
-	})
+	return c.store.Update(ctx, sc.actor, id, p.Update())
 }
 
 // checkCommandSpec refuses a session's fields update that adds, replaces
@@ -304,22 +269,17 @@ func (c *Controller) update(ctx context.Context, sc scope, p rpc.UpdateParams) (
 // accepted from a callback, and a session may edit data, not that. It
 // returns the revision the update must apply to, so the check and the
 // write see the same ticket.
-func (c *Controller) checkCommandSpec(ctx context.Context, id string, fields json.RawMessage, ifRevision int64) (int64, error) {
+func (c *Controller) checkCommandSpec(ctx context.Context, id string, p rpc.UpdateParams) (int64, error) {
+	ifRevision := p.IfRevision
 	ticket, err := c.store.Get(ctx, id)
 	if err != nil || ticket.Kind != domain.KindStep {
 		return ifRevision, err
 	}
-	before, err := domain.DecodeFields[domain.StepFields](ticket)
+	changed, err := p.ChangesCommand(ticket)
 	if err != nil {
 		return ifRevision, err
 	}
-	var after domain.StepFields
-	if err := json.Unmarshal(fields, &after); err != nil {
-		return ifRevision, fmt.Errorf("%w: step fields: %w", domain.ErrInvalid, err)
-	}
-	oldSpec, _ := json.Marshal(before.CommandSpec)
-	newSpec, _ := json.Marshal(after.CommandSpec)
-	if !bytes.Equal(oldSpec, newSpec) || before.CommandSpec != nil && before.Type != after.Type {
+	if changed {
 		return ifRevision, forbidden("changing command definitions needs the admin socket")
 	}
 	if ifRevision == 0 {
@@ -339,10 +299,7 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 	if err != nil {
 		return nil, err
 	}
-	if p.Resolution == "" {
-		p.Resolution = "done"
-	}
-	if err := closeOutcome(&p); err != nil {
+	if err := p.Normalize(); err != nil {
 		return nil, err
 	}
 	var cl *store.Claim
@@ -679,11 +636,8 @@ func (c *Controller) release(ctx context.Context, sc scope, p rpc.ReleaseParams)
 // A session hands off only the ticket it holds; admin, or a pool granted
 // "handoff" (triage), any open ticket.
 func (c *Controller) handoff(ctx context.Context, sc scope, p rpc.HandoffParams) (any, error) {
-	if p.Pool == "" {
-		return nil, fmt.Errorf("%w: handoff needs --to <pool>", domain.ErrInvalid)
-	}
-	if _, ok := c.config().Pools[p.Pool]; !ok {
-		return nil, fmt.Errorf("%w: unknown pool %q", domain.ErrInvalid, p.Pool)
+	if err := p.Validate(c.config()); err != nil {
+		return nil, err
 	}
 	id, err := c.current(ctx, sc, p.ID)
 	if err != nil {
@@ -715,23 +669,14 @@ func (c *Controller) sessionNew(ctx context.Context, sc scope, p rpc.SessionNewP
 	}
 	cfg := c.config()
 	if p.Pool != "" {
-		if pool, ok := cfg.Pools[p.Pool]; ok && p.Agent == "" {
-			p.Agent = pool.Agent
-		}
 		if err := c.humanSlot(ctx, cfg, p.Pool); err != nil {
 			return nil, err
 		}
 	}
-	repo := ""
-	if p.Repo != "" {
-		// The key must be one the pool has, in its spelling: a session
-		// keyed otherwise would claim nothing and use the default checkout.
-		repo = cfg.Pools[p.Pool].RepoKey(p.Repo)
-		if repo == "" {
-			return nil, fmt.Errorf("%w: pool %q has no repos entry %q", domain.ErrInvalid, p.Pool, p.Repo)
-		}
+	if err := p.Resolve(cfg); err != nil {
+		return nil, err
 	}
-	t, err := c.newSession(ctx, cfg, sc.actor, proj, p.Pool, p.Agent, p.Key, p.Title, p.DisplayName, repo)
+	t, err := c.newSession(ctx, cfg, sc.actor, proj, p.Pool, p.Agent, p.Key, p.Title, p.DisplayName, p.Repo)
 	if err != nil {
 		return nil, err
 	}
@@ -748,23 +693,12 @@ func (c *Controller) sessionListData(ctx context.Context, sc scope, p rpc.Sessio
 	if err := c.requireGrant(sc, "session-list", "session list"); err != nil {
 		return nil, err
 	}
-	if p.Since < 0 {
-		return nil, fmt.Errorf("%w: since must not be negative", domain.ErrInvalid)
-	}
-	ended := p.State != "" || p.Since > 0
-	statuses := []domain.Status{domain.StatusOpen, domain.StatusInProgress}
-	switch {
-	case ended:
-		statuses = []domain.Status{domain.StatusClosed}
-	case p.All:
-		statuses = []domain.Status{""}
-	}
-	var cutoff time.Time
-	if p.Since > 0 {
-		cutoff = c.now().Add(-p.Since)
+	q, err := p.Selection(c.now())
+	if err != nil {
+		return nil, err
 	}
 	var tickets []domain.Ticket
-	for _, s := range statuses {
+	for _, s := range q.Statuses {
 		ts, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: s, Limit: store.NoLimit})
 		if err != nil {
 			return nil, err
@@ -785,7 +719,7 @@ func (c *Controller) sessionListData(ctx context.Context, sc scope, p rpc.Sessio
 	}
 
 	var open []domain.Ticket
-	if !ended {
+	if !q.EndedOnly {
 		for _, t := range tickets {
 			if t.Status != domain.StatusClosed {
 				open = append(open, t)
@@ -801,17 +735,13 @@ func (c *Controller) sessionListData(ctx context.Context, sc scope, p rpc.Sessio
 
 	out := []rpc.SessionInfo{}
 	for _, t := range tickets {
-		if p.State != "" && t.Resolution != p.State {
-			continue
-		}
-		if !cutoff.IsZero() && t.ClosedAt.Before(cutoff) {
+		if !q.Matches(t) {
 			continue
 		}
 		var info rpc.SessionInfo
 		if t.Status == domain.StatusClosed && !orphans[t.ID] {
 			// Its host is stopped: the state saved at the end is current.
-			info = closedSessionInfo(t)
-			info.Ticket = &t
+			info = rpc.ClosedSessionInfo(t)
 		} else {
 			info = c.sessionInfoOf(t.ID, &t, held[t.ID])
 		}
@@ -820,7 +750,7 @@ func (c *Controller) sessionListData(ctx context.Context, sc scope, p rpc.Sessio
 		delete(orphans, t.ID)
 		out = append(out, info)
 	}
-	if ended {
+	if q.EndedOnly {
 		return out, nil
 	}
 
@@ -861,7 +791,8 @@ func (c *Controller) sessionInfo(ctx context.Context, id string) (rpc.SessionInf
 // none) and the in-progress tickets it holds.
 func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain.Ticket) rpc.SessionInfo {
 	dir := c.root.SessionDir(id)
-	info := rpc.SessionInfo{ID: id, Alive: session.HostAlive(dir), HostPid: session.HostPid(dir)}
+	info := rpc.LiveSessionInfo(id, sess, held)
+	info.Alive, info.HostPid = session.HostAlive(dir), session.HostPid(dir)
 	c.mu.Lock()
 	r := c.runners[id]
 	if r != nil {
@@ -888,22 +819,6 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 		info.ToolTarget, info.ToolIntent = red.Text(info.ToolTarget), red.Text(info.ToolIntent)
 	}
 	info.Drained = r != nil && c.poolDrained(r.pool)
-	var sessTicket domain.Ticket
-	if sess != nil {
-		sessTicket = *sess
-		info.Ticket = sess
-		if f, err := domain.DecodeFields[domain.SessionFields](sessTicket); err == nil {
-			info.DisplayName = f.DisplayName
-			info.Suspended, info.Parked = f.Suspended, f.Parked
-			if f.Cordoned != nil {
-				info.Cordon = f.Cordoned.Reason
-			}
-			info.Model, info.Effort, info.Override = f.Model, f.Effort, f.Override
-			if f.AgentName != "" {
-				info.Agent = &rpc.AgentInfo{Name: f.AgentName, Version: f.AgentVersion}
-			}
-		}
-	}
 	if !info.Alive {
 		info.AgentPid = 0
 		if ex, ok := host.ReadExit(dir); ok {
@@ -913,25 +828,7 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 	if seq, at := host.JournalTail(dir); seq > 0 {
 		info.Seq, info.SeqTime = seq, &at
 	}
-	if len(held) > 0 {
-		info.Current = held[0].ID
-	}
-	if info.DisplayName == "" {
-		info.DisplayName = defaultDisplayName(sessTicket, held)
-	}
 	return info
-}
-
-// defaultDisplayName labels a session with no name of its own (#626):
-// its pool and the title of the ticket it works, else its ticket title.
-func defaultDisplayName(sess domain.Ticket, held []domain.Ticket) string {
-	if len(held) > 0 && held[0].Title != "" {
-		if sess.Pool != "" {
-			return sess.Pool + ": " + held[0].Title
-		}
-		return held[0].Title
-	}
-	return sess.Title
 }
 
 func (c *Controller) requireRunner(id string) (*runner, error) {
@@ -1077,23 +974,4 @@ func (c *Controller) shutdown(_ context.Context, sc scope, p rpc.ShutdownParams)
 	// Let the response flush before sockets close.
 	time.AfterFunc(50*time.Millisecond, c.cancel)
 	return struct{}{}, nil
-}
-
-// checkMetaPacks rejects top-level meta keys that are not known packs, so
-// a typo such as "gihtub" is not stored where no pack filter finds it.
-func (c *Controller) checkMetaPacks(raw json.RawMessage) error {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil // shape errors come from store.NormalizeMeta
-	}
-	cfg := c.live.Load().cfg
-	for name := range m {
-		if !cfg.KnownMetaPack(name) {
-			return fmt.Errorf("%w: meta: unknown pack %q (add it to meta_packs in %s)", domain.ErrInvalid, name, config.FileName)
-		}
-	}
-	return nil
 }
