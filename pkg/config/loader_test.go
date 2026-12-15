@@ -68,8 +68,10 @@ var fixturePack = map[string]string{
 	"gh/prompts/escalation.md":       "run {{.run}} escalated: {{.body}}\n",
 }
 
-const ghInstance = `packs: gh: fixture.#Pack & {prefix: "", vars: {repo: "acme/widget", checkout: "/src/widget"}}`
-const gizmoInstance = `packs: gz: fixture.#Pack & {prefix: "gz-", vars: {repo: "acme/gizmo", checkout: "/src/gizmo"}}`
+const (
+	ghInstance    = `packs: gh: fixture.#Pack & {prefix: "", vars: {repo: "acme/widget", checkout: "/src/widget"}}`
+	gizmoInstance = `packs: gz: fixture.#Pack & {prefix: "gz-", vars: {repo: "acme/gizmo", checkout: "/src/gizmo"}}`
+)
 
 func loadFixture(t *testing.T, instances string, host ...string) *Config {
 	t.Helper()
