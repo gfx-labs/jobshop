@@ -13,6 +13,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
@@ -22,16 +24,16 @@ import (
 func TestTicketPromptComments(t *testing.T) {
 	t.Parallel()
 	tk := domain.Ticket{ID: "js-1", Title: "Resolve #70", Body: "the body"}
-	plain := ticketPromptText("pool prompt", tk, nil)
+	plain := sessionmanager.TicketPromptText("pool prompt", tk, nil)
 	assert.NotContains(t, plain, "# Recent comments", "no comments: no section")
-	assert.Equal(t, plain, ticketPromptText("pool prompt", tk, []domain.Comment{}))
+	assert.Equal(t, plain, sessionmanager.TicketPromptText("pool prompt", tk, []domain.Comment{}))
 
 	at := time.Date(2026, 11, 1, 20, 0, 0, 0, time.UTC)
 	var cs []domain.Comment
 	for i, b := range []string{"first", "second", "third", "fourth", strings.Repeat("x", 3000)} {
 		cs = append(cs, domain.Comment{Author: "js-s", Body: b, CreatedAt: at.Add(time.Duration(i) * time.Minute)})
 	}
-	p := ticketPromptText("pool prompt", tk, cs)
+	p := sessionmanager.TicketPromptText("pool prompt", tk, cs)
 	head, _, ok := strings.Cut(plain, "The jobshop CLI")
 	assert.True(t, ok)
 	assert.True(t, strings.HasPrefix(p, head), "body before comments")
@@ -106,23 +108,23 @@ func TestAssembleOrder(t *testing.T) {
 	require.NoError(t, err)
 	body := PromptPart{Source: "ticket", Text: "BODY"}
 
-	first := c.assemble(ctx, turnSpec{pool: "dev", kind: turnTicket, ticket: &step, system: true, poolPrompt: true}, body)
+	first := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "dev", Kind: sessionrun.TurnTicket, Ticket: &step, System: true, PoolPrompt: true}, body)
 	assert.Equal(t, []string{"rule:sys", "rule:bef", "pool", "rule:aft", "rule:t1", "rule:t2", "rule:impl", "ticket"}, sources(first))
-	assert.Equal(t, "SYS\n\nBEF\n\nPOOL-DEV\n\nAFT\n\nT1\n\nT2\n\nIMPL\n\nBODY", joinParts(first))
+	assert.Equal(t, "SYS\n\nBEF\n\nPOOL-DEV\n\nAFT\n\nT1\n\nT2\n\nIMPL\n\nBODY", sessionrun.JoinParts(first))
 
-	later := c.assemble(ctx, turnSpec{pool: "dev", kind: turnTicket, ticket: &step, poolPrompt: true}, body)
+	later := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "dev", Kind: sessionrun.TurnTicket, Ticket: &step, PoolPrompt: true}, body)
 	assert.NotContains(t, sources(later), "rule:sys", "system rules once per host")
 
-	plan := c.assemble(ctx, turnSpec{pool: "plan", kind: turnTicket, ticket: &step, poolPrompt: true}, body)
+	plan := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "plan", Kind: sessionrun.TurnTicket, Ticket: &step, PoolPrompt: true}, body)
 	assert.Equal(t, []string{"rule:bef", "pool", "rule:aft", "rule:t1", "rule:impl", "ticket"}, sources(plan), "t2 is dev only")
 
 	// A chat message turn after the first: no pool prompt, no before/after,
 	// no ticket-only rules.
-	msg := c.assemble(ctx, turnSpec{pool: "chat", kind: turnMessage}, PromptPart{Source: "messages", Text: "M"})
+	msg := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "chat", Kind: sessionrun.TurnMessage}, PromptPart{Source: "messages", Text: "M"})
 	assert.Equal(t, []string{"rule:t1", "rule:chatonly", "messages"}, sources(msg))
-	firstMsg := c.assemble(ctx, turnSpec{pool: "chat", kind: turnMessage, system: true, poolPrompt: true}, PromptPart{Source: "messages", Text: "M"})
+	firstMsg := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "chat", Kind: sessionrun.TurnMessage, System: true, PoolPrompt: true}, PromptPart{Source: "messages", Text: "M"})
 	assert.Equal(t, []string{"rule:sys", "rule:bef", "pool", "rule:aft", "rule:t1", "rule:chatonly", "messages"}, sources(firstMsg))
-	assert.Equal(t, []string{"sys", "bef", "aft", "t1", "chatonly"}, ruleNames(firstMsg))
+	assert.Equal(t, []string{"sys", "bef", "aft", "t1", "chatonly"}, sessionrun.RuleNames(firstMsg))
 }
 
 // TestRuleCommand: the hook gets the event on stdin and its stdout follows
@@ -146,7 +148,7 @@ func TestRuleCommand(t *testing.T) {
 
 	require.NoError(t, err)
 	start := time.Now()
-	parts := c.assemble(ctx, turnSpec{session: "js-s", pool: "dev", agent: "fake", project: "js", kind: turnTicket, ticket: &tk}, PromptPart{Source: "ticket"})
+	parts := c.sessions().Assemble(ctx, sessionrun.Turn{Session: "js-s", Pool: "dev", Agent: "fake", Project: "js", Kind: sessionrun.TurnTicket, Ticket: &tk}, PromptPart{Source: "ticket"})
 	assert.Less(t, time.Since(start), 4*time.Second, "slow hook cut at its timeout")
 	assert.Equal(t, []string{"rule:echo", "rule:big", "ticket"}, sources(parts), "failed and timed-out hooks add nothing")
 	assert.Equal(t, "STATIC\n\nHOOK-OUT", parts[0].Text)
@@ -158,7 +160,7 @@ func TestRuleCommand(t *testing.T) {
 	require.NoError(t, json.Unmarshal(b, &ev))
 	assert.Equal(t, RuleEvent{
 		Rule: "echo", At: config.RuleTurn, Session: "js-s", Pool: "dev", Agent: "fake", Project: "js",
-		Turn: turnTicket, Ticket: tk.ID, Repo: "gfx-labs/jobshop",
+		Turn: sessionrun.TurnTicket, Ticket: tk.ID, Repo: "gfx-labs/jobshop",
 	}, ev)
 
 	out := logs.b.String()
@@ -194,7 +196,7 @@ func TestRuleMemory(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	parts := c.assemble(ctx, turnSpec{pool: "dev", kind: turnTicket, ticket: &tk, system: true}, PromptPart{Source: "ticket"})
+	parts := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "dev", Kind: sessionrun.TurnTicket, Ticket: &tk, System: true}, PromptPart{Source: "ticket"})
 	assert.Equal(t, []string{"rule:mem", "ticket"}, sources(parts))
 	text := parts[0].Text
 	for _, s := range []string{"GLOBAL-MEM", "REPO-MEM", "DEV-MEM xxxxxxxxxxxx\n", "- logs: Read host logs (" + filepath.Join(mem, "skills/logs/SKILL.md") + ")"} {
@@ -203,12 +205,12 @@ func TestRuleMemory(t *testing.T) {
 	assert.NotContains(t, text, strings.Repeat("x", 13), "cut at the cap")
 	assert.Contains(t, logs.b.String(), `msg="memory file over cap, truncated" rule=mem file=memory/pool/dev.md chars=58`)
 
-	plan := c.assemble(ctx, turnSpec{pool: "plan", kind: turnMessage, system: true}, PromptPart{Source: "messages"})
+	plan := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "plan", Kind: sessionrun.TurnMessage, System: true}, PromptPart{Source: "messages"})
 	assert.Contains(t, plan[0].Text, "GLOBAL-MEM")
 	assert.NotContains(t, plan[0].Text, "REPO-MEM", "no ticket, no repo memory")
 	assert.NotContains(t, plan[0].Text, "DEV-MEM")
 
-	later := c.assemble(ctx, turnSpec{pool: "dev", kind: turnTicket, ticket: &tk}, PromptPart{Source: "ticket"})
+	later := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "dev", Kind: sessionrun.TurnTicket, Ticket: &tk}, PromptPart{Source: "ticket"})
 	assert.Equal(t, []string{"ticket"}, sources(later), "system rules only on a host's first turn")
 }
 
@@ -236,15 +238,15 @@ prompt_rules:
 	require.NoError(t, err)
 	body := PromptPart{Source: "ticket", Text: "BODY"}
 	for _, pool := range []string{"dev", "refinery", "operator"} {
-		parts := c.assemble(ctx, turnSpec{pool: pool, kind: turnTicket, ticket: &task, poolPrompt: true}, body)
+		parts := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: pool, Kind: sessionrun.TurnTicket, Ticket: &task, PoolPrompt: true}, body)
 		src := sources(parts)
 		require.Contains(t, src, "rule:learn-nudge", pool)
-		assert.Contains(t, joinParts(parts), "jobshop learn", pool)
-		assert.Contains(t, joinParts(parts), "Do not record a learning for routine success", pool)
+		assert.Contains(t, sessionrun.JoinParts(parts), "jobshop learn", pool)
+		assert.Contains(t, sessionrun.JoinParts(parts), "Do not record a learning for routine success", pool)
 		assert.Less(t, slices.Index(src, "pool"), slices.Index(src, "rule:learn-nudge"), pool)
 	}
-	first := c.assemble(ctx, turnSpec{pool: "operator", kind: turnMessage, poolPrompt: true}, PromptPart{Source: "messages", Text: "M"})
+	first := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "operator", Kind: sessionrun.TurnMessage, PoolPrompt: true}, PromptPart{Source: "messages", Text: "M"})
 	assert.Contains(t, sources(first), "rule:learn-nudge")
-	later := c.assemble(ctx, turnSpec{pool: "operator", kind: turnMessage}, PromptPart{Source: "messages", Text: "M"})
+	later := c.sessions().Assemble(ctx, sessionrun.Turn{Pool: "operator", Kind: sessionrun.TurnMessage}, PromptPart{Source: "messages", Text: "M"})
 	assert.NotContains(t, sources(later), "rule:learn-nudge")
 }

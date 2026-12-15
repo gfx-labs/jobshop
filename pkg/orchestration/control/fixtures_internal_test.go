@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
-
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
@@ -24,6 +24,20 @@ func loadConfig(t *testing.T, root config.Root) *config.Config {
 	cfg, err := config.Load(root)
 	require.NoError(t, err)
 	return cfg
+}
+
+func (c *Controller) reload() error { return c.reloadWith(c.ctx, "", nil) }
+
+func newLiveConfig(cfg *config.Config, roots ...config.Root) (*liveConfig, error) {
+	root := config.Root{Dir: "."}
+	if len(roots) > 0 {
+		root = roots[0]
+	}
+	snapshot, err := runtime.Prepare(cfg, root)
+	if err != nil {
+		return nil, err
+	}
+	return liveSnapshot(snapshot), nil
 }
 
 func installConfig(t *testing.T, c *Controller, cfg *config.Config) {

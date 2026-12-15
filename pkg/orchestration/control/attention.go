@@ -15,30 +15,12 @@ import (
 )
 
 // The attention projection lives in pkg/conversation/attention (JOB-147).
-// This file is the controller's side: the grant, and the Source that
-// hands the projection the tickets and the subsystem rows.
+// The controller supplies subsystem and health snapshots for a single config.
 
 const (
 	questionLabel = attention.QuestionLabel
 	proposedLabel = attention.ProposedLabel
 )
-
-// attention lists only what waits on a human, across all projects,
-// oldest first (#185). Empty when healthy.
-func (c *Controller) attention(ctx context.Context, sc scope, _ struct{}) (any, error) {
-	if err := c.requireGrant(sc, "attention", "attention"); err != nil {
-		return nil, err
-	}
-	items, err := c.attentionItems(ctx, c.config())
-	if err != nil {
-		return nil, err
-	}
-	return rpc.AttentionResult{Items: items}, nil
-}
-
-func (c *Controller) attentionItems(ctx context.Context, cfg *config.Config) ([]rpc.AttentionItem, error) {
-	return attention.Build(ctx, attentionSource{c, cfg})
-}
 
 // attentionSource is the controller as attention.Source. cfg is the
 // config the caller holds, so one pass reads one config.
@@ -86,7 +68,7 @@ func (s attentionSource) Subsystems(ctx context.Context) ([]rpc.AttentionItem, e
 	if err != nil {
 		return nil, err
 	}
-	ing, err := s.c.ingestAttention(ctx, s.cfg)
+	ing, err := s.c.tickets().IngestAttention(ctx, s.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +77,7 @@ func (s attentionSource) Subsystems(ctx context.Context) ([]rpc.AttentionItem, e
 }
 
 func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error) {
-	return s.c.staleAttention(ctx, s.cfg)
+	return s.c.tickets().StaleAttention(ctx, s.cfg)
 }
 
 func (s attentionSource) Health() attention.Health {
@@ -114,8 +96,5 @@ func (s attentionSource) Health() attention.Health {
 	h.Outages = c.outages.Health()
 	return h
 }
-
-// ticketItem lists t as an attention row of kind (see attention.TicketItem).
-func ticketItem(kind string, t domain.Ticket) rpc.AttentionItem { return attention.TicketItem(kind, t) }
 
 const maxSummary = attention.MaxSummary

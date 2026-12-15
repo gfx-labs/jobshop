@@ -44,5 +44,5 @@ func (c *Controller) sessionRenameRPC(ctx context.Context, sc scope, p rpc.Sessi
 // setDisplayName writes the name with a revision check, so a concurrent
 // fields write by the runner is not lost.
 func (c *Controller) setDisplayName(ctx context.Context, actor, id, name string) error {
-	return c.editSession(ctx, ctx, actor, id, func(f *domain.SessionFields) { f.DisplayName = name })
+	return c.sessions().SetDisplayName(ctx, actor, id, name)
 }

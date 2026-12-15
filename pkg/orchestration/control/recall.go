@@ -73,17 +73,3 @@ func mergeRecall(sources [][]store.RecallHit, limit int) []store.RecallHit {
 	}
 	return out
 }
-
-// indexJournal replaces the session's record in the journals collection
-// with a summary of its journal. One record per session keeps
-// re-indexing after every turn idempotent across controller restarts.
-func (r *runner) indexJournal(ctx context.Context, ticketID string) {
-	text, at, ok := journal.Summary(r.dir)
-	if !ok {
-		return
-	}
-	d := journal.Doc{Session: r.id, Ticket: ticketID, Project: r.project(), At: at, Text: text}
-	if err := journal.Index(context.WithoutCancel(ctx), r.c.store, d); err != nil {
-		r.log.WarnContext(ctx, "index journal for recall", "err", err)
-	}
-}

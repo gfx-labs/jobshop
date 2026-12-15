@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -16,23 +15,41 @@ import (
 // stop closes the spool once every writer is done.
 func (c *Controller) pumpDrain() { c.queue().RunDrain(c.ctx) }
 
+func (c *Controller) ingestClaim(ctx context.Context, sc scope, p rpc.IngestClaimParams) (any, error) {
+	if err := requireAdmin(sc, "ingest claim"); err != nil {
+		return nil, err
+	}
+	return c.tickets().IngestClaim(ctx, p)
+}
+
+func (c *Controller) ingestAdmit(ctx context.Context, sc scope, p rpc.IngestAdmitParams) (any, error) {
+	if err := requireAdmin(sc, "ingest admit"); err != nil {
+		return nil, err
+	}
+	return c.tickets().IngestAdmit(ctx, p)
+}
+
+func (c *Controller) ingestDispatchMethod(ctx context.Context, sc scope, p rpc.IngestClaimParams) (any, error) {
+	if err := requireAdmin(sc, "ingest dispatch"); err != nil {
+		return nil, err
+	}
+	return c.tickets().IngestDispatch(ctx, p)
+}
+
+func (c *Controller) ingestWorkersMethod(ctx context.Context, sc scope, _ struct{}) (any, error) {
+	if err := c.requireGrant(sc, "attention", "ingest workers"); err != nil {
+		return nil, err
+	}
+	return c.tickets().IngestWorkers(ctx)
+}
+
 // ingestDrainMethod is `jobshop ingest drain`: one drain pass through the
 // admin socket, for running it on demand or from outside the controller.
 func (c *Controller) ingestDrainMethod(ctx context.Context, sc scope, p rpc.IngestDrainParams) (any, error) {
 	if err := requireAdmin(sc, "ingest drain"); err != nil {
 		return nil, err
 	}
-	var res ingest.DrainResult
-	var err error
-	if p.Spool != "" {
-		res, err = c.queue().DrainFile(ctx, c.root.Path(p.Spool))
-	} else {
-		res, err = c.queue().DrainOnce(ctx)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return rpc.IngestDrainResult{Moved: res.Moved, Fresh: res.Fresh, Bad: res.Bad}, nil
+	return c.tickets().IngestDrain(ctx, p)
 }
 
 // ingestNotify is a receiver's append signal (#679): `ingest serve`

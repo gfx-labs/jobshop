@@ -110,6 +110,10 @@ func TestTickTraces(t *testing.T) {
 
 	// Housekeeping is not a tick step (JOB-197): it runs on its own, under
 	// its own root span, and records its own histogram.
+	housekeepingSteps := []string{
+		"scan_sessions", "prune_sessions", "prune_inbox", "prune_write_keys", "prune_sync", "prune_artifacts", "expire_learnings", "compress_journals", "maintain_store",
+	}
+
 	for _, s := range housekeepingSteps {
 		_, ok := byName["tick "+s]
 		assert.False(t, ok, "%s is not a tick step", s)

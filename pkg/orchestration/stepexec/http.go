@@ -7,11 +7,16 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
+
+// StepHTTP builds the traced client shared by step attempts. The ceiling
+// bounds calls without a deadline. Each step sets its own shorter timeout.
+func StepHTTP() *http.Client { return telemetry.HTTPClient("step", 24*time.Hour) }
 
 // httpStep runs one attempt of an http step.
 func (e Executor) httpStep(ctx context.Context, cfg *config.Config, s config.Step, tpl Templates, attemptKey string) Result {

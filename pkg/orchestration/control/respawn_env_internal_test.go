@@ -111,7 +111,7 @@ func TestRemoveWorktreeLogLevel(t *testing.T) {
 	c := &Controller{root: root, log: slog.New(rec)}
 
 	tk := domain.Ticket{ID: "js-s-1", Pool: "dev", Status: domain.StatusOpen}
-	work := c.sessionCwdIn(cfg, tk)
+	work := c.sessions().SessionCwdIn(cfg, tk)
 	require.NoError(t, os.MkdirAll(filepath.Dir(work), 0o755))
 	git(repo, "worktree", "add", "-q", "--detach", work)
 

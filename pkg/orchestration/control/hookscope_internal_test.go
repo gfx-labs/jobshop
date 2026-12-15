@@ -69,6 +69,16 @@ func startHookRun(t *testing.T, root config.Root, accepted *liveConfig) (*Contro
 	return c, run, fields
 }
 
+// Stop at the journal boundary to exercise replay under a later configuration.
+func stagedHook(t *testing.T, c *Controller, rt *hooks.Runtime, in hooks.Invocation) hooks.Invocation {
+	t.Helper()
+	stop := errors.New("stop before apply")
+	planned, err := c.hooks().CommitHook(t.Context(), rt, "plan", in, func(hooks.Invocation) error { return stop })
+	require.ErrorIs(t, err, stop)
+	require.NotNil(t, planned.Plan)
+	return planned
+}
+
 // A journaled plan applies only while its callback's references still
 // resolve inside the scope its run accepted. Moving a pool to another pack
 // instance, same name and project, revokes it for an unapplied plan.
@@ -97,9 +107,7 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 		ReadSet: map[string]int64{run.ID: run.Revision}, Entry: fields.Automation.OnStart, Digest: fields.Automation.Digest,
 		Actions: []automation.Action{{Kind: "start_step", ID: "work", Pool: "dev", Prompt: "work"}},
 	}
-	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, nil)
-	require.NoError(t, err)
-	in.Plan = &planned
+	in = stagedHook(t, c, accepted.runtime, in)
 
 	unscoped := *fields.Automation
 	unscoped.Scope = nil
@@ -108,7 +116,7 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+workflow+"}\n")
 	write("two/pack.cue", "package two\n#Pack: {path: \"two\", prefix: \"\"\n"+pool+"}\n")
 	c.live.Store(loadHookPack(t, root))
-	require.Error(t, c.applyPlannedHook(t.Context(), "plan", in), "a prepared graph must not apply a now cross-instance step")
+	require.Error(t, c.hooks().ApplyHookPlan(t.Context(), "plan", in), "a prepared graph must not apply a now cross-instance step")
 	children := mustChildren(t, c, run.ID)
 	assert.Empty(t, children)
 }
@@ -143,9 +151,7 @@ packs: one: onepack.#Pack`)
 		Actions: []automation.Action{{Kind: "finish_run", Outcome: "done"}},
 	}
 	in.ReadSet = map[string]int64{run.ID: run.Revision}
-	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, nil)
-	require.NoError(t, err, "the recorded scope admits a finish")
-	in.Plan = &planned
+	in = stagedHook(t, c, accepted.runtime, in)
 
 	fields.Automation.Scope = nil
 	data, err := json.Marshal(fields)
@@ -154,12 +160,12 @@ packs: one: onepack.#Pack`)
 	require.NoError(t, err)
 	in.ReadSet = map[string]int64{run.ID: run.Revision}
 
-	_, err = hookHost{c}.AdmitHook(t.Context(), accepted.runtime, in)
+	_, err = c.hooks().AdmitHook(t.Context(), accepted.runtime, in)
 	assert.ErrorContains(t, err, "accepted reference scope", "execute")
-	_, err = c.planHookActions(t.Context(), accepted, "plan", in, nil)
+	_, err = c.hooks().CommitHook(t.Context(), accepted.runtime, "plan", in, func(hooks.Invocation) error { return errors.New("unexpected plan") })
 	assert.ErrorContains(t, err, "accepted reference scope", "commit")
-	assert.ErrorContains(t, c.applyPlannedHook(t.Context(), "plan", in), "accepted reference scope", "prepared apply")
-	_, err = c.resumeHook(t.Context(), "test", run, fields)
+	assert.ErrorContains(t, c.hooks().ApplyHookPlan(t.Context(), "plan", in), "accepted reference scope", "prepared apply")
+	_, err = c.hooks().ResumeHook(t.Context(), "test", run, fields)
 	assert.ErrorContains(t, err, "accepted reference scope", "resume")
 	after := mustGet(t, c, run.ID)
 	assert.NotEqual(t, domain.StatusClosed, after.Status)
@@ -200,16 +206,12 @@ workflows: {
 		ReadSet: map[string]int64{run.ID: run.Revision}, Entry: fields.Automation.OnStart, Digest: fields.Automation.Digest,
 		Actions: []automation.Action{{Kind: "start_run", Workflow: "child", Key: "child"}},
 	}
-	plans, err := c.prepareHookRuns(t.Context(), accepted, in)
-	require.NoError(t, err)
-	planned, err := c.planHookActions(t.Context(), accepted, "plan", in, plans)
-	require.NoError(t, err)
-	in.Plan = &planned
+	in = stagedHook(t, c, accepted.runtime, in)
 
 	write("one/pack.cue", pack("other"))
 	c.live.Store(loadHookPack(t, root))
-	assert.ErrorContains(t, c.applyPlannedHook(t.Context(), "plan", in), "planned pool retry changed")
-	_, err = store.OpenRun(t.Context(), c.store, "child", "child")
+	assert.ErrorContains(t, c.hooks().ApplyHookPlan(t.Context(), "plan", in), "planned pool retry changed")
+	_, err := store.OpenRun(t.Context(), c.store, "child", "child")
 	assert.ErrorIs(t, err, domain.ErrNotFound, "no child run may be written")
 }
 
@@ -230,7 +232,7 @@ func TestHookURLControllerConfiguration(t *testing.T) {
 	cfg := *c.config()
 	cfg.Hooks = []config.Hook{{On: config.HookAction, URL: srv.URL, SecretFile: config.SecretPath("sec")}}
 	installConfig(t, c, &cfg)
-	got := c.runHooks(t.Context(), c.config(), hooks.GuardEvent{On: config.HookAction, Action: "push"})
+	got := c.hooks().Run(t.Context(), c.config(), hooks.GuardEvent{On: config.HookAction, Action: "push"})
 	assert.Equal(t, hooks.Answer{Decision: domain.GuardDeny, Reason: "remote says no"}, got)
 }
 
@@ -269,7 +271,7 @@ hooks:
 	c.ctx = t.Context()
 
 	run := func(pool string) hooks.Answer {
-		return c.runHooks(context.Background(), c.config(), hooks.GuardEvent{On: config.HookAction, Action: "push", Pool: pool})
+		return c.hooks().Run(context.Background(), c.config(), hooks.GuardEvent{On: config.HookAction, Action: "push", Pool: pool})
 	}
 	a := run("dev")
 	assert.Equal(t, "hidden", a.Reason, "sandboxed hook cannot read the secret")
@@ -443,7 +445,7 @@ func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 			note = hookFixtureTicket(t, s, domain.KindTask, run.ID, nil)
 		}
 	}
-	require.NoError(t, c.enqueueRunHooks(ctx))
+	require.NoError(t, c.hooks().EnqueueRuns(ctx))
 	assert.Equal(t, []int{32, 2}, s.batches)
 	assert.Empty(t, s.points)
 	hs := pendingHookInvocations(t, s)
@@ -458,13 +460,13 @@ func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 	require.Len(t, first.RunInput.Steps, 2)
 	assert.Equal(t, expectedFirst.ID, first.RunInput.Steps[0].TicketID)
 	assert.Equal(t, expectedSecond.ID, first.RunInput.Steps[1].TicketID)
-	require.NoError(t, c.enqueueRunHooks(ctx))
+	require.NoError(t, c.hooks().EnqueueRuns(ctx))
 	assert.Len(t, pendingHookInvocations(t, s), 2, "repeat offers retain the same keys")
 
 	title := "changed after snapshot"
 	_, err := s.Update(ctx, "controller", note.ID, store.Update{Title: &title})
 	require.NoError(t, err)
-	state, err := (hookHost{c}).AdmitHook(ctx, nil, first)
+	state, err := c.hooks().AdmitHook(ctx, nil, first)
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", state, "a changed non-step child also invalidates the snapshot")
 }
@@ -480,7 +482,7 @@ func TestEnqueueRunHookBatchFailurePreservesOffers(t *testing.T) {
 		runs = append(runs, hookFixtureTicket(t, s, domain.KindRun, "", domain.RunFields{State: domain.RunRunning, Workflow: "w", Key: fmt.Sprint(i), Automation: &domain.RunAutomation{Digest: "digest", OnStart: "start"}}))
 	}
 	s.pointFailure = runs[1].ID
-	require.ErrorIs(t, c.enqueueRunHooks(t.Context()), errHookChildRead)
+	require.ErrorIs(t, c.hooks().EnqueueRuns(t.Context()), errHookChildRead)
 	assert.Equal(t, []int{3}, s.batches)
 	assert.Equal(t, []string{runs[0].ID, runs[1].ID}, s.points)
 	hs := pendingHookInvocations(t, s)

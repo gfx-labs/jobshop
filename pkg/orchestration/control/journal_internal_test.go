@@ -229,8 +229,7 @@ func TestJournalCompressSweep(t *testing.T) {
 	}
 
 	// Recall indexes a compressed journal through the acphost reader.
-	r := &runner{c: c, id: old.ID, pool: "dev", ctx: ctx, dir: c.root.SessionDir(old.ID), log: c.log}
-	r.indexJournal(ctx, old.ID)
+	c.sessions().IndexJournal(ctx, old.ID, "dev", old.ID)
 	hits, err := journal.Recall(ctx, c.store, "hi", "", "", 5)
 	require.NoError(t, err)
 	var refs []string
@@ -324,8 +323,7 @@ func TestRecallJournalScope(t *testing.T) {
 	mk := func(project, pool string) domain.Ticket {
 		s := mkTicket(t, c, store.NewTicket{Project: project, Kind: domain.KindSession, Pool: pool, Fields: json.RawMessage(`{"agent":"fake"}`)})
 		writeJournal(t, c, s.ID, 5)
-		r := &runner{c: c, id: s.ID, pool: pool, ctx: ctx, dir: c.root.SessionDir(s.ID), log: c.log}
-		r.indexJournal(ctx, s.ID)
+		c.sessions().IndexJournal(ctx, s.ID, pool, s.ID)
 		return s
 	}
 	mine, theirs := mk("js", "dev"), mk("zz", "far")

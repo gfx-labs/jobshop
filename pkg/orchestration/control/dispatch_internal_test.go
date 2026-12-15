@@ -90,8 +90,8 @@ func TestDispatchHeldThenReleased(t *testing.T) {
 	asks := mustList(t, c, store.Filter{Label: needsHumanLabel})
 	require.Len(t, asks, 1)
 	mustClose(t, c, "admin", asks[0].ID, "done")
-	c.ingestPass(t.Context())
-	c.ingestPass(t.Context())
+	c.tickets().IngestPass(t.Context())
+	c.tickets().IngestPass(t.Context())
 	require.Len(t, messagesTo(t, c, sess.ID), 1)
 	assert.Equal(t, []string{domain.InboxDispatched}, inboxStates(t, c))
 }
@@ -105,24 +105,24 @@ func TestDispatchCrashAfterAdmit(t *testing.T) {
 	src.add("acme/widget#7", comment(clk, "c1", "hello").Comment)
 	// Write and admit only: the crash happens before dispatch.
 	th := threads.Thread{Repo: "acme/widget", Number: 7}
-	require.NoError(t, c.inboxComment(t.Context(), th, src.cs["acme/widget#7"][0]))
-	ok, err := c.admitNext(t.Context())
+	require.NoError(t, c.tickets().InboxComment(t.Context(), th, src.cs["acme/widget#7"][0]))
+	ok, err := c.tickets().AdmitNext(t.Context())
 	require.NoError(t, err)
 	require.True(t, ok)
 	// A dispatcher claims it and dies.
-	it, err := ingest.InboxClaim(t.Context(), c.store, []string{domain.InboxAdmitted}, dispatchHolder, dispatchLease)
+	it, err := ingest.InboxClaim(t.Context(), c.store, []string{domain.InboxAdmitted}, "dispatch", time.Minute)
 	require.NoError(t, err)
-	c.ingestPass(t.Context())
+	c.tickets().IngestPass(t.Context())
 	assert.Empty(t, messagesTo(t, c, sess.ID), "leased by the dead dispatcher")
 
-	clk.advance(dispatchLease + time.Second)
-	c.ingestPass(t.Context())
+	clk.advance(it.LeaseUntil.Sub(clk.now()) + time.Second)
+	c.tickets().IngestPass(t.Context())
 	require.Len(t, messagesTo(t, c, sess.ID), 1, "redelivered after the lease expires")
 
 	// The same row admitted again (a lost dispatched write): no repeat.
 	_, err = ingest.InboxRequeue(t.Context(), c.store, it.ID, domain.InboxDispatched, domain.InboxAdmitted)
 	require.NoError(t, err)
-	c.ingestPass(t.Context())
+	c.tickets().IngestPass(t.Context())
 	assert.Len(t, messagesTo(t, c, sess.ID), 1, "the write key stops a second delivery")
 }
 
@@ -149,11 +149,11 @@ func admitComments(t *testing.T, c *Controller, clk *scanClock, src *fakeThreads
 		body := fmt.Sprintf("note-%03d", i)
 		cm := comment(clk, fmt.Sprintf("c%d", i), body)
 		src.add("acme/widget#7", cm.Comment)
-		require.NoError(t, c.inboxComment(t.Context(), th, cm))
+		require.NoError(t, c.tickets().InboxComment(t.Context(), th, cm))
 		bodies = append(bodies, body)
 	}
 	for {
-		ok, err := c.admitNext(t.Context())
+		ok, err := c.tickets().AdmitNext(t.Context())
 		require.NoError(t, err)
 		if !ok {
 			return bodies
@@ -189,7 +189,7 @@ func TestDispatchRacingDispatchers(t *testing.T) {
 
 	var wg sync.WaitGroup
 	errs := make([]error, 3)
-	wg.Go(func() { _, errs[0] = c.dispatchAll(t.Context(), dispatchHolder) })
+	wg.Go(func() { _, errs[0] = c.tickets().DispatchAll(t.Context(), "dispatch") })
 	wg.Go(func() { _, errs[1] = worker(c, "w1").DispatchOnce(t.Context()) })
 	wg.Go(func() { _, errs[2] = worker(c, "w2").DispatchOnce(t.Context()) })
 	wg.Wait()
@@ -213,7 +213,7 @@ func TestDispatchWorkerOnlyWhenExternal(t *testing.T) {
 	c, clk, src, sess := dispatchController(t)
 	setDispatch(t, c, config.IngestWorkersExternal)
 	bodies := admitComments(t, c, clk, src, 2)
-	c.ingestPass(t.Context())
+	c.tickets().IngestPass(t.Context())
 	assert.Empty(t, messagesTo(t, c, sess.ID))
 	assert.Equal(t, []string{domain.InboxAdmitted, domain.InboxAdmitted}, inboxStates(t, c))
 
@@ -236,7 +236,7 @@ func TestDispatchWorkerDiesMidLease(t *testing.T) {
 	c, clk, src, sess := dispatchController(t)
 	setDispatch(t, c, config.IngestWorkersExternal)
 	bodies := admitComments(t, c, clk, src, 1)
-	dead, err := ingest.InboxClaim(t.Context(), c.store, []string{domain.InboxAdmitted}, queue.WorkerPrefix+"dead", dispatchLease)
+	dead, err := ingest.InboxClaim(t.Context(), c.store, []string{domain.InboxAdmitted}, queue.WorkerPrefix+"dead", time.Minute)
 	require.NoError(t, err)
 
 	n, err := worker(c, "w2").DispatchOnce(t.Context())
@@ -244,7 +244,7 @@ func TestDispatchWorkerDiesMidLease(t *testing.T) {
 	assert.Zero(t, n, "leased by the dead worker")
 	assert.Empty(t, messagesTo(t, c, sess.ID))
 
-	clk.advance(dispatchLease + time.Second)
+	clk.advance(dead.LeaseUntil.Sub(clk.now()) + time.Second)
 	n, err = worker(c, "w2").DispatchOnce(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)

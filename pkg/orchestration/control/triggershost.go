@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -19,16 +16,11 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// Trigger and scan evaluation lives in pkg/orchestration/triggers (JOB-145). The
-// controller keeps what writes: it starts the runs, files the tickets, runs
-// trigger commands and records learnings, and it supplies the signals that
-// read state other subsystems own. See docs/notes/JOB-145-triggers.md.
 
 // triggerPack is the meta pack on tickets a trigger created.
 const triggerPack = triggers.Pack
@@ -48,14 +40,11 @@ func (c *Controller) runTriggers(ctx context.Context, cfg *config.Config) {
 	c.ticks.Trigger(c.triggerEngine().Run(ctx, cfg))
 }
 
-// Only these capabilities are common to triggers, Linear and threads.
-type engineHost struct{ c *Controller }
+type triggerHost struct{ c *Controller }
 
-func (h engineHost) Config() *config.Config { return h.c.config() }
-func (h engineHost) Now() time.Time         { return h.c.now() }
-func (h engineHost) Log() *slog.Logger      { return h.c.log }
-
-type triggerHost struct{ engineHost }
+func (h triggerHost) Config() *config.Config { return h.c.config() }
+func (h triggerHost) Now() time.Time         { return h.c.now() }
+func (h triggerHost) Log() *slog.Logger      { return h.c.log }
 
 func (h triggerHost) Started() time.Time       { return h.c.started }
 func (h triggerHost) Store() store.Store       { return h.c.store }
@@ -90,10 +79,10 @@ func (h triggerHost) TimedOut(poller string, timeout time.Duration, args ...any)
 func (h triggerHost) RunCheck(ctx context.Context, command string) (triggers.CommandRun, error) {
 	var stdout bytes.Buffer
 	var stderr strings.Builder
-	ex, err := h.c.runIsolated(ctx, isolatedCmd{argv: shArgv(command), dir: h.c.root.Dir, stdout: &stdout, stderr: &stderr, name: "trigger-check"})
+	ex, err := h.c.hooks().RunIsolated(ctx, hooksvc.Command{Argv: hooksvc.ShArgv(command), Dir: h.c.root.Dir, Stdout: &stdout, Stderr: &stderr, Name: "trigger-check"})
 	run := triggers.CommandRun{Stdout: stdout.String(), Stderr: stderr.String()}
 	if err == nil && (ex.ExitCode != 0 || ex.Signal != "") {
-		run.Exit = exitText(ex)
+		run.Exit = hooksvc.ExitText(ex)
 	}
 	return run, err
 }
@@ -140,7 +129,7 @@ func (h triggerHost) LinearIssueBusy(ctx context.Context, key string) (bool, err
 }
 
 func (h triggerHost) Script(ctx context.Context, cfg *config.Config, name, entry string, timeout time.Duration, args map[string]any) (map[string]any, error) {
-	res, err := h.c.callSync(ctx, cfg, name, entry, timeout, args)
+	res, err := h.c.hooks().CallSync(ctx, cfg, name, entry, timeout, args)
 	return res.Output, err
 }
 
@@ -178,30 +167,8 @@ func metaString(raw json.RawMessage, pack, key string) string {
 	return domain.MetaString(raw, pack, key)
 }
 
-// fireTriggerEvent fires tr; ev is the event that fired it, nil for a
-// poll. Its fields are the event template var (empty on a poll).
 func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, key string, ev triggers.Event) (domain.Ticket, error) {
-	a, err := triggers.PlanEvent(cfg, name, tr, key, ev)
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	if a.Run != nil {
-		run, _, err := c.startTriggerRun(ctx, cfg, *a.Run, a.Meta)
-		return run, err
-	}
-	t, err := store.Create(ctx, c.store, "controller", a.Ticket)
-	if err != nil || a.Command == nil {
-		return t, err
-	}
-	// The open record holds the trigger, so the command runs outside the
-	// tick (JOB-103) and closes or flags the record when it ends. Its
-	// timeout is the command's own, logged as a failure on the record.
-	timeout := a.Command.Timeout
-	c.offCalls().Go("command\x00"+t.ID, "trigger_command", timeout+time.Minute, false, func(ctx context.Context) any {
-		c.finishCommand(ctx, name, t, a.Command.Script, timeout)
-		return nil
-	})
-	return t, nil
+	return c.tracker().FireTriggerEvent(ctx, cfg, name, tr, key, ev)
 }
 
 // A pre-existing run only holds this trigger if it already carries its meta.
@@ -214,72 +181,8 @@ func (c *Controller) startTriggerRun(ctx context.Context, cfg *config.Config, p 
 	return rr.Run, rr.Existing, nil
 }
 
-// fireFinding starts the trigger's workflow for one finding with key
-// <key_prefix>:<signal>:<subject>, or the trigger's run key filled with
-// the scan vars. existing is true when an open run already had that key
-// (one started by hand or by another run, JOB-33).
-func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (run domain.Ticket, existing bool, err error) {
-	p, m, err := triggers.PlanFinding(cfg, name, tr, s, func(workflow, key string) (string, error) {
-		return c.findingTitle(ctx, cfg, tr, s, workflow, key)
-	})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	if tr.ScanStart(s.Signal) == "" {
-		// The finding rides on the run so the learning can be written when
-		// the run ends badly (JOB-224); a run that finishes done teaches nothing.
-		m[learnSignalKey], m[learnSubjectKey], m[learnDetailKey] = s.Signal, s.Subject, clip(s.Detail, 200)
-	}
-	return c.startTriggerRun(ctx, cfg, p, m)
-}
-
-// finishCommand runs a trigger command and closes its record, or marks
-// it needs-human with the output when the command fails.
-func (c *Controller) finishCommand(ctx context.Context, name string, t domain.Ticket, script string, timeout time.Duration) {
-	out, runErr := c.runTriggerCommand(ctx, script, timeout)
-	if runErr == nil {
-		if out != "" {
-			_, _ = store.AddComment(ctx, c.store, "controller", t.ID, "Output:\n```\n"+out+"\n```")
-		}
-		c.log.InfoContext(ctx, "trigger command ran", "trigger", name, "ticket", t.ID)
-		if _, err := store.Close(ctx, c.store, "controller", t.ID, nil, "done"); err != nil && c.ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "trigger command close", "trigger", name, "ticket", t.ID, "err", err)
-		}
-		return
-	}
-	c.log.ErrorContext(ctx, "trigger command failed", "trigger", name, "ticket", t.ID, "err", runErr)
-	body := fmt.Sprintf("Command failed: %v\n\nOutput:\n```\n%s\n```\nThe trigger fires again once this ticket is closed.", runErr, out)
-	_, _ = store.AddComment(ctx, c.store, "controller", t.ID, body)
-	if _, err := c.store.Update(ctx, "controller", t.ID, store.Update{AddLabels: []string{needsHumanLabel}}); err != nil && c.ctx.Err() == nil {
-		c.log.ErrorContext(ctx, "trigger command flag", "trigger", name, "ticket", t.ID, "err", err)
-	}
-}
-
-// triggerOutputMax bounds the command output kept on the ticket.
-const triggerOutputMax = 8 << 10
-
-// runTriggerCommand runs script with sh in the root dir and returns its
-// combined output, trimmed to its tail.
-func (c *Controller) runTriggerCommand(ctx context.Context, script string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd, done := telemetry.ExecContext(ctx, "trigger-command", "sh", "-c", script)
-	cmd.Dir = c.root.Dir
-	b, err := cmd.CombinedOutput()
-	done(err)
-	out := strings.TrimSpace(string(b))
-	if len(out) > triggerOutputMax {
-		out = "..." + out[len(out)-triggerOutputMax:]
-	}
-	if ctx.Err() != nil {
-		c.offCalls().CheckTimeout(ctx, "trigger_command", "command", timeout)
-		return out, fmt.Errorf("timed out after %s", timeout)
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return out, fmt.Errorf("exit %d", exit.ExitCode())
-	}
-	return out, err
+func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (domain.Ticket, bool, error) {
+	return c.tracker().FireFinding(ctx, cfg, name, tr, s)
 }
 
 func (c *Controller) triggerList(ctx context.Context, sc scope, _ struct{}) (any, error) {

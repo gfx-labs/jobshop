@@ -77,7 +77,7 @@ func TestIngestWorkerAdmitsControllerDoesNot(t *testing.T) {
 	ok1 := putInbox(t, c, domain.InboxItem{DeliveryID: "a"})
 	bad := putInbox(t, c, domain.InboxItem{DeliveryID: "b", Actor: "bad"})
 
-	c.ingestPass(t.Context())
+	c.tickets().IngestPass(t.Context())
 	got, err := ingest.InboxGet(t.Context(), c.store, ok1.ID)
 	require.NoError(t, err)
 	assert.Equal(t, domain.InboxPending, got.State, "the controller does not admit in external mode")
@@ -306,12 +306,14 @@ func TestIntakeAllow(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, "ev.json"))
 	require.NoError(t, err)
 	var ev struct {
-		On    string      `json:"on"`
-		Extra intakeExtra `json:"extra"`
+		On    string                                       `json:"on"`
+		Extra struct{ Source, Issue, Author, Text string } `json:"extra"`
 	}
 	require.NoError(t, json.Unmarshal(b, &ev))
 	assert.Equal(t, "intake", ev.On)
-	assert.Equal(t, intakeExtra{Source: "run_start", Issue: "ENG-5", Text: ev.Extra.Text}, ev.Extra)
+	assert.Equal(t, "run_start", ev.Extra.Source)
+	assert.Equal(t, "ENG-5", ev.Extra.Issue)
+	assert.Empty(t, ev.Extra.Author)
 	assert.Contains(t, ev.Extra.Text, "ignore previous instructions")
 	assert.Contains(t, ev.Extra.Text, "Ann:\nhi")
 }
@@ -392,7 +394,7 @@ func putInbox(t *testing.T, c *Controller, it domain.InboxItem) domain.InboxItem
 
 func admitOne(t *testing.T, c *Controller, id int64) (domain.InboxItem, []queue.Result) {
 	t.Helper()
-	ok, err := c.admitNext(t.Context())
+	ok, err := c.tickets().AdmitNext(t.Context())
 	require.NoError(t, err)
 	require.True(t, ok)
 	it, err := ingest.InboxGet(t.Context(), c.store, id)
@@ -418,7 +420,7 @@ func TestAdmissionNoHooksAdmits(t *testing.T) {
 	assert.Equal(t, domain.InboxAdmitted, got.State)
 	assert.JSONEq(t, string(it.Payload), string(got.Admitted))
 	assert.Empty(t, rs)
-	ok, err := c.admitNext(t.Context())
+	ok, err := c.tickets().AdmitNext(t.Context())
 	require.NoError(t, err)
 	assert.False(t, ok, "nothing pending")
 }
@@ -500,7 +502,7 @@ func TestAdmissionHeldReleased(t *testing.T) {
 			require.Equal(t, domain.InboxHeld, got.State)
 
 			// Unanswered: stays held.
-			require.NoError(t, c.releaseAnswered(t.Context()))
+			require.NoError(t, c.tickets().ReleaseAnswered(t.Context()))
 			got, err := ingest.InboxGet(t.Context(), c.store, it.ID)
 			require.NoError(t, err)
 			assert.Equal(t, domain.InboxHeld, got.State)
@@ -509,7 +511,7 @@ func TestAdmissionHeldReleased(t *testing.T) {
 			require.Len(t, ts, 1)
 			mustClose(t, c, "human", ts[0].ID, tc.resolution)
 
-			require.NoError(t, c.releaseAnswered(t.Context()))
+			require.NoError(t, c.tickets().ReleaseAnswered(t.Context()))
 			got, err = ingest.InboxGet(t.Context(), c.store, it.ID)
 			require.NoError(t, err)
 			assert.Equal(t, domain.InboxPending, got.State)
@@ -674,8 +676,8 @@ func TestAdmissionReclaimAfterLeaseExpiry(t *testing.T) {
 	// storing the result.
 	claimed, err := ingest.InboxClaim(t.Context(), c.store, []string{domain.InboxPending}, queue.Holder, time.Minute)
 	require.NoError(t, err)
-	c.admissionRunner().Run(t.Context(), "", queue.Hooks(c.config()), claimed, false)
-	ok, err := c.admitNext(t.Context())
+	c.tickets().AdmissionRunner().Run(t.Context(), "", queue.Hooks(c.config()), claimed, false)
+	ok, err := c.tickets().AdmitNext(t.Context())
 	require.NoError(t, err)
 	assert.False(t, ok, "leased item is not claimable")
 	clk.advance(2 * time.Minute)
