@@ -38,6 +38,21 @@ type Live struct {
 	C Clients
 }
 
+// PullRequest and CommitPulls read as the repo's identity through
+// github.Client (JOB-159).
+func (l *Live) PullRequest(ctx context.Context, repo string, n int) (github.Pull, error) {
+	return l.C.GitHub(repo).PullRequest(ctx, repo, n)
+}
+
+func (l *Live) CommitPulls(ctx context.Context, repo, sha string) ([]int, error) {
+	return l.C.GitHub(repo).CommitPulls(ctx, repo, sha)
+}
+
+// ListPulls lists the repo's recent PRs for the existing PR check (JOB-219).
+func (l *Live) ListPulls(ctx context.Context, repo string) ([]github.PullSummary, error) {
+	return l.C.GitHub(repo).ListPulls(ctx, repo)
+}
+
 // get fetches path with If-None-Match. A 304 returns nil body, no error.
 func (l *Live) get(ctx context.Context, cl *github.Client, path, etag string) ([]byte, http.Header, error) {
 	resp, err := cl.Do(ctx, github.Request{Path: path, ETag: etag, Route: "/repos/{repo}/activity"})
