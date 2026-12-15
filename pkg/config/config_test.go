@@ -199,7 +199,7 @@ func TestParseTriggers(t *testing.T) {
 		{"bad check timeout", trig("    when: {check: 'true', check_timeout: 0s}\n    ticket: {title: x}\n"), "positive duration"},
 		{"unknown pool", trig("    when: {pool: nope, ready_below: 1}\n    ticket: {title: x}\n"), `unknown pool "nope"`},
 		{"unknown ticket pool", trig("    when: {ready_below: 1}\n    ticket: {pool: nope, title: x}\n"), `ticket: unknown pool "nope"`},
-		{"bad cron", trig("    when: {cron: \"61 * * * *\"}\n    ticket: {title: x}\n"), "minute"},
+		{"bad cron", trig("    when: {cron: \"61 * * * *\"}\n    ticket: {title: x}\n"), "when: cron"},
 		{"negative cooldown", trig("    when: {ready_below: 1}\n    ticket: {title: x}\n    cooldown: -1m\n"), "cooldown"},
 		{"cooldown_max without cooldown", trig("    when: {ready_below: 1}\n    ticket: {title: x}\n    cooldown_max: 1h\n"), "cooldown_max needs a cooldown"},
 		{"cooldown_max below cooldown", trig("    when: {ready_below: 1}\n    ticket: {title: x}\n    cooldown: 10m\n    cooldown_max: 5m\n"), "at least as long"},
