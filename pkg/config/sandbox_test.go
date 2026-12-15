@@ -17,7 +17,7 @@ import (
 // A level's profiles apply before its own fields, so a pool's network
 // beats its profile's, and lists append in order.
 func TestSandboxProfiles(t *testing.T) {
-	c, err := config.Parse([]byte(`
+	c := config.MustParseConfig(t, `
 projects: {js: {}}
 sandbox_profiles:
   nixos: {ro: [/nix/store, /etc], env_keep: [HOME, "GIT_*"]}
@@ -30,8 +30,7 @@ pools:
   a: {agent: fake, dir: /tmp}
   b: {agent: fake, dir: /tmp, sandbox: {profiles: [offline], ro: [/opt/x]}}
   c: {agent: fake, dir: /tmp, sandbox: {profiles: [offline], network: host}}
-`))
-	require.NoError(t, err)
+`)
 	a := c.SandboxFor("a")
 	assert.Equal(t, []string{"/nix/store", "/etc"}, a.RO)
 	assert.Equal(t, []string{"HOME", "GIT_*", "GOPATH"}, a.EnvKeep)
@@ -56,7 +55,7 @@ func TestSandboxProfileErrors(t *testing.T) {
 		"sandbox_profiles:\n  x: {resolv_conf: resolv.conf}\n",
 		"sandbox_profiles:\n  x: {dns_check: \"a b\"}\n",
 	} {
-		_, err := config.Parse([]byte("projects: {js: {}}\nagents: {fake: {command: /bin/true}}\n" + bad))
+		_, err := config.Parse([]byte(profilesBase + bad))
 		assert.Error(t, err, bad)
 	}
 }
@@ -64,8 +63,7 @@ func TestSandboxProfileErrors(t *testing.T) {
 // TestSandboxNoROWarns: a sandboxed pool without system mounts cannot
 // exec its agent, so loading says so.
 func TestSandboxNoROWarns(t *testing.T) {
-	c, err := config.Parse([]byte("projects: {js: {}}\nagents: {fake: {command: /bin/true}}\npools:\n  p: {agent: fake, dir: /tmp, sandbox: {backend: bubblewrap}}\n"))
-	require.NoError(t, err)
+	c := config.MustParseConfig(t, profilesBase+"pools:\n  p: {agent: fake, dir: /tmp, sandbox: {backend: bubblewrap}}\n")
 	require.Len(t, c.Warnings, 1)
 	assert.Contains(t, c.Warnings[0], "no ro mounts")
 }
@@ -73,15 +71,11 @@ func TestSandboxNoROWarns(t *testing.T) {
 // TestPackSandboxProfile: a pack supplies a profile; a prefixed pack's
 // profile and the references to it are renamed together.
 func TestPackSandboxProfile(t *testing.T) {
-	dir := t.TempDir()
-	writeConfigPack(t, dir, `packs: x: {
+	c := loadProfilePack(t, `packs: x: {
  path: "."
  sandbox_profiles: sys: ro: ["/usr/lib"]
  pools: dev: {agent: "fake", dir: "/tmp", sandbox: {backend: "bubblewrap", profiles: ["sys"]}}
 }`, "")
-
-	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
-	require.NoError(t, err)
 	assert.Contains(t, c.SandboxProfiles, "x-sys")
 	assert.Equal(t, []string{"/usr/lib"}, c.SandboxFor("x-dev").RO)
 }
@@ -119,7 +113,7 @@ func TestSandboxOverlayErrors(t *testing.T) {
 		"pools:\n  p: {agent: fake, dir: /tmp, sandbox: {backend: bubblewrap, overlay: {/x: {mode: tmp}}}}\n",
 		"pools:\n  p: {agent: fake, dir: /tmp, sandbox: {backend: bubblewrap, overlay: {/x: {layers: [" + strings.Repeat(d+", ", 500) + d + "]}}}}\n",
 	} {
-		_, err := config.Parse([]byte("projects: {js: {}}\nagents: {fake: {command: /bin/true}}\n" + bad))
+		_, err := config.Parse([]byte(profilesBase + bad))
 		assert.Error(t, err, bad)
 	}
 }

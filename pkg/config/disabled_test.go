@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,9 +21,7 @@ const disabledPack = `
 
 func loadDisabled(t *testing.T, vars, extra string) (*Config, error) {
 	t.Helper()
-	dir := t.TempDir()
-	writePack(t, dir, disabledPack+"\npacks: p: #Pack & {vars: "+vars+"}\n", extra)
-	return LoadFile(filepath.Join(dir, FileName))
+	return loadPack(t, t.TempDir(), disabledPack+"\npacks: p: #Pack & {vars: "+vars+"}\n", extra)
 }
 
 func TestPackEnabled(t *testing.T) {

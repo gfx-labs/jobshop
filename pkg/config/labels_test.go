@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,9 +30,7 @@ func TestPoolLabelsInvalid(t *testing.T) {
 		"comma":        {`["a,b"]`, "comma"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "pools:\n  p: {agent: a, dir: /tmp, labels: " + tc.yaml + "}\n"})
-			_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
+			_, err := loadService(t, t.TempDir(), hostBase+"pools:\n  p: {agent: a, dir: /tmp, labels: "+tc.yaml+"}\n")
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

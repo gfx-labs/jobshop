@@ -9,6 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// MustParseConfig loads a valid YAML fixture for config and config_test.
+func MustParseConfig(t *testing.T, text string) *Config {
+	t.Helper()
+	c, err := Parse([]byte(text))
+	require.NoError(t, err)
+	return c
+}
+
+const poolBase = hostBase + "pools:\n  p:\n    agent: a\n    dir: /w\n"
+
 const poolsYAML = `
 projects:
   js: {}
@@ -33,8 +43,7 @@ pools:
 `
 
 func TestParsePools(t *testing.T) {
-	c, err := Parse([]byte(poolsYAML))
-	require.NoError(t, err)
+	c := MustParseConfig(t, poolsYAML)
 
 	assert.Equal(t, Agent{
 		Command: "claude-acp",
@@ -56,8 +65,7 @@ func TestParsePools(t *testing.T) {
 // TestUnknownAdminMethod: a method this binary does not know is dropped
 // with a warning, so a newer pack or last good config still loads (#325).
 func TestUnknownAdminMethod(t *testing.T) {
-	c, err := Parse([]byte("projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  p:\n    agent: a\n    dir: /w\n    admin: [shutdown, session-list]\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, poolBase+"    admin: [shutdown, session-list]\n")
 	assert.Equal(t, []string{"session-list"}, c.Pools["p"].Admin)
 	require.Len(t, c.Warnings, 1)
 	assert.Contains(t, c.Warnings[0], `admin method "shutdown" is unknown`)
@@ -65,7 +73,7 @@ func TestUnknownAdminMethod(t *testing.T) {
 }
 
 func TestParseErrors(t *testing.T) {
-	base := "projects:\n  js: {}\nagents:\n  a:\n    command: x\n"
+	base := hostBase
 	tests := []struct {
 		name, yaml, want string
 	}{
@@ -95,15 +103,13 @@ func TestParseErrors(t *testing.T) {
 // TestConversationExportRemoved: conversation_export was removed by #530;
 // a config that still sets it loads, without a logs endpoint, and warns.
 func TestConversationExportRemoved(t *testing.T) {
-	c, err := Parse([]byte("projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  p:\n    agent: a\n    dir: /w\n    conversation_export: true\n  q:\n    agent: a\n    dir: /w\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, poolBase+"    conversation_export: true\n  q:\n    agent: a\n    dir: /w\n")
 	require.Len(t, c.Warnings, 1)
 	assert.Contains(t, c.Warnings[0], "conversation_export is removed, see journal.victorialogs")
 }
 
 func TestParseJournal(t *testing.T) {
-	c, err := Parse([]byte("projects:\n  js: {}\njournal:\n  victorialogs:\n    url: http://127.0.0.1:9428\n    headers: {Authorization: \"Bearer ${VL_TOKEN}\"}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, "projects:\n  js: {}\njournal:\n  victorialogs:\n    url: http://127.0.0.1:9428\n    headers: {Authorization: \"Bearer ${VL_TOKEN}\"}\n")
 	require.NotNil(t, c.Journal.VictoriaLogs)
 	assert.Equal(t, "Bearer t", c.Journal.VictoriaLogs.HeaderValues(func(string) string { return "t" })["Authorization"])
 	assert.Equal(t, DefaultJournalLagMax, c.Journal.LagMaxDuration())
@@ -111,68 +117,59 @@ func TestParseJournal(t *testing.T) {
 
 // TestParseSessionsPrune (#1324): empty is off; Nd and durations parse.
 func TestParseSessionsPrune(t *testing.T) {
-	c, err := Parse([]byte("projects:\n  js: {}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, "projects:\n  js: {}\n")
 	assert.Zero(t, c.Sessions.PruneAfterDuration())
-	c, err = Parse([]byte("projects:\n  js: {}\nsessions:\n  prune_after: 30d\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, "projects:\n  js: {}\nsessions:\n  prune_after: 30d\n")
 	assert.Equal(t, 30*24*time.Hour, c.Sessions.PruneAfterDuration())
 }
 
 // TestSessionOptions (#304): the pool overrides the agent per option id,
 // and model and effort are shorthand for their ACP ids.
 func TestSessionOptions(t *testing.T) {
-	c, err := Parse([]byte("projects:\n  js: {}\nagents:\n  a:\n    command: x\n    model: claude-oauth:opus\n    effort: low\n    config_options: {mode: fast}\npools:\n  p:\n    agent: a\n    dir: /w\n    model: openai-oauth:gpt\n  q:\n    agent: a\n    dir: /w\n    config_options: {reasoning_effort: high}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, hostBase+"    model: claude-oauth:opus\n    effort: low\n    config_options: {mode: fast}\npools:\n  p:\n    agent: a\n    dir: /w\n    model: openai-oauth:gpt\n  q:\n    agent: a\n    dir: /w\n    config_options: {reasoning_effort: high}\n")
 	assert.Equal(t, map[string]string{"model": "openai-oauth:gpt", "reasoning_effort": "low", "mode": "fast"}, c.SessionOptions("p", "a"))
 	assert.Equal(t, map[string]string{"model": "claude-oauth:opus", "reasoning_effort": "high", "mode": "fast"}, c.SessionOptions("q", "a"))
 	assert.Equal(t, map[string]string{"model": "claude-oauth:opus", "reasoning_effort": "low", "mode": "fast"}, c.SessionOptions("", "a"), "manual session")
 }
 
 func TestParsePoolAdmin(t *testing.T) {
-	c, err := Parse([]byte("projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  p:\n    agent: a\n    dir: /w\n    admin: [config-reload, session-list]\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, poolBase+"    admin: [config-reload, session-list]\n")
 	assert.True(t, c.Pools["p"].Allows("session-list"))
 	assert.False(t, c.Pools["p"].Allows("drain"))
 }
 
 // TestParseMaxTickets (JOB-189): max_tickets is a count for ticket pools.
 func TestParseMaxTickets(t *testing.T) {
-	base := "projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  p:\n    agent: a\n    dir: /w\n"
-	c, err := Parse([]byte(base + "    max_tickets: 1\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, poolBase+"    max_tickets: 1\n")
 	assert.Equal(t, 1, c.Pools["p"].MaxTickets)
-	c, err = Parse([]byte(base))
-	require.NoError(t, err)
+	c = MustParseConfig(t, poolBase)
 	assert.Zero(t, c.Pools["p"].MaxTickets, "unlimited by default")
 
-	_, err = Parse([]byte(base + "    max_tickets: -1\n"))
+	_, err := Parse([]byte(poolBase + "    max_tickets: -1\n"))
 	require.ErrorContains(t, err, "max_tickets must be >= 0")
-	_, err = Parse([]byte(base + "    type: chat\n    max_tickets: 1\n"))
+	_, err = Parse([]byte(poolBase + "    type: chat\n    max_tickets: 1\n"))
 	require.ErrorContains(t, err, "max_tickets does not apply to chat pools")
 }
 
 // TestParseInterrupt (JOB-206): interrupt is allow, queue or refuse, and
 // an unset field cancels turns as before.
 func TestParseInterrupt(t *testing.T) {
-	base := "projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  p:\n    agent: a\n    dir: /w\n"
-	c, err := Parse([]byte(base))
-	require.NoError(t, err)
+	c := MustParseConfig(t, poolBase)
 	assert.True(t, c.Pools["p"].CancelsTurn(), "allow by default")
 	assert.False(t, c.Pools["p"].RefusesInterrupt())
 	for mode, want := range map[string][2]bool{"allow": {true, false}, "queue": {false, false}, "refuse": {false, true}} {
-		c, err := Parse([]byte(base + "    interrupt: " + mode + "\n"))
+		c, err := Parse([]byte(poolBase + "    interrupt: " + mode + "\n"))
 		require.NoError(t, err, mode)
 		assert.Equal(t, want[0], c.Pools["p"].CancelsTurn(), mode)
 		assert.Equal(t, want[1], c.Pools["p"].RefusesInterrupt(), mode)
 	}
-	_, err = Parse([]byte(base + "    interrupt: never\n"))
+	_, err := Parse([]byte(poolBase + "    interrupt: never\n"))
 	require.ErrorContains(t, err, `interrupt "never" must be "allow", "queue" or "refuse"`)
 }
 
 func TestParseTriggers(t *testing.T) {
-	base := "projects:\n  js: {}\nagents:\n  a:\n    command: x\npools:\n  dev:\n    agent: a\n    dir: /w\n"
-	c, err := Parse([]byte(base + `triggers:
+	base := hostBase + "pools:\n  dev:\n    agent: a\n    dir: /w\n"
+	c := MustParseConfig(t, base+`triggers:
   replan:
     when: {pool: dev, ready_below: 1}
     ticket: {pool: dev, title: Plan, priority: 1, labels: [plan]}
@@ -181,8 +178,7 @@ func TestParseTriggers(t *testing.T) {
   nightly:
     when: {cron: "0 6 * * *", timezone: Europe/Berlin}
     ticket: {title: Review}
-`))
-	require.NoError(t, err)
+`)
 	r := c.Triggers["replan"]
 	require.NotNil(t, r.When.ReadyBelow)
 	assert.Equal(t, 1, *r.When.ReadyBelow)
@@ -219,13 +215,11 @@ func TestParseTriggers(t *testing.T) {
 }
 
 func TestParseTelemetry(t *testing.T) {
-	c, err := Parse([]byte("telemetry:\n  metrics_listen: 127.0.0.1:9464\n  otlp_endpoint: http://127.0.0.1:4318\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, "telemetry:\n  metrics_listen: 127.0.0.1:9464\n  otlp_endpoint: http://127.0.0.1:4318\n")
 	assert.Equal(t, "127.0.0.1:9464", c.Telemetry.MetricsListen)
 	assert.Equal(t, "http://127.0.0.1:4318", c.Telemetry.OTLPEndpoint)
 
-	c, err = Parse([]byte("projects:\n  js: {}\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, "projects:\n  js: {}\n")
 	assert.Empty(t, c.Telemetry.MetricsListen, "off by default")
 	assert.Empty(t, c.Telemetry.TracesURL())
 	assert.Empty(t, c.Telemetry.LogsURL())
@@ -233,15 +227,14 @@ func TestParseTelemetry(t *testing.T) {
 }
 
 func TestTelemetrySignals(t *testing.T) {
-	c, err := Parse([]byte(`
+	c := MustParseConfig(t, `
 telemetry:
   otlp_endpoint: http://127.0.0.1:4318/
   otlp_logs_endpoint: http://vl:9428/insert/opentelemetry/v1/logs
   otlp_headers:
     Authorization: Bearer ${TOKEN}
     X-Static: plain
-`))
-	require.NoError(t, err)
+`)
 	tel := c.Telemetry
 	assert.Equal(t, "http://127.0.0.1:4318/v1/traces", tel.TracesURL(), "base path when no override")
 	assert.Equal(t, "http://vl:9428/insert/opentelemetry/v1/logs", tel.LogsURL())
@@ -250,13 +243,11 @@ telemetry:
 	assert.Equal(t, map[string]string{"Authorization": "Bearer s3cret", "X-Static": "plain"},
 		tel.Headers(func(k string) string { return env[k] }))
 
-	c, err = Parse([]byte("telemetry:\n  otlp_traces_endpoint: http://vt/x\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, "telemetry:\n  otlp_traces_endpoint: http://vt/x\n")
 	assert.Equal(t, "http://vt/x", c.Telemetry.TracesURL(), "override alone enables traces")
 	assert.Empty(t, c.Telemetry.LogsURL())
 
-	c, err = Parse([]byte("telemetry:\n  instance: selfdev\n  resource:\n    deployment.environment: ${ENV}\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, "telemetry:\n  instance: selfdev\n  resource:\n    deployment.environment: ${ENV}\n")
 	assert.Equal(t, "selfdev", c.Telemetry.Instance)
 	assert.Equal(t, "${ENV}", c.Telemetry.Resource["deployment.environment"], "stored unexpanded")
 	assert.Equal(t, map[string]string{"deployment.environment": "prod"},
@@ -312,8 +303,7 @@ gateway:
     escalations: [run, pool]
     poll: 10s
 `
-	c, err := Parse([]byte(base))
-	require.NoError(t, err)
+	c := MustParseConfig(t, base)
 	g := c.Gateway["hermes"]
 	assert.Equal(t, []string{"run", "pool"}, g.Escalations)
 	assert.Equal(t, 10*time.Second, g.PollDuration())
@@ -345,13 +335,12 @@ const ingestApp = "identities:\n  lapp: {kind: linear-app, client_id_file: /i, c
 // linear-app identity with a webhook secret and no endpoint gets an
 // implicit one at /linear/webhook.
 func TestIngestEndpoints(t *testing.T) {
-	c, err := Parse([]byte(ingestApp + `ingest:
+	c := MustParseConfig(t, ingestApp+`ingest:
   spool: data/spool.db
   endpoints:
     - {name: gh-app, source: github, secret_file: secrets/gh, repos: [acme/app]}
     - {name: gh-org, source: github, secret_file: /abs/gh, path: /hooks/org}
-`))
-	require.NoError(t, err)
+`)
 	eps := c.IngestEndpoints()
 	require.Len(t, eps, 3)
 	assert.Equal(t, "/github/gh-app", eps[0].EndpointPath())
@@ -361,15 +350,13 @@ func TestIngestEndpoints(t *testing.T) {
 	assert.Equal(t, "/r/ingest/spool.db", Ingest{}.SpoolPath(Root{Dir: "/r"}))
 
 	// Naming the identity in an endpoint replaces the implicit one.
-	c, err = Parse([]byte(ingestApp + "ingest:\n  endpoints:\n    - {name: lin, source: linear, identity: lapp}\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, ingestApp+"ingest:\n  endpoints:\n    - {name: lin, source: linear, identity: lapp}\n")
 	eps = c.IngestEndpoints()
 	require.Len(t, eps, 1)
 	assert.Equal(t, "/linear/lin", eps[0].EndpointPath())
 
 	// Identity only, no ingest block: /linear/webhook still served.
-	c, err = Parse([]byte(ingestApp))
-	require.NoError(t, err)
+	c = MustParseConfig(t, ingestApp)
 	require.Len(t, c.IngestEndpoints(), 1)
 	assert.Equal(t, LinearWebhookPath, c.IngestEndpoints()[0].EndpointPath())
 }
@@ -377,8 +364,7 @@ func TestIngestEndpoints(t *testing.T) {
 // TestIngestPollers (#341): defaults, and every validation error.
 func TestIngestPollers(t *testing.T) {
 	const pat = "identities:\n  me: {kind: github-token, token_file: /pat, repos: [\"me/*\"]}\n  lin: {kind: linear, token_file: /l, workspace: w, teams: [ENG]}\n"
-	c, err := Parse([]byte(pat + "ingest:\n  pollers:\n    - {name: p, source: github, repos: [me/app], identity: me}\n    - {name: q, source: github, repos: [x/y], events: [issues], interval: 30s}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, pat+"ingest:\n  pollers:\n    - {name: p, source: github, repos: [me/app], identity: me}\n    - {name: q, source: github, repos: [x/y], events: [issues], interval: 30s}\n")
 	ps := c.Ingest.Pollers
 	require.Len(t, ps, 2)
 	assert.Equal(t, time.Minute, ps[0].Every())
@@ -434,7 +420,6 @@ func TestLinearAskOnIssue(t *testing.T) {
 	c, err := Parse(nil)
 	require.NoError(t, err)
 	assert.False(t, c.Linear.AsksOnIssue())
-	c, err = Parse([]byte("linear:\n  ask_on_issue: true\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, "linear:\n  ask_on_issue: true\n")
 	assert.True(t, c.Linear.AsksOnIssue())
 }

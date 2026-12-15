@@ -9,11 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 func TestConfigHookValidation(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
+	WriteFiles(t, dir, map[string]string{
 		FileName: `pack: pack.cue
 automation:
   http: true
@@ -43,10 +44,8 @@ def begin(run):
 def completed(run, step):
     return []
 `
-	write := func(body string) {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "hooks.star"), []byte(body), 0o600))
-	}
-	write(valid)
+	hooks := filepath.Join(dir, "hooks.star")
+	testutil.WriteText(t, hooks, valid)
 	cfg, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err, "offline checking must not read missing credential files")
 	require.Contains(t, cfg.Watch.Files, filepath.Join(dir, "helper.star"), "imported helpers must participate in reloads")
@@ -58,7 +57,7 @@ def completed(run, step):
 		{"def begin(run):\n    return []\ndef completed(run):\n    return []\n", "completed"},
 		{fmt.Sprintf("shell([\"/bin/touch\", %q])\n", sentinel) + valid, "unavailable during module loading"},
 	} {
-		write(tc.body)
+		testutil.WriteText(t, hooks, tc.body)
 		_, err := LoadFile(filepath.Join(dir, FileName))
 		require.ErrorIs(t, err, pack.ErrPack)
 		require.ErrorContains(t, err, tc.want)

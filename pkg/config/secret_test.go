@@ -2,7 +2,6 @@ package config
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,6 +9,8 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // TestSecretYAML: a path string, a file mapping and a command mapping all
@@ -56,8 +57,8 @@ func TestSecretYAML(t *testing.T) {
 func TestReadSecret(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tok"), []byte("from-file\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "!bang"), []byte("bang-file"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "tok"), "from-file\n")
+	testutil.WriteText(t, filepath.Join(dir, "!bang"), "bang-file")
 
 	// String path, resolved against the root.
 	b, err := ReadSecret(ctx, SecretPath("tok").In(dir))
@@ -108,12 +109,11 @@ func TestReadSecretTimeout(t *testing.T) {
 // form in a full config.
 func TestSecretFieldsAcceptMapping(t *testing.T) {
 	cmd := func(c string) string { return "{type: command, command: " + c + "}" }
-	c, err := Parse([]byte(hostBase + `identities:
-  app: {kind: github-app, app_id: 1, private_key_file: ` + cmd("key") + `, installations: {a: 1}, repos: ["a/*"]}
-  pat: {kind: github-token, token_file: ` + cmd("pat") + `, repos: ["b/*"]}
-  lapp: {kind: linear-app, client_id_file: ` + cmd("cid") + `, client_secret_file: ` + cmd("csec") + `, webhook_secret_file: ` + cmd("whs") + `, workspace: w, teams: [ENG]}
-`))
-	require.NoError(t, err)
+	c := MustParseConfig(t, hostBase+`identities:
+  app: {kind: github-app, app_id: 1, private_key_file: `+cmd("key")+`, installations: {a: 1}, repos: ["a/*"]}
+  pat: {kind: github-token, token_file: `+cmd("pat")+`, repos: ["b/*"]}
+  lapp: {kind: linear-app, client_id_file: `+cmd("cid")+`, client_secret_file: `+cmd("csec")+`, webhook_secret_file: `+cmd("whs")+`, workspace: w, teams: [ENG]}
+`)
 	assert.Equal(t, "key", c.Identities["app"].PrivateKeyFile.Command)
 	assert.Equal(t, "pat", c.Identities["pat"].TokenFile.Command)
 	assert.Equal(t, "cid", c.Identities["lapp"].ClientIDFile.Command)

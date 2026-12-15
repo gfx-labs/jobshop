@@ -13,8 +13,8 @@ import (
 
 func TestRootPack(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"cue.mod/module.cue": fixturePack["cue.mod/module.cue"],
+	WriteFiles(t, dir, map[string]string{
+		"cue.mod/module.cue": fixtureModule,
 		FileName:             "pack: work/pack.cue\ntelemetry: {instance: root-pack-test}\n",
 		"work/pack.cue": `package city
 import child "config.example/tests/work/child"
@@ -64,15 +64,14 @@ import base "config.example/tests/work/base"
 	assert.Equal(t, "rule text\n", c.PromptRules[0].Text)
 	assert.Equal(t, []string{"app-dev"}, c.Hooks[0].Pools)
 
-	writeFiles(t, dir, map[string]string{FileName: "pack: work/pack.cue\npools: {app-dev: {max_sessions: 3}}\n"})
-	c, err = LoadFile(filepath.Join(dir, FileName))
+	c, err = loadService(t, dir, "pack: work/pack.cue\npools: {app-dev: {max_sessions: 3}}\n")
 	require.NoError(t, err)
 	assert.Equal(t, 3, c.Pools["app-dev"].MaxSessions)
 	assert.Equal(t, "a", c.Pools["app-dev"].Agent)
 
 	r := Root{Dir: dir}
 	require.NoError(t, SaveLastGood(r.LastGood(), c))
-	writeFiles(t, dir, map[string]string{"work/pack.cue": "package city\nstore: driver: \"sqlite\"\n"})
+	WriteFiles(t, dir, map[string]string{"work/pack.cue": "package city\nstore: driver: \"sqlite\"\n"})
 	got, err := LoadOrLastGood(r)
 	require.ErrorIs(t, err, pack.ErrPack)
 	require.NotNil(t, got)
@@ -95,13 +94,9 @@ func TestRootPackErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{
-				FileName:             tc.service,
-				"cue.mod/module.cue": fixturePack["cue.mod/module.cue"],
-				"pack.cue":           "package city\n" + tc.body + "\n",
-			})
+			WritePackFixture(t, dir, tc.body, tc.service)
 			if tc.name == "custom filename validation" {
-				writeFiles(t, dir, map[string]string{"work.cue": "package city\n" + tc.body + "\n"})
+				WriteFiles(t, dir, map[string]string{"work.cue": "package city\n" + tc.body + "\n"})
 			}
 			_, err := LoadFile(filepath.Join(dir, FileName))
 			require.ErrorContains(t, err, tc.want)

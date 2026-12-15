@@ -9,7 +9,7 @@ import (
 )
 
 func TestDeskEmbedsParse(t *testing.T) {
-	c, err := Parse([]byte(hostBase + `desk:
+	c := MustParseConfig(t, hostBase+`desk:
   embeds:
     - id: grafana
       label: Grafana
@@ -19,8 +19,7 @@ func TestDeskEmbedsParse(t *testing.T) {
     - id: local
       label: local app
       url: http://127.0.0.1:3000/
-`))
-	require.NoError(t, err)
+`)
 	require.Len(t, c.Desk.Embeds, 2)
 	assert.Equal(t, "grafana", c.Desk.Embeds[0].ID, "config order is kept")
 	assert.Equal(t, []string{"allow-scripts", "allow-forms", "allow-same-origin"}, c.Desk.Embeds[0].SandboxTokens())
@@ -28,8 +27,7 @@ func TestDeskEmbedsParse(t *testing.T) {
 	assert.Equal(t, []string{"allow-scripts"}, c.Desk.Embeds[1].SandboxTokens(), "restrictive default")
 	assert.Equal(t, "http://127.0.0.1:3000", c.Desk.Embeds[1].Origin())
 
-	none, err := Parse([]byte(hostBase))
-	require.NoError(t, err)
+	none := MustParseConfig(t, hostBase)
 	assert.Empty(t, none.Desk.Embeds, "no embeds: Desk is unchanged")
 }
 
@@ -106,8 +104,6 @@ func TestDeskEmbedsAllowed(t *testing.T) {
 }
 
 func TestDeskEmbedsNotInPacks(t *testing.T) {
-	dir := t.TempDir()
-	writePack(t, dir, `packs: p: {path: ".", desk: embeds: [{id: "a", label: "A", url: "https://a.example/"}]}`, "")
-	_, err := LoadFile(dir + "/jobshop.yaml")
+	_, err := loadPack(t, t.TempDir(), `packs: p: {path: ".", desk: embeds: [{id: "a", label: "A", url: "https://a.example/"}]}`, "")
 	assert.Error(t, err, "a pack cannot add an embed")
 }

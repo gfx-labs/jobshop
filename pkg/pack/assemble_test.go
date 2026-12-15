@@ -2,6 +2,7 @@ package pack_test
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,15 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
-func write(t *testing.T, dir string, files map[string]string) {
+func writeFixture(t *testing.T, files map[string]string) string {
 	t.Helper()
+	dir := t.TempDir()
 	for name, body := range files {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
-		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		testutil.WriteText(t, p, body)
 	}
+	return dir
 }
 
 // assemble reads the service document the way config does, independently of
@@ -41,8 +45,7 @@ func assemble(t *testing.T, dir string, opts pack.Options) (*pack.Result, map[st
 }
 
 func TestAssembleMergesInstancesWithPrefixAndSources(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, map[string]string{
+	dir := writeFixture(t, map[string]string{
 		"jobshop.yaml":       "pack: pack.cue\nagents:\n  a: {command: x}\npools:\n  gz-dev: {max_sessions: 3}\n",
 		"cue.mod/module.cue": "module: \"test.example/assembly@v0\"\nlanguage: version: \"v0.17.0\"\n",
 		pack.FileName: `package root
@@ -101,8 +104,7 @@ pools: "gz-dev": max_sessions: 2
 }
 
 func TestAssembleKeepsLateVarsAndEscalationVars(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, map[string]string{
+	dir := writeFixture(t, map[string]string{
 		"jobshop.yaml": "pack: pack.cue\n",
 		pack.FileName: `package root
 packs: p: {
@@ -128,8 +130,7 @@ packs: p: {
 }
 
 func TestAssembleCheckLayerNamesThePackFile(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, map[string]string{
+	dir := writeFixture(t, map[string]string{
 		"jobshop.yaml": "pack: pack.cue\n",
 		pack.FileName:  "package root\npools: dev: bogus: 1\n",
 	})
@@ -145,11 +146,24 @@ func TestAssembleCheckLayerNamesThePackFile(t *testing.T) {
 	assert.ErrorIs(t, err, pack.ErrPack, "a bad pack file is a pack error")
 }
 
+type assemblyError struct {
+	name, service, root, want string
+	packError                 bool
+}
+
+func (tc assemblyError) check(t *testing.T, assets map[string]string) string {
+	t.Helper()
+	files := map[string]string{"jobshop.yaml": tc.service, pack.FileName: tc.root}
+	maps.Copy(files, assets)
+	dir := writeFixture(t, files)
+	_, _, err := assemble(t, dir, pack.Options{})
+	require.ErrorContains(t, err, tc.want)
+	assert.Equal(t, tc.packError, errors.Is(err, pack.ErrPack))
+	return err.Error()
+}
+
 func TestAssembleRejectsLegacyPackConfiguration(t *testing.T) {
-	for _, tc := range []struct {
-		name, service, root, want string
-		packError                 bool
-	}{
+	for _, tc := range []assemblyError{
 		{"service list", "packs: [{path: old}]\n", "", "service packs lists are no longer supported", false},
 		{"empty service list", "packs: []\n", "", "service packs lists are no longer supported", false},
 		{"null service list", "packs: null\n", "", "service packs lists are no longer supported", false},
@@ -160,21 +174,13 @@ func TestAssembleRejectsLegacyPackConfiguration(t *testing.T) {
 		{"CUE list", "pack: pack.cue\n", "package root\npacks: [{path: \"old\"}]\n", "mapping of named CUE instances", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			write(t, dir, map[string]string{"jobshop.yaml": tc.service, pack.FileName: tc.root})
-			_, _, err := assemble(t, dir, pack.Options{})
-			require.ErrorContains(t, err, tc.want)
-			assert.Contains(t, err.Error(), "migration.md")
-			assert.Equal(t, tc.packError, errors.Is(err, pack.ErrPack))
+			assert.Contains(t, tc.check(t, nil), "migration.md")
 		})
 	}
 }
 
 func TestAssembleErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name, service, root, want string
-		packError                 bool
-	}{
+	for _, tc := range []assemblyError{
 		{"empty root", "pack: ''\n", "", "CUE file path is required", false},
 		{"non-string root", "pack: [pack.cue]\n", "", "CUE file path is required", false},
 		{"missing root", "pack: missing.cue\n", "", "missing.cue", true},
@@ -184,11 +190,7 @@ func TestAssembleErrors(t *testing.T) {
 		{"host pack_vars", "workflows: {w: {pack_vars: {x: 1}}}\n", "", "pack_vars is set by the loader", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			write(t, dir, map[string]string{"jobshop.yaml": tc.service, pack.FileName: tc.root, "dev.md": "{{.nope}}"})
-			_, _, err := assemble(t, dir, pack.Options{})
-			require.ErrorContains(t, err, tc.want)
-			assert.Equal(t, tc.packError, errors.Is(err, pack.ErrPack))
+			tc.check(t, map[string]string{"dev.md": "{{.nope}}"})
 		})
 	}
 }

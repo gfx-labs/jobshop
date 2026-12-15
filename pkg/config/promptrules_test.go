@@ -52,7 +52,7 @@ func TestRuleMatch(t *testing.T) {
 // host rule's name.
 func TestPromptRulesMerge(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"p1/rules/p1.md": "from p1 ${x}\n", "rules/host.md": "host file\n"})
+	WriteFiles(t, dir, map[string]string{"p1/rules/p1.md": "from p1 ${x}\n", "rules/host.md": "host file\n"})
 	const source = `
 packs: p1: {
  path: "p1"
@@ -63,9 +63,7 @@ packs: p1: {
 packs: p2: {path: ".", prefix: "", prompt_rules: [{name: "p2-rule", text: "from p2", match: pools: ["dev"]}]}
 `
 	const host = "prompt_rules:\n  - name: global\n    text: never push to master\n  - name: from-file\n    file: rules/host.md\n    at: before\n"
-	writePack(t, dir, source, host)
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
+	c := mustLoadPack(t, dir, source, host)
 	var names []string
 	for _, r := range c.PromptRules {
 		names = append(names, r.Name)
@@ -79,8 +77,7 @@ packs: p2: {path: ".", prefix: "", prompt_rules: [{name: "p2-rule", text: "from 
 	assert.Equal(t, []string{"p1"}, c.PoolPacks("dev"))
 
 	// A pack rule cannot take a host rule's name (and so cannot replace it).
-	writePack(t, dir, strings.Replace(source, `name: "p2-rule"`, `name: "global"`, 1), host)
-	_, err = LoadFile(filepath.Join(dir, FileName))
+	_, err := loadPack(t, dir, strings.Replace(source, `name: "p2-rule"`, `name: "global"`, 1), host)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "duplicate name")
 }
@@ -89,8 +86,7 @@ packs: p2: {path: ".", prefix: "", prompt_rules: [{name: "p2-rule", text: "from 
 // its rule names and its own pool names in matches prefixed, so the two
 // copies do not collide and each matches its own pools.
 func TestPromptRulesPrefix(t *testing.T) {
-	dir := t.TempDir()
-	writePack(t, dir, `
+	c := mustLoadPack(t, t.TempDir(), `
 #Pack: {
  path: "."
  prefix?: string
@@ -100,8 +96,6 @@ func TestPromptRulesPrefix(t *testing.T) {
 packs: gh: #Pack & {prefix: ""}
 packs: gz: #Pack
 `, "")
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
 	require.Len(t, c.PromptRules, 2)
 	assert.Equal(t, "dev-rule", c.PromptRules[0].Name)
 	assert.Equal(t, []string{"dev", "other"}, c.PromptRules[0].Match.Pools)
@@ -121,9 +115,7 @@ func TestPromptRuleErrors(t *testing.T) {
 		{"  - name: a\n    text: x\n    file: f\n", "not both"},
 		{"  - name: a\n    text: x\n  - name: a\n    text: y\n", "duplicate name"},
 	} {
-		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{FileName: hostBase + "prompt_rules:\n" + tc.rules})
-		_, err := LoadFile(filepath.Join(dir, FileName))
+		_, err := loadService(t, t.TempDir(), hostBase+"prompt_rules:\n"+tc.rules)
 		if assert.Error(t, err, tc.rules) {
 			assert.Contains(t, err.Error(), tc.want, tc.rules)
 		}

@@ -10,7 +10,7 @@ import (
 
 func TestAdmissionConfig(t *testing.T) {
 	base := "projects:\n  js: {}\nagents:\n  a:\n    command: x\ningest:\n  admission:\n"
-	c, err := Parse([]byte(base + `    - name: redact
+	c := MustParseConfig(t, base+`    - name: redact
       type: mutating
       command: ./redact
       match: {sources: [github], repos: ["acme/*"], bots: false}
@@ -22,8 +22,7 @@ func TestAdmissionConfig(t *testing.T) {
       retry: {attempts: 3, backoff: 500ms, max_backoff: 10s}
       failure_policy: ignore
       match: {projects: [js], teams: [ENG]}
-`))
-	require.NoError(t, err)
+`)
 	require.Len(t, c.Ingest.Admission, 2)
 	assert.Equal(t, FailurePolicyFail, c.Ingest.Admission[0].Policy())
 	assert.Equal(t, FailurePolicyIgnore, c.Ingest.Admission[1].Policy())
@@ -67,8 +66,7 @@ func TestHTTPRetry(t *testing.T) {
 
 func TestHookURLConfig(t *testing.T) {
 	base := "projects:\n  js: {}\nhooks:\n"
-	c, err := Parse([]byte(base + "  - {on: action, url: https://h/guard, secret_file: s, retry: {attempts: 2}}\n"))
-	require.NoError(t, err)
+	c := MustParseConfig(t, base+"  - {on: action, url: https://h/guard, secret_file: s, retry: {attempts: 2}}\n")
 	assert.Equal(t, "https://h/guard", c.Hooks[0].URL)
 	for _, tt := range []struct{ hook, want string }{
 		{"  - {on: action}\n", "exactly one of command and url"},

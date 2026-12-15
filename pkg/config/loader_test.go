@@ -1,7 +1,7 @@
 package config
 
 import (
-	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,7 +12,6 @@ import (
 
 // Fixture packs stay independent of the operator packs' prompts and defaults.
 var fixturePack = map[string]string{
-	"cue.mod/module.cue": "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
 	"gh/pack.cue": `package gh
 #Pack: {
     path: "gh"
@@ -76,18 +75,8 @@ const (
 func loadFixture(t *testing.T, instances string, host ...string) *Config {
 	t.Helper()
 	dir := t.TempDir()
-	writeFiles(t, dir, fixturePack)
-	service := hostBase + "pack: pack.cue\n"
-	for _, extra := range host {
-		service += extra
-	}
-	writeFiles(t, dir, map[string]string{
-		"jobshop.yaml": service,
-		"pack.cue":     "package city\nimport fixture \"config.example/tests/gh\"\n" + instances + "\n",
-	})
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
-	return c
+	WriteFiles(t, dir, fixturePack)
+	return mustLoadPack(t, dir, "import fixture \"config.example/tests/gh\"\n"+instances, strings.Join(host, ""))
 }
 
 func TestPackPrefix(t *testing.T) {

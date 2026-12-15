@@ -1,7 +1,6 @@
 package config
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,9 +46,7 @@ jev:
 func TestAutomationCapabilitiesAreHostOnly(t *testing.T) {
 	for _, key := range []string{"automation", "jev"} {
 		t.Run(key, func(t *testing.T) {
-			dir := t.TempDir()
-			writePack(t, dir, key+": {enabled: true}", "")
-			_, err := LoadFile(filepath.Join(dir, FileName))
+			_, err := loadPack(t, t.TempDir(), key+": {enabled: true}", "")
 			require.ErrorContains(t, err, key)
 		})
 	}

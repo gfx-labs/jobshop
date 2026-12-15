@@ -1,12 +1,13 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 func TestStoreConfig(t *testing.T) {
@@ -14,11 +15,10 @@ func TestStoreConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StoreSQLite, c.Store.DriverName())
 
-	c, err = Parse([]byte("store:\n  driver: postgres\n  dsn_file: pg.dsn\n"))
-	require.NoError(t, err)
+	c = MustParseConfig(t, "store:\n  driver: postgres\n  dsn_file: pg.dsn\n")
 	assert.Equal(t, StorePostgres, c.Store.DriverName())
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "pg.dsn"), []byte("postgres://u@h/db\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, "pg.dsn"), "postgres://u@h/db\n")
 	dsn, err := c.Store.DSN(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Equal(t, "postgres://u@h/db", dsn)

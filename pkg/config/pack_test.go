@@ -8,33 +8,64 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
-func writeFiles(t *testing.T, dir string, files map[string]string) {
+// WriteFiles creates a fixture tree relative to the test's config directory.
+func WriteFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	for name, body := range files {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
-		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		testutil.WriteText(t, p, body)
 	}
 }
 
-const hostBase = "projects:\n  js: {}\nagents:\n  a:\n    command: x\n"
+const (
+	fixtureModule = "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n"
+	hostBase      = "projects:\n  js: {}\nagents:\n  a:\n    command: x\n"
+)
 
-// writePack writes native CUE work definitions beside the YAML service config.
+// WritePackFixture pairs a CUE module with the full YAML service document.
+func WritePackFixture(t *testing.T, dir, source, service string) {
+	t.Helper()
+	WriteFiles(t, dir, map[string]string{
+		"cue.mod/module.cue": fixtureModule,
+		"pack.cue":           "package city\n" + source + "\n",
+		FileName:             service,
+	})
+}
+
 func writePack(t *testing.T, dir, source, host string) {
 	t.Helper()
-	writeFiles(t, dir, map[string]string{
-		"cue.mod/module.cue": "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
-		"pack.cue":           "package city\n" + source + "\n",
-		FileName:             hostBase + "pack: pack.cue\n" + host,
-	})
+	WritePackFixture(t, dir, source, hostBase+"pack: pack.cue\n"+host)
+}
+
+func loadPack(t *testing.T, dir, source, host string) (*Config, error) {
+	t.Helper()
+	writePack(t, dir, source, host)
+	return LoadFile(filepath.Join(dir, FileName))
+}
+
+func mustLoadPack(t *testing.T, dir, source, host string) *Config {
+	t.Helper()
+	c, err := loadPack(t, dir, source, host)
+	require.NoError(t, err)
+	return c
+}
+
+func loadService(t *testing.T, dir, text string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(dir, FileName)
+	testutil.WriteText(t, path, text)
+	return LoadFile(path)
 }
 
 func TestPackMerge(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"p1/prompts/dev.md": "pack prompt\n"})
-	writePack(t, dir, `
+	WriteFiles(t, dir, map[string]string{"p1/prompts/dev.md": "pack prompt\n"})
+	c := mustLoadPack(t, dir, `
 packs: p1: {
  path: "p1"
  prefix: ""
@@ -49,8 +80,6 @@ triggers:
   t:
     ticket: {labels: [c]}
 `)
-	c, err := LoadFile(filepath.Join(dir, FileName))
-	require.NoError(t, err)
 	p := c.Pools["dev"]
 	assert.Equal(t, "/src", p.Repo)
 	assert.Equal(t, 5, p.MaxSessions, "host overrides one field")
@@ -64,7 +93,7 @@ triggers:
 
 func TestPromptFileInHost(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
+	WriteFiles(t, dir, map[string]string{
 		"jobshop.yaml": hostBase + "pools:\n  dev:\n    agent: a\n    dir: /w\n    prompt_file: p.md\n",
 		"p.md":         "hello",
 	})
@@ -83,9 +112,7 @@ func TestPackErrors(t *testing.T) {
 		{"validation names pack", `pools: dev: {agent: "zz", dir: "/w"}`, `unknown agent "zz"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writePack(t, dir, tc.source, "")
-			_, err := LoadFile(filepath.Join(dir, FileName))
+			_, err := loadPack(t, t.TempDir(), tc.source, "")
 			require.ErrorContains(t, err, tc.want)
 			assert.Contains(t, err.Error(), "pack.cue")
 		})
@@ -94,7 +121,7 @@ func TestPackErrors(t *testing.T) {
 
 func TestLoadFileWithRewrite(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
+	WriteFiles(t, dir, map[string]string{
 		"old/cue.mod/module.cue": "module: \"old.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
 		"new/cue.mod/module.cue": "module: \"new.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
 		"old/pack.cue": `package city
@@ -136,9 +163,7 @@ func TestEscalationConfig(t *testing.T) {
 		"hold var":  {"escalation: {chat_pool: chat, hold_prompt: \"{{.issue}}\"}\n", "uses {{.issue}}"},
 		"empty":     {"escalation: {}\n", ""},
 	} {
-		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{"jobshop.yaml": base + tc.yaml})
-		_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
+		_, err := loadService(t, t.TempDir(), base+tc.yaml)
 		if tc.err == "" {
 			assert.NoError(t, err, name)
 		} else {
@@ -153,22 +178,19 @@ func TestEscalationConfig(t *testing.T) {
 // match no kind is a load error.
 func TestLearningKindsConfig(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase})
-	c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
+	c, err := loadService(t, dir, hostBase)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"correction", "failure", "workaround"}, c.LearningKinds(), "default unchanged")
 
-	writePack(t, dir, `learnings: kinds: ["blocker"]`, "learnings:\n  kinds: [friction, \"review-*\"]\n")
-	c, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
+	c, err = loadPack(t, dir, `learnings: kinds: ["blocker"]`, "learnings:\n  kinds: [friction, \"review-*\"]\n")
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"blocker", "friction", "review-*"}, c.LearningKinds())
 
 	for _, bad := range []string{"Friction", "a/b", "["} {
-		writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "learnings:\n  kinds: [\"" + bad + "\"]\n"})
-		_, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
+		_, err = loadService(t, dir, hostBase+"learnings:\n  kinds: [\""+bad+"\"]\n")
 		require.ErrorContains(t, err, "learnings.kinds", bad)
 	}
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + `workflows:
+	_, err = loadService(t, dir, hostBase+`workflows:
   w:
     steps: [{id: s, pool: dev, title: t, prompt: p}]
 pools:
@@ -177,7 +199,6 @@ triggers:
   t:
     when: {learnings: {min: 1, source: human}}
     run: {workflow: w}
-`})
-	_, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
+`)
 	require.ErrorContains(t, err, "learnings.source")
 }
