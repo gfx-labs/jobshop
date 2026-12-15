@@ -160,14 +160,13 @@ func TestHostPlacement(t *testing.T) {
 }
 
 func TestCgroupPoolStats(t *testing.T) {
-	root := config.Root{Dir: t.TempDir()}
 	sessions := t.TempDir()
 	g := Cgroups{Log: slog.New(slog.DiscardHandler), Setup: func() Delegation {
 		return Delegation{Sessions: sessions}
 	}}
 	cfg := limitedPoolConfig()
 	ids := []string{"one", "two", "missing"}
-	_, ok := g.PoolStats(cfg, root, "limited", ids)
+	_, ok := g.PoolStats(cfg, nil, "limited", ids)
 	assert.False(t, ok, "metrics must not set up a delegation")
 	g.Start(cfg)
 	for i, id := range ids[:2] {
@@ -175,15 +174,18 @@ func TestCgroupPoolStats(t *testing.T) {
 		require.NoError(t, os.Mkdir(dir, 0o755))
 		testutil.WriteText(t, filepath.Join(dir, "memory.current"), fmt.Sprint(i+1))
 	}
-	sum, ok := g.PoolStats(cfg, root, "limited", ids)
+	sum, ok := g.PoolStats(cfg, nil, "limited", ids)
 	require.True(t, ok)
 	assert.Equal(t, Stats{Memory: 3}, sum)
 	cfg.Limits.CgroupDriver = config.CgroupDriverSystemd
 	scope := t.TempDir()
-	require.NoError(t, os.MkdirAll(root.SessionDir("one"), 0o755))
-	testutil.WriteText(t, filepath.Join(root.SessionDir("one"), "isolation.json"), fmt.Sprintf(`{"cgroup":{"dir":%q}}`, scope))
 	testutil.WriteText(t, filepath.Join(scope, "cpu.stat"), "usage_usec 10\n")
-	sum, ok = g.PoolStats(cfg, root, "limited", ids)
+	sum, ok = g.PoolStats(cfg, func(id string) string {
+		if id == "one" {
+			return scope
+		}
+		return ""
+	}, "limited", ids)
 	require.True(t, ok)
 	assert.Equal(t, Stats{CPUUsec: 10}, sum, "use recorded scope, not old cgroupfs paths")
 }

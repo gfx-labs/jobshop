@@ -71,7 +71,7 @@ func (c *Controller) recordCgroupMetrics(ctx context.Context, cfg *config.Config
 		return
 	}
 	for pool, ids := range pools {
-		sum, ok := c.cgroups.PoolStats(cfg, c.root, pool, ids)
+		sum, ok := c.cgroups.PoolStats(cfg, c.sessionScope, pool, ids)
 		if !ok {
 			continue
 		}
@@ -80,4 +80,12 @@ func (c *Controller) recordCgroupMetrics(ctx context.Context, cfg *config.Config
 		c.metrics.CgroupCPU.Record(ctx, sum.CPUUsec, attrs)
 		c.metrics.CgroupOOMKills.Record(ctx, sum.OOMKills, attrs)
 	}
+}
+
+func (c *Controller) sessionScope(id string) string {
+	iso, ok, err := host.ReadIsolation(c.root.SessionDir(id))
+	if !ok || err != nil || iso.Cgroup == nil {
+		return ""
+	}
+	return iso.Cgroup.Dir
 }

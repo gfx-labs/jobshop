@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/acphost/pkg/cgroup"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -84,6 +83,7 @@ type HostPlacement struct {
 	Cgroup  string
 }
 
+// HostPlacement selects the systemd slice or delegated hosts cgroup.
 func (g *Cgroups) HostPlacement(l config.Limits) HostPlacement {
 	if l.Systemd() {
 		return HostPlacement{Systemd: true, Slice: l.Slice()}
@@ -133,23 +133,19 @@ func (g *Cgroups) Pool(cfg *config.Config, pool string) (*cgroup.Cgroup, error) 
 
 // SessionCgroupDir resolves a live agent's cgroup. A systemd scope name
 // includes a pid, so only the host's isolation record can identify it.
-func SessionCgroupDir(root config.Root, id, driver, parent string) string {
+func SessionCgroupDir(scope func(string) string, id, driver, parent string) string {
 	if driver != cgroup.DriverSystemd {
 		if parent == "" {
 			return ""
 		}
 		return filepath.Join(parent, id)
 	}
-	iso, ok, err := host.ReadIsolation(root.SessionDir(id))
-	if !ok || err != nil || iso.Cgroup == nil {
-		return ""
-	}
-	return iso.Cgroup.Dir
+	return scope(id)
 }
 
 // PoolStats sums live agent usage without setting up a delegation just
 // for metrics. Report zero for missing sessions, but skip unlimited pools.
-func (g *Cgroups) PoolStats(cfg *config.Config, root config.Root, pool string, ids []string) (Stats, bool) {
+func (g *Cgroups) PoolStats(cfg *config.Config, scope func(string) string, pool string, ids []string) (Stats, bool) {
 	var sum Stats
 	var parent string
 	if !cfg.Limits.Systemd() {
@@ -163,7 +159,7 @@ func (g *Cgroups) PoolStats(cfg *config.Config, root config.Root, pool string, i
 		return sum, false
 	}
 	for _, id := range ids {
-		dir := SessionCgroupDir(root, id, cfg.Limits.CgroupDriver, parent)
+		dir := SessionCgroupDir(scope, id, cfg.Limits.CgroupDriver, parent)
 		if dir == "" {
 			continue
 		}

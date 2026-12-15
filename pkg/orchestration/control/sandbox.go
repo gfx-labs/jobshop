@@ -82,7 +82,7 @@ func (c *Controller) sessionSandbox(ctx context.Context, sc scope, p rpc.Session
 	res.Slot = f.Slot
 	res.User, res.Cgroup = spec.User, spec.Cgroup
 	if res.Cgroup != nil {
-		res.CgroupPath = execsandbox.SessionCgroupDir(c.root, t.ID, res.Cgroup.Driver, res.Cgroup.Parent)
+		res.CgroupPath = execsandbox.SessionCgroupDir(c.sessionScope, t.ID, res.Cgroup.Driver, res.Cgroup.Parent)
 	}
 	if spec.Sandbox != nil {
 		argv, err := sandbox.Args(*spec.Sandbox, spec.Command, spec.Args, spec.Dir)
