@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/gfx-labs/jobshop/compare/v0.12.1...v0.12.2) (2026-12-15)
+
+
+### Features
+
+* **status:** add status.summary read model ([#1460](https://github.com/gfx-labs/jobshop/issues/1460)) ([#1462](https://github.com/gfx-labs/jobshop/issues/1462)) ([f6df03d](https://github.com/gfx-labs/jobshop/commit/f6df03d3d75158f64ce5e793479f5410d1948aaf))
+
 ## [0.12.1](https://github.com/gfx-labs/jobshop/compare/v0.12.0...v0.12.1) (2026-12-15)
 
 
