@@ -4,6 +4,7 @@ package tickprobe
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -287,8 +288,42 @@ type Report struct {
 	// tick. Holders add calls up by label, so a long total there can be
 	// many short holds (#1338).
 	LongestHold *sqlite.WriterCall
-	Hints       []string
+	// StepWaits lists, per tick step, the calls that queued for the writer
+	// (#1468), steps with the most total wait first.
+	StepWaits []StepWait
+	Hints     []string
 }
+
+// StepWait is the writer waits of one tick step. Step is "" for calls made
+// outside a tick step (hook workers, script steps); it is logged as
+// "(none)".
+type StepWait struct {
+	Step string `json:"step"`
+	// Calls is how many calls of the step waited, Seconds their total
+	// wait. Waits is capped at stepWaitsKept, longest wait first.
+	Calls   int        `json:"calls"`
+	Seconds float64    `json:"wait_seconds"`
+	Waits   []CallWait `json:"waits"`
+}
+
+// CallWait is one call that waited on the writer. BlockedBy is the holder
+// when the call began to queue; BlockedByHold is how long that holder kept
+// the writer, 0 when it is not among the kept calls.
+type CallWait struct {
+	Call          string  `json:"call"`
+	WaitSeconds   float64 `json:"wait_seconds"`
+	BlockedBy     string  `json:"blocked_by"`
+	BlockedByHold float64 `json:"blocked_by_hold_seconds"`
+}
+
+// Bounds on the step_waits record: calls per step, steps per tick.
+const (
+	stepWaitsKept = 5
+	stepsKept     = 8
+	// stepWaitFloor is the shortest wait listed, the writer log's own
+	// floor: shorter waits are queueing noise.
+	stepWaitFloor = 10 * time.Millisecond
+)
 
 // Report diffs the two snapshots. steps is the tick's seconds per step.
 func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
@@ -335,6 +370,7 @@ func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 	}
 	p.mu.Unlock()
 	r.SlowCall, r.LongestHold, r.Holders = p.writerEvidence(a.at, b.at, r.SlowestStep)
+	r.StepWaits = p.stepWaits(a.at, b.at)
 	r.Hints = hints(r, d)
 	return r
 }
@@ -395,6 +431,73 @@ func (p *Probe) writerEvidence(from, to time.Time, step string) (slowest, longes
 		holders[i] = fmt.Sprintf("%s=%.3f", n, held[n].Seconds())
 	}
 	return slowest, longest, holders
+}
+
+// stepWaits groups the writer waits that overlap [from, to] by tick step.
+func (p *Probe) stepWaits(from, to time.Time) []StepWait {
+	if p.writers == nil {
+		return nil
+	}
+	calls := p.writers()
+	byStep := map[string]*StepWait{}
+	waits := map[string][]CallWait{}
+	for i := range calls {
+		c := &calls[i]
+		got := c.Start.Add(c.Wait)
+		if c.Wait < stepWaitFloor || got.Before(from) || c.Start.After(to) {
+			continue
+		}
+		sw := byStep[c.Step]
+		if sw == nil {
+			sw = &StepWait{Step: c.Step}
+			byStep[c.Step] = sw
+		}
+		sw.Calls++
+		sw.Seconds += c.Wait.Seconds()
+		waits[c.Step] = append(waits[c.Step], CallWait{
+			Call: c.Label(), WaitSeconds: c.Wait.Seconds(),
+			BlockedBy: c.BlockedBy, BlockedByHold: blockerHold(calls, c).Seconds(),
+		})
+	}
+	out := make([]StepWait, 0, len(byStep))
+	for step, sw := range byStep {
+		w := waits[step]
+		slices.SortStableFunc(w, func(x, y CallWait) int { return cmp.Compare(y.WaitSeconds, x.WaitSeconds) })
+		sw.Waits = w[:min(len(w), stepWaitsKept)]
+		out = append(out, *sw)
+	}
+	slices.SortFunc(out, func(x, y StepWait) int {
+		if c := cmp.Compare(y.Seconds, x.Seconds); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.Step, y.Step)
+	})
+	return out[:min(len(out), stepsKept)]
+}
+
+// blockerHold is how long the call named by c.BlockedBy kept the writer:
+// the one holding it when c began to queue, else the last to release
+// before that. Zero when it is not among calls.
+func blockerHold(calls []sqlite.WriterCall, c *sqlite.WriterCall) time.Duration {
+	var best *sqlite.WriterCall
+	covers := false
+	for i := range calls {
+		o := &calls[i]
+		if o == c || o.Label() != c.BlockedBy {
+			continue
+		}
+		cov := !o.Start.Add(o.Wait).After(c.Start) && !o.End().Before(c.Start)
+		switch {
+		case cov && (!covers || o.Hold > best.Hold):
+			best, covers = o, true
+		case !cov && !covers && !o.End().After(c.Start) && (best == nil || o.End().After(best.End())):
+			best = o
+		}
+	}
+	if best == nil {
+		return 0
+	}
+	return best.Hold
 }
 
 // hints names each candidate cause the evidence supports, so a reader
@@ -468,6 +571,17 @@ func (r Report) Attrs() []attribute.KeyValue {
 	}
 	if len(r.Holders) > 0 {
 		a = append(a, attribute.StringSlice("jobshop.tick.writer_holders", r.Holders))
+	}
+	if len(r.StepWaits) > 0 {
+		sw := slices.Clone(r.StepWaits)
+		for i := range sw {
+			if sw[i].Step == "" {
+				sw[i].Step = "(none)"
+			}
+		}
+		// A fixed shape of strings and numbers always marshals.
+		b, _ := json.Marshal(sw)
+		a = append(a, attribute.String("jobshop.tick.step_waits", string(b)))
 	}
 	if r.SlowestTrigger != "" {
 		a = append(a,
