@@ -3,11 +3,12 @@
 On gasserver, after a deploy with #288, with a Linear identity and a
 `tracker: linear` workflow (here `eng-pr-work`) configured:
 
-1. Add to jobshop.yaml and `jobshop reload`:
-   ```yaml
-   hooks:
-     - on: intake
-       command: echo '{"decision":"deny","reason":"verify"}'
+1. Add to the root `pack.cue` and `jobshop reload`:
+   ```cue
+   hooks: [{
+       on: "intake"
+       command: "echo '{\"decision\":\"deny\",\"reason\":\"verify\"}'"
+   }]
    ```
 2. `jobshop run start eng-pr-work --var issue=<KEY>` fails with
    `intake hook deny for <KEY>: verify`, and `jobshop run list` shows no new run.

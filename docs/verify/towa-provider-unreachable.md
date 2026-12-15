@@ -6,22 +6,24 @@ JOBSHOP_SOCKET -u JOBSHOP_SESSION -u JOBSHOP_ROOT` on every command).
 Needs `towa` on PATH and one account whose provider URL is not reachable
 through the proxy below.
 
-1. `jobshop init <scratch root>`, then in its `jobshop.yaml` define one
+1. `jobshop init <scratch root>`, then in its `pack.cue` define one
    pool on towa:
 
-   ```yaml
-   projects:
-     js: {}
-   agents:
-     towa:
-       command: towa
-       args: [acp]    # use the invocation your towa build takes
-   pools:
-     dev:
-       project: js
-       agent: towa
+   ```cue
+   package jobshop
+
+   default_project: "js"
+   projects: js: {}
+   agents: towa: {
+       command: "towa"
+       args: ["acp"] // use the invocation your towa build takes
+   }
+   pools: dev: {
+       project: "js"
+       agent: "towa"
        max_sessions: 1
-       dir: <scratch root>
+       dir: "<scratch root>"
+   }
    ```
 
 2. Start the controller with a dead proxy, so every provider request

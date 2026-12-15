@@ -17,8 +17,8 @@ gasserver.nix `modules/jobshop.nix`):
 - The admin socket is not reachable from a session socket. Use
   `JOBSHOP_SOCKET= jobshop ...` (empty) so the CLI falls back to
   `$JOBSHOP_ROOT/admin.sock`, which `jobshop` owns.
-- A Nix deploy (`verify/env-refresh.md`) and editing `jobshop.yaml` (`verify/rate-limit-backoff.md`, it is
-  a Nix store link) need the operator. Ask on the issue with the exact
+- A Nix deploy (`verify/env-refresh.md`) and changing pack definitions
+  (`verify/rate-limit-backoff.md`) need the operator. Ask on the issue with the exact
   change; `jobshop session restart <id>` covers the env refresh path
   meanwhile.
 - A host started before a grant keeps its old PATH and groups (found

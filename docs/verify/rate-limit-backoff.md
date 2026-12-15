@@ -15,7 +15,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", 8429), H).serve_forever()' &
 ```
 
-In `jobshop.yaml`, add a pool `verify-rl` using the normal agent with
+In the root `pack.cue`, add a pool `verify-rl` using the normal agent with
 `env: {ANTHROPIC_BASE_URL: "http://127.0.0.1:8429"}` (use the variable your
 agent's provider reads), then `sudo systemctl reload jobshop` and:
 

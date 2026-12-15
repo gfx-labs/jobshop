@@ -19,15 +19,21 @@ homeConfigurations.jobcity = home-manager.lib.homeManagerConfiguration {
       home.stateVersion = "26.05";
       services.jobshop = {
         enable = true;
-        workspaces.jobshop = {
-          url = "https://github.com/gfx-labs/jobshop.git";
-          livePacks = [ "packs/selfdev" ];
+        workspaces.config = {
+          url = "https://github.com/me/jobshop-config.git";
+          config = "jobshop.yaml";
         };
       };
     }
   ];
 };
 ```
+
+The config repo contains `jobshop.yaml` selecting `pack: pack.cue`, its
+CUE module metadata and pack assets. Compose reusable packs with CUE
+imports in that root file, not workspace `livePacks` or service `packs`
+lists. Keep service identities and secret paths in the generated
+`jobshop.module.yaml` include. See [NixOS config repos](nixos.md#running-from-your-own-repo).
 
 ## What differs from NixOS
 

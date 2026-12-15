@@ -78,7 +78,8 @@ nix profile add github:gfx-labs/jobshop
 jobshop init ./root
 ```
 
-This writes `root/jobshop.yaml` and `root/pack.yaml`. To install from source,
+This writes the service file `root/jobshop.yaml` and an empty CUE work pack
+`root/pack.cue`. YAML packs are not supported. To install from source,
 follow [Develop](#develop). `go install ...@latest` alone cannot build the Desk
 assets, which are generated rather than stored in Git.
 
@@ -101,7 +102,7 @@ The rest is in [docs/running.md](docs/running.md).
 | Doc | What |
 | --- | --- |
 | [docs/configuration/](docs/configuration/README.md) | Service YAML, CUE packs, Starlark hooks and migration |
-| [docs/packs.md](docs/packs.md) | Legacy YAML pack authoring and existing example packs |
+| [docs/packs.md](docs/packs.md) | CUE pack authoring, field overview and example packs |
 | [docs/running.md](docs/running.md) | Concepts, running a root, config and secrets |
 | [docs/isolation.md](docs/isolation.md) | Sandbox, sockets, credentials, hooks, limits |
 | [docs/ingest.md](docs/ingest.md) | Webhooks and generic ingest |

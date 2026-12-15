@@ -2,12 +2,18 @@
 
 On gasserver, after a deploy with #188:
 
-1. Add to jobshop.yaml and `jobshop reload`:
-   ```yaml
-   hooks:
-     - on: action
-       actions: [verify-hook]
-       command: echo '{"decision":"deny","reason":"verify"}'
+1. Add to the root `pack.cue` and `jobshop reload`:
+   ```cue
+   hooks: [{
+       on: "action"
+       actions: ["verify-hook"]
+       handler: "verify.star:deny"
+   }]
+   ```
+   Put the callback in `verify.star` beside that root pack:
+   ```python
+   def deny(event, args):
+       return {"decision": "deny", "reason": "verify"}
    ```
 2. `jobshop guard verify-hook; echo $?` from the admin socket prints
    `"decision": "deny"` and exits 1. `jobshop guard push` prints

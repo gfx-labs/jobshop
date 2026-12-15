@@ -1,16 +1,15 @@
 # Verify: provider-owned resource slots (#407)
 
-On gasserver, with a provider resource in `jobshop.yaml`:
+On gasserver, with a provider resource in the root `pack.cue`:
 
-```yaml
-resources:
-  emu: {provider: {command: "sh /tmp/emu-prov.sh"}}
+```cue
+resources: emu: provider: command: "sh /tmp/emu-prov.sh"
 ```
 
 where `/tmp/emu-prov.sh` runs `echo "$@" >> /tmp/emu-prov.log`, and a
-test workflow whose step has `needs_resources: [emu]`:
+test workflow whose step has `needs_resources: ["emu"]`:
 
-1. `jobshop config reload`; it succeeds.
+1. `jobshop reload`; it succeeds.
 2. `jobshop run start <wf> --var issue=1 --key a`. `jobshop ready` does
    not list the step: no slot. `/tmp/emu-prov.log` gets a `demand` line.
 3. `jobshop resource add emu e1 --env ANDROID_SERIAL=emulator-5554`. The

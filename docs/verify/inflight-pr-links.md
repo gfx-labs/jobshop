@@ -2,16 +2,16 @@
 
 2026-11-08. Run only against an isolated controller (see
 `compact-run-links.md`). Add a disposable workflow with an `issue` var and one
-agent step in a pool with `max_sessions: 0`, so nothing runs:
+agent step in a pool with `max_sessions: 0`, so nothing runs. Put these
+work definitions in the root `pack.cue`:
 
-```yaml
-workflows:
-  issue-accept:
-    vars: [issue]
-    issue: issue
-    repo: acme/widget
-    steps:
-      - {id: implement, pool: dev, prompt: "Implement", title: "Implement {{.issue}}"}
+```cue
+workflows: "issue-accept": {
+    vars: ["issue"]
+    issue: "issue"
+    repo: "acme/widget"
+    steps: [{id: "implement", pool: "dev", prompt: "Implement", title: "Implement {{.issue}}"}]
+}
 ```
 
 ```sh

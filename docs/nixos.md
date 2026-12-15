@@ -3,18 +3,19 @@
 Moved from the README (2026-11-05, #551).
 
 The flake exports `nixosModules.default`. It gives `services.jobshop` with
-`settings` (the yaml), `workspaces.<name>` (repos cloned before start,
-with live packs that follow the checkout), `gateway.<name>`,
+`settings` (service YAML), `workspaces.<name>` (repos cloned before start),
+`gateway.<name>`,
 `identities` and telemetry. Deploying jobshop itself is the host's job
 (JOB-74); a host that does it sets `workspaces.<name>.followInstalled`
-so live packs follow the installed binary. See
+so imported packs follow the installed binary. See
 [`nix/module.nix`](../nix/module.nix), and [layout.md](layout.md) for
 deployment. The sandbox option is in [isolation.md](isolation.md).
 The same options as rootless user services: [home-manager.md](home-manager.md).
 
 ## Running from your own repo
 
-Keep `jobshop.yaml` and `packs/` in a git repo and point a workspace at it:
+Keep `jobshop.yaml`, `pack.cue`, module metadata and pack assets in a git
+repo and point a workspace at it:
 
 ```nix
 services.jobshop.workspaces.config = {
@@ -23,14 +24,21 @@ services.jobshop.workspaces.config = {
 };
 ```
 
-The host links `dataDir/jobshop.yaml` to the checkout, so relative
-`packs[].path` resolve in the repo. The file lists
+The host links `dataDir/jobshop.yaml` to the checkout. Set `pack: pack.cue`
+there, so the CUE root resolves beside that service file. CUE imports
+compose reusable instances, whose asset `path` values resolve relative
+to the CUE root. The service file lists
 `include: [jobshop.module.yaml]`, where the module puts identities and
 secret paths: secrets stay out of the repo. Each push is fast-forwarded,
 checked with `jobshop config check`, then reloaded. A commit that fails
 is reset to the last good one and shows in `jobshop attention` as
 `config-repo`, and so does a checkout a local edit keeps from moving.
 See [notes/532-config-repo.md](notes/532-config-repo.md).
+
+Work definitions belong in CUE, not `settings.packs` or workspace
+`livePacks`/`livePackVars` options. These legacy options are rejected.
+For packs in another checkout, use a local CUE module replacement and
+explicit asset paths as in [migration](configuration/migration.md).
 
 ## Agent tools
 
@@ -67,8 +75,6 @@ services.jobshop = {
     };
     # Shared mise installs, read-only in every sandbox.
     shared_tools = [ "/var/lib/jobshop-mise" ];
-    pools.dev.sandbox.profiles = [ "host" ];
-  };
   };
 };
 systemd.tmpfiles.rules = [ "d /var/lib/jobshop-mise 0755 jobshop jobshop -" ];
@@ -86,6 +92,12 @@ systemd.services.jobshop-mise = {
   script = "mise install --yes node@24 python@3.13";
   startAt = "daily";
 };
+```
+
+The pool opts into the host profile in the root `pack.cue`:
+
+```cue
+pools: dev: sandbox: profiles: ["host"]
 ```
 
 `defaultPath = true` still adds the old toolset with a warning.

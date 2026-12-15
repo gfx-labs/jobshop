@@ -362,7 +362,7 @@ WHERE ephemeral = 1 AND status = 'closed' AND closed_at < :now - :retention_ms;
 
 - `meta` is grouped by pack name: `{"gx": {"linear_id": "ENG-123"}}`.
   The controller rejects top-level keys that are not a known pack name
-  (built-ins `github`, `trigger`, `run`, `gateway`, plus `meta_packs:` in jobshop.yaml);
+  (built-ins `github`, `trigger`, `run`, `gateway`, plus `meta_packs` in the root `pack.cue`);
   the store only checks the shape (#29, 2026-11-01). Gas City
   has only a flat `map[string]string` with an optional dot-prefix
   convention, and in the live city engine keys (`close_reason`, `state`,

@@ -1,15 +1,17 @@
 # Prompt rules
 
-Add to the host `jobshop.yaml` on gasserver, then `jobshop reload`:
+Add to the root `pack.cue` on gasserver, then `jobshop reload`:
 
-```yaml
-prompt_rules:
-  - name: no-master
-    text: Never push to master; open a PR.
-    at: system
-  - name: dev-only
-    text: Run go build, go vet and go test before pushing.
-    match: {pools: [dev]}
+```cue
+prompt_rules: [{
+    name: "no-master"
+    text: "Never push to master; open a PR."
+    at: "system"
+}, {
+    name: "dev-only"
+    text: "Run go build, go vet and go test before pushing."
+    match: pools: ["dev"]
+}]
 ```
 
 ```sh

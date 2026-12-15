@@ -1,7 +1,7 @@
 # CUE pack reference
 
-2026-11-07. JOB-112. See [configuration](README.md) and
-[migration](migration.md).
+2026-11-07. JOB-112. Updated 2026-12-15 for CUE-only packs.
+See [configuration](README.md) and [migration](migration.md).
 
 ## Service entry point
 
@@ -21,9 +21,10 @@ identities, listener configuration, telemetry, secret providers, runtime
 sandbox defaults, host limits, `automation`, and `jev` in service YAML.
 Root packs reject host-only fields.
 
-`jobshop init` and the existing shipped YAML packs remain useful migration
-inputs. Selecting CUE does not convert those files. Use a binary containing
-the CUE loader for offline checks as well as for the controller.
+`jobshop init` creates this service selector and a root `pack.cue` with an
+empty project. Pack selectors must name a `.cue` file. YAML pack files,
+service `packs:` lists and YAML inheritance are rejected, not converted.
+Use the [migration guide](migration.md) before upgrading an older root.
 
 ## Runnable example
 
@@ -200,13 +201,13 @@ The root package exports the existing root work-definition fields:
 | `desk_commands`, `sandbox_profiles`, `isolation_profiles`, `meta_packs` | Existing shared work-definition extensions |
 | `packs` | Mapping of names to resolved reusable instances |
 
-Instance values export `path`, optional `prefix`, optional `vars`, and
-reusable work-definition fields (`agents`, `pools`, `workflows`, `triggers`,
+Instance values export `path`, optional `prefix`, optional `vars`, optional
+`pools_from`, and reusable work-definition fields (`agents`, `pools`, `workflows`, `triggers`,
 `prompt_rules`, `hooks`, `escalation`, `learnings`, `desk_commands`,
 `sandbox_profiles`, `isolation_profiles`). Projects and resources belong
 in the shared root. Unknown exported keys are errors, not ignored data.
 This is the existing model, not a second independent scheduler schema.
-See [legacy field examples](../packs.md#the-parts) and
+See the [field overview](../packs.md#the-parts),
 [callback wiring](callbacks.md) and [built-ins](automation.md) for their
 respective forms.
 

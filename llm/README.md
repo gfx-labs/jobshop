@@ -18,7 +18,9 @@ at the [README](../README.md).
 ## Writing or editing a pack
 
 - [docs/configuration](../docs/configuration/README.md) covers CUE packs, Starlark hooks and migration.
-- [docs/packs.md](../docs/packs.md) covers legacy YAML packs.
+- [docs/packs.md](../docs/packs.md) covers CUE pack authoring and the minimal example.
+- `jobshop init` creates service `jobshop.yaml` and work definitions in `pack.cue`.
+  Compose reusable instances with CUE imports, not YAML `packs:` lists.
 - [packs/github](../packs/github/README.md) is the worked example.
 - `jobshop config show` prints the resolved config with the source of
   each entry. `jobshop reload` applies edits and keeps the old config if
@@ -52,6 +54,6 @@ With the admin socket:
 - `jobshop run show <run>`, `jobshop run resume <run> --step <id>`.
 - `jobshop session list`, `jobshop session attach <id> [--rw]`.
 - `jobshop ticket update <id> --defer <time>`.
-- `jobshop reload` after editing yaml or packs.
+- `jobshop reload` after editing service YAML, CUE packs, prompts or Starlark modules.
 
 More in [docs/running.md](../docs/running.md).

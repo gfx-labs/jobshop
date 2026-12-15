@@ -8,7 +8,7 @@ Playwright tests passed on desktop and Pixel 7, plus the escalation
 send on desktop.
 
 1. `go test -c -o control.test ./pkg/orchestration/control`, and a root whose
-   jobshop.yaml has that pool (agent `command: <path>/control.test`,
+   `pack.cue` has that pool (agent `command: <path>/control.test`,
    `args: [fake-agent]`).
 2. `jobshop --root <root> serve`, then
    `jobshop --root <root> desk --listen 127.0.0.1:7483`.
