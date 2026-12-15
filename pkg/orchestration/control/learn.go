@@ -35,47 +35,44 @@ func (c *Controller) learnAdd(ctx context.Context, sc scope, p rpc.LearnParams) 
 			l.Ticket = id
 		}
 	}
+	project := ""
 	if l.Ticket != "" {
-		if _, err := c.store.Get(ctx, l.Ticket); err != nil {
+		t, err := c.store.Get(ctx, l.Ticket)
+		if err != nil {
 			return nil, err
 		}
-	}
-	if strings.TrimSpace(l.Scope) == "" && l.Ticket != "" {
-		if t, err := c.store.Get(ctx, l.Ticket); err == nil {
+		project = t.Project
+		if strings.TrimSpace(l.Scope) == "" {
 			l.Scope = c.learnScope(ctx, t)
 		}
 	}
 	c.redactWrite(sc, "learning for", l.Ticket, &l.Summary, &l.Fix)
-	return c.addLearning(ctx, l)
-}
-
-// addLearning stores l with its ticket's project, which recall filters on.
-func (c *Controller) addLearning(ctx context.Context, l domain.Learning) (domain.Learning, error) {
-	project := ""
-	if l.Ticket != "" {
-		if t, err := c.store.Get(ctx, l.Ticket); err == nil {
-			project = t.Project
-		}
-	}
 	return knowledge.AddLearning(ctx, c.store, l, project)
 }
 
-func (c *Controller) learnList(ctx context.Context, _ scope, p rpc.LearnListParams) (any, error) {
-	f := store.LearningFilter{Kind: p.Kind, Status: p.Status, Ticket: p.Ticket, DuplicateOf: p.DuplicateOf, Limit: p.Limit}
-	// A glob kind (#524) is matched here: fetch without it, then filter.
-	glob := strings.ContainsAny(p.Kind, "*?[")
+// An omitted scope matches every scope, not just global.
+func learningFilters(kind, scopeName string) (scopeFilter string, glob bool, err error) {
+	glob = strings.ContainsAny(kind, "*?[")
 	if glob {
-		if _, err := path.Match(p.Kind, ""); err != nil {
-			return nil, fmt.Errorf("%w: kind %q: %w", domain.ErrInvalid, p.Kind, err)
+		if _, err := path.Match(kind, ""); err != nil {
+			return "", false, fmt.Errorf("%w: kind %q: %w", domain.ErrInvalid, kind, err)
 		}
-		f.Kind, f.Limit = "", store.DefaultLimit
 	}
-	if p.Scope != "" {
-		s, err := domain.ParseScope(p.Scope)
-		if err != nil {
-			return nil, err
-		}
-		f.Scope = s
+	if scopeName != "" {
+		scopeFilter, err = domain.ParseScope(scopeName)
+	}
+	return scopeFilter, glob, err
+}
+
+func (c *Controller) learnList(ctx context.Context, _ scope, p rpc.LearnListParams) (any, error) {
+	scopeName, glob, err := learningFilters(p.Kind, p.Scope)
+	if err != nil {
+		return nil, err
+	}
+	f := store.LearningFilter{Kind: p.Kind, Scope: scopeName, Status: p.Status, Ticket: p.Ticket, DuplicateOf: p.DuplicateOf, Limit: p.Limit}
+	// A glob kind (#524) is matched here: fetch without it, then filter.
+	if glob {
+		f.Kind, f.Limit = "", store.DefaultLimit
 	}
 	if p.Since > 0 {
 		f.Since = c.now().Add(-p.Since)
@@ -108,8 +105,9 @@ func (c *Controller) learnUpdate(ctx context.Context, _ scope, p rpc.LearnUpdate
 	if len(p.IDs) == 0 {
 		return nil, fmt.Errorf("%w: learn update needs at least one id", domain.ErrInvalid)
 	}
+	hasPR := strings.TrimSpace(p.PR) != ""
 	if p.DuplicateOf != 0 {
-		if p.Status != "" || strings.TrimSpace(p.PR) != "" {
+		if p.Status != "" || hasPR {
 			return nil, fmt.Errorf("%w: --duplicate-of cannot be combined with --status or --pr", domain.ErrInvalid)
 		}
 		return knowledge.MarkDuplicates(ctx, c.store, p.IDs, p.DuplicateOf)
@@ -117,10 +115,11 @@ func (c *Controller) learnUpdate(ctx context.Context, _ scope, p rpc.LearnUpdate
 	if p.Status == domain.LearningDuplicate {
 		return nil, fmt.Errorf("%w: use --duplicate-of <id> to mark duplicates", domain.ErrInvalid)
 	}
-	if p.Status == "" && strings.TrimSpace(p.PR) == "" {
+	if p.Status == "" && !hasPR {
 		return nil, fmt.Errorf("%w: learn update needs --status, --pr or --duplicate-of", domain.ErrInvalid)
 	}
-	cur := make([]domain.Learning, 0, len(p.IDs))
+	// Validate the whole batch before writing any updates.
+	out := make([]domain.Learning, 0, len(p.IDs))
 	for _, id := range p.IDs {
 		l, err := knowledge.GetLearning(ctx, c.store, id)
 		if err != nil {
@@ -129,28 +128,25 @@ func (c *Controller) learnUpdate(ctx context.Context, _ scope, p rpc.LearnUpdate
 		if l.Status == domain.LearningDuplicate && p.Status != domain.LearningOpen {
 			return nil, fmt.Errorf("%w: learning %d is a duplicate of %d: update %d instead, or reopen it with --status open", domain.ErrInvalid, id, l.DuplicateOf, l.DuplicateOf)
 		}
-		st, pr := l.Status, l.PR
 		if p.Status != "" {
-			st = p.Status
+			l.Status = p.Status
 		}
-		if strings.TrimSpace(p.PR) != "" {
-			pr = p.PR
+		if hasPR {
+			l.PR = p.PR
 		}
-		if st == domain.LearningRejected && strings.TrimSpace(pr) == "" {
+		if l.Status == domain.LearningRejected && strings.TrimSpace(l.PR) == "" {
 			return nil, fmt.Errorf("%w: learning %d: rejected needs --pr", domain.ErrInvalid, id)
 		}
-		l.Status, l.PR = st, pr
-		cur = append(cur, l)
+		out = append(out, l)
 	}
-	out := make([]domain.Learning, 0, len(cur))
 	merged := map[string][]int64{}
 	var prs []string
-	for i, l := range cur {
+	for i, l := range out {
 		u, err := knowledge.UpdateLearning(ctx, c.store, l.ID, l.Status, l.PR)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, u)
+		out[i] = u
 		// memory:<id> is a local write (#592), recorded by memory.write.
 		if p.Status == domain.LearningApplied && u.PR != "" && !knowledge.IsMemoryRef(u.PR) {
 			if _, ok := merged[u.PR]; !ok {
@@ -181,18 +177,9 @@ func (c *Controller) learnExpire(ctx context.Context, sc scope, p rpc.LearnExpir
 	if p.OlderThan <= 0 {
 		return nil, fmt.Errorf("%w: learn expire needs --older-than, a positive duration", domain.ErrInvalid)
 	}
-	if strings.ContainsAny(p.Kind, "*?[") {
-		if _, err := path.Match(p.Kind, ""); err != nil {
-			return nil, fmt.Errorf("%w: kind %q: %w", domain.ErrInvalid, p.Kind, err)
-		}
-	}
-	scopeName := ""
-	if p.Scope != "" {
-		s, err := domain.ParseScope(p.Scope)
-		if err != nil {
-			return nil, err
-		}
-		scopeName = s
+	scopeName, _, err := learningFilters(p.Kind, p.Scope)
+	if err != nil {
+		return nil, err
 	}
 	ls, err := knowledge.ExpireLearnings(ctx, c.store, c.now().Add(-p.OlderThan), scopeName, p.Kind, nil)
 	if err != nil {
@@ -205,17 +192,21 @@ func (c *Controller) learnExpire(ctx context.Context, sc scope, p rpc.LearnExpir
 // learnScope is the narrowest scope a ticket names: its repo (from its
 // meta or its run's), else its pool, else global.
 func (c *Controller) learnScope(ctx context.Context, t domain.Ticket) string {
-	if repo := metaString(t.Meta, "github", "repo"); repo != "" {
-		if s, err := domain.ParseScope(domain.RepoScope(repo)); err == nil {
-			return s
+	repoScope := func(t domain.Ticket) string {
+		repo := metaString(t.Meta, "github", "repo")
+		if repo == "" {
+			return ""
 		}
+		s, _ := domain.ParseScope(domain.RepoScope(repo))
+		return s
+	}
+	if s := repoScope(t); s != "" {
+		return s
 	}
 	if t.ParentID != "" {
 		if p, err := c.store.Get(ctx, t.ParentID); err == nil {
-			if repo := metaString(p.Meta, "github", "repo"); repo != "" {
-				if s, err := domain.ParseScope(domain.RepoScope(repo)); err == nil {
-					return s
-				}
+			if s := repoScope(p); s != "" {
+				return s
 			}
 		}
 	}
@@ -238,7 +229,7 @@ func (c *Controller) record(ctx context.Context, kind string, t domain.Ticket, s
 	if t.Kind == domain.KindStep || t.Kind == domain.KindTask {
 		l.Session = t.Holder
 	}
-	if _, err := c.addLearning(ctx, l); err != nil {
+	if _, err := knowledge.AddLearning(ctx, c.store, l, t.Project); err != nil {
 		c.log.ErrorContext(ctx, "record learning", "ticket", t.ID, "kind", kind, "err", err)
 	}
 }
