@@ -532,6 +532,10 @@ func (c *Controller) runShow(ctx context.Context, sc scope, p rpc.IDParams) (any
 }
 
 func (c *Controller) runList(ctx context.Context, sc scope, p rpc.RunListParams) (any, error) {
+	return c.runListData(ctx, sc, p)
+}
+
+func (c *Controller) runListData(ctx context.Context, sc scope, p rpc.RunListParams) ([]domain.Ticket, error) {
 	if !sc.admin {
 		p.Project = sc.project
 	}

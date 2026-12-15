@@ -495,6 +495,10 @@ func currentStep(steps []domain.Ticket) *domain.Ticket {
 }
 
 func (c *Controller) batchList(ctx context.Context, sc scope, p rpc.BatchListParams) (any, error) {
+	return c.batchListData(ctx, sc, p)
+}
+
+func (c *Controller) batchListData(ctx context.Context, sc scope, p rpc.BatchListParams) ([]domain.Ticket, error) {
 	if !sc.admin {
 		p.Project = sc.project
 	}

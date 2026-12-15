@@ -526,25 +526,11 @@ func (s *Server) attention(r *http.Request) (any, error) {
 	return s.dropAcked(out), nil
 }
 
-// Work is runs and batches. With ?detail=1 (Attention's In progress,
-// JOB-54) Detail holds each run's steps and last comment, and Sessions
-// the holder of every in-progress step, so a card needs no request of
-// its own.
-type Work struct {
-	Runs     []domain.Ticket           `json:"runs"`
-	Batches  []domain.Ticket           `json:"batches"`
-	Detail   map[string]RunDetail      `json:"detail,omitempty"`
-	Sessions map[string]rpc.HolderInfo `json:"sessions,omitempty"`
-}
+// Work is the Desk work view.
+type Work = rpc.Work
 
-// RunDetail is a run's steps and its last comment.
-type RunDetail struct {
-	Steps   []domain.Ticket `json:"steps"`
-	Comment *domain.Comment `json:"comment,omitempty"`
-}
-
-// maxDetailRuns bounds the per-run calls one detail request makes.
-const maxDetailRuns = 20
+// RunDetail is one run card.
+type RunDetail = rpc.RunDetail
 
 func (s *Server) work(r *http.Request) (any, error) {
 	ctx := r.Context()
@@ -552,40 +538,11 @@ func (s *Server) work(r *http.Request) (any, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	w := Work{Runs: []domain.Ticket{}, Batches: []domain.Ticket{}}
-	p := rpc.RunListParams{State: r.URL.Query().Get("state"), Limit: limit}
-	if err := s.ctl.Call(ctx, rpc.MethodRunList, p, &w.Runs); err != nil {
+	p := rpc.DeskWorkParams{State: r.URL.Query().Get("state"), Limit: limit, Detail: r.URL.Query().Get("detail") != ""}
+	var w Work
+	if err := s.ctl.Call(ctx, rpc.MethodDeskWork, p, &w); err != nil {
 		return nil, err
 	}
-	if err := s.ctl.Call(ctx, rpc.MethodBatchList, rpc.BatchListParams{Limit: limit}, &w.Batches); err != nil {
-		return nil, err
-	}
-	if r.URL.Query().Get("detail") == "" {
-		return w, nil
-	}
-	w.Detail = map[string]RunDetail{}
-	var holders []string
-	for i, run := range w.Runs {
-		if i >= maxDetailRuns {
-			break
-		}
-		var d RunDetail
-		var rr rpc.RunResult
-		if err := s.ctl.Call(ctx, rpc.MethodRunShow, rpc.IDParams{ID: run.ID}, &rr); err == nil {
-			d.Steps = rr.Steps
-		}
-		var sh rpc.ShowResult
-		if err := s.ctl.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: run.ID}, &sh); err == nil && len(sh.Comments) > 0 {
-			d.Comment = &sh.Comments[len(sh.Comments)-1]
-		}
-		for _, st := range d.Steps {
-			if st.Status == domain.StatusInProgress && st.Holder != "" {
-				holders = append(holders, st.Holder)
-			}
-		}
-		w.Detail[run.ID] = d
-	}
-	w.Sessions = s.holders(ctx, holders)
 	return w, nil
 }
 
@@ -603,23 +560,7 @@ func (s *Server) holders(ctx context.Context, ids []string) map[string]rpc.Holde
 	if err := s.ctl.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{}, &list); err != nil {
 		return out
 	}
-	for _, si := range list {
-		if _, ok := out[si.ID]; !ok {
-			continue
-		}
-		h := rpc.HolderInfo{
-			ID: si.ID, DisplayName: si.DisplayName, Model: si.Model, Alive: si.Alive, Busy: si.Busy, Tool: si.Tool,
-			ToolTarget: si.ToolTarget, ToolIntent: si.ToolIntent, Agent: si.Agent,
-		}
-		if si.Ticket != nil {
-			h.Pool = si.Ticket.Pool
-		}
-		// A controller-driven session whose host died. An external session
-		// never had a host (no pid, no exit file): nothing is known of it.
-		h.HostLost = !si.Alive && (si.HostPid != 0 || si.Exit != "")
-		out[si.ID] = h
-	}
-	return out
+	return rpc.FillHolders(out, list)
 }
 
 func (s *Server) sessions(r *http.Request) (any, error) {

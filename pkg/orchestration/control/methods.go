@@ -737,6 +737,10 @@ func (c *Controller) sessionNew(ctx context.Context, sc scope, p rpc.SessionNewP
 // sessionList joins session tickets with the live state of their session
 // directories, so store and processes can be compared (plan 8.4 item 5).
 func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionListParams) (any, error) {
+	return c.sessionListData(ctx, sc, p)
+}
+
+func (c *Controller) sessionListData(ctx context.Context, sc scope, p rpc.SessionListParams) ([]rpc.SessionInfo, error) {
 	if err := c.requireGrant(sc, "session-list", "session list"); err != nil {
 		return nil, err
 	}

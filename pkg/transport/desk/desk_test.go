@@ -132,8 +132,7 @@ func TestAPIError(t *testing.T) {
 
 func TestViews(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodRunList:     []domain.Ticket{{ID: "r1"}},
-		rpc.MethodBatchList:   []domain.Ticket{{ID: "b1"}},
+		rpc.MethodDeskWork:    Work{Runs: []domain.Ticket{{ID: "r1"}}, Batches: []domain.Ticket{{ID: "b1"}}},
 		rpc.MethodTriggerList: []rpc.TriggerInfo{{Name: "z"}, {Name: "a"}},
 		rpc.MethodVersion:     rpc.VersionResult{Version: "v", Commit: "c"},
 		rpc.MethodTicketShow:  rpc.ShowResult{Ticket: domain.Ticket{ID: "r1", Kind: domain.KindRun}},
@@ -146,7 +145,7 @@ func TestViews(t *testing.T) {
 	get(t, h, "/api/work?state=running&limit=5", &w)
 	assert.Equal(t, "r1", w.Runs[0].ID)
 	assert.Equal(t, "b1", w.Batches[0].ID)
-	assert.Contains(t, ctl.calls, rpc.MethodRunList+` {"state":"running","limit":5}`)
+	assert.Contains(t, ctl.calls, rpc.MethodDeskWork+` {"state":"running","limit":5}`)
 
 	var p Pools
 	get(t, h, "/api/pools", &p)
@@ -187,10 +186,7 @@ func TestTraceTimeline(t *testing.T) {
 // comment and the holder of its in-progress step, and api/ticket fills
 // trace nodes with their holder session (JOB-54).
 func TestHolderSessions(t *testing.T) {
-	step := domain.Ticket{ID: "s1", Status: domain.StatusInProgress, Holder: "js-s-abc123"}
 	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodRunList: []domain.Ticket{{ID: "r1", Kind: domain.KindRun}},
-		rpc.MethodRunShow: rpc.RunResult{Steps: []domain.Ticket{step, {ID: "s2", Status: domain.StatusOpen}}},
 		rpc.MethodTicketShow: rpc.ShowResult{
 			Ticket:   domain.Ticket{ID: "r1", Kind: domain.KindRun},
 			Comments: []domain.Comment{{ID: 1, Body: "a"}, {ID: 2, Body: "b"}},
@@ -205,18 +201,8 @@ func TestHolderSessions(t *testing.T) {
 
 	var w Work
 	get(t, h, "/api/work?state=running&detail=1", &w)
-	require.Contains(t, w.Detail, "r1")
-	assert.Len(t, w.Detail["r1"].Steps, 2)
-	require.NotNil(t, w.Detail["r1"].Comment)
-	assert.Equal(t, "b", w.Detail["r1"].Comment.Body)
+	assert.Equal(t, []string{rpc.MethodDeskWork + ` {"state":"running","limit":100,"detail":true}`}, ctl.calls)
 	want := rpc.HolderInfo{ID: "js-s-abc123", DisplayName: "dev worker", Pool: "dev", Alive: true, Busy: true, Tool: "go test"}
-	assert.Equal(t, map[string]rpc.HolderInfo{"js-s-abc123": want}, w.Sessions)
-
-	var plain Work
-	get(t, h, "/api/work", &plain)
-	assert.Nil(t, plain.Detail)
-	assert.Nil(t, plain.Sessions)
-
 	var tv TicketView
 	get(t, h, "/api/ticket/r1", &tv)
 	assert.Equal(t, want, tv.Sessions["js-s-abc123"])

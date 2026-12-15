@@ -32,7 +32,9 @@ export interface RpcMethods {
   "controller.shutdown": { params: ShutdownParams; result: Record<string, never> };
   "decision.resolve": { params: DecisionResolveParams; result: DecisionResolveResult };
   "desk.command": { params: DeskCommandParams; result: Event };
+  "desk.config": { params: Record<string, never>; result: Desk };
   "desk.exec": { params: DeskExecParams; result: DeskExecResult };
+  "desk.work": { params: DeskWorkParams; result: Work };
   "edge.add": { params: EdgeParams; result: Record<string, never> };
   "edge.remove": { params: EdgeParams; result: Record<string, never> };
   "events.subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
@@ -628,10 +630,25 @@ export interface DecisionResolveResult {
   undeferred?: string[];
 }
 
+export interface Desk {
+  plugins?: Record<string, unknown>;
+  rpc: DeskRPC;
+  embeds?: DeskEmbed[];
+}
+
 export interface DeskCommandParams {
   session?: string;
   action: string;
   args?: Record<string, string>;
+}
+
+export interface DeskEmbed {
+  id: string;
+  label: string;
+  url: string;
+  sandbox?: string[];
+  allow?: string[];
+  allow_http?: boolean;
 }
 
 export interface DeskExecParams {
@@ -643,6 +660,17 @@ export interface DeskExecParams {
 export interface DeskExecResult {
   output?: unknown;
   text?: string;
+}
+
+export interface DeskRPC {
+  allow?: string[];
+  deny?: string[];
+}
+
+export interface DeskWorkParams {
+  state?: string;
+  limit: number;
+  detail?: boolean;
 }
 
 export interface Disabled {
@@ -1343,6 +1371,11 @@ export interface RunCancelParams {
   reason?: string;
 }
 
+export interface RunDetail {
+  steps: Ticket[];
+  comment?: Comment;
+}
+
 export interface RunListParams {
   project?: string;
   state?: string;
@@ -1952,6 +1985,13 @@ export interface Whoami {
   session?: string;
   project?: string;
   pool?: string;
+}
+
+export interface Work {
+  runs: Ticket[];
+  batches: Ticket[];
+  detail?: Record<string, RunDetail>;
+  sessions?: Record<string, HolderInfo>;
 }
 
 export interface WriteKey {
