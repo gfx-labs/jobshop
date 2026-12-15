@@ -325,21 +325,27 @@ type resStore struct{ store.Store }
 func (s resStore) Edges(ctx context.Context, id string) ([]domain.Edge, error) {
 	return store.Edges(ctx, s.Store, id)
 }
+
 func (s resStore) History(ctx context.Context, id string) ([]store.HistoryEntry, error) {
 	return store.History(ctx, s.Store, id)
 }
+
 func (s resStore) AddLabel(ctx context.Context, id, label string) error {
 	return store.AddLabel(ctx, s.Store, "controller", id, label)
 }
+
 func (s resStore) Comment(ctx context.Context, id, body string) {
 	_, _ = store.AddComment(ctx, s.Store, "controller", id, body)
 }
+
 func (s resStore) CreateEscalation(ctx context.Context, nt store.NewTicket) (domain.Ticket, error) {
 	return store.Create(ctx, s.Store, "controller", nt)
 }
+
 func (s resStore) LastActivity(ctx context.Context, t domain.Ticket) (time.Time, error) {
 	return triggers.LastActivity(ctx, s.Store, t)
 }
+
 func (s resStore) LastUnblocked(ctx context.Context, t domain.Ticket, floor time.Time) (time.Time, error) {
 	return triggers.LastUnblocked(ctx, s.Store, t, floor)
 }

@@ -61,7 +61,7 @@ func TestAssembleOrder(t *testing.T) {
 			}
 			return domain.Ticket{}, domain.ErrNotFound
 		},
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log: testutil.DiscardLog(),
 	}
 	ctx := t.Context()
 	body := sessionrun.PromptPart{Source: "ticket", Text: "BODY"}

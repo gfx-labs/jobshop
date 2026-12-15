@@ -8,7 +8,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -32,10 +31,6 @@ func withWait(t domain.Ticket, w *domain.Wait) (json.RawMessage, error) {
 	return workflow.WithWait(t, w)
 }
 
-func (c *Controller) writeWait(ctx context.Context, actor string, t domain.Ticket, w *domain.Wait, u store.Update) (domain.Ticket, error) {
-	return c.runService().WriteWait(ctx, actor, t, w, u)
-}
-
 func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams) (any, error) {
 	return c.runService().WaitAdd(ctx, c.runCaller(sc), p)
 }
@@ -50,10 +45,6 @@ func (c *Controller) waitClear(ctx context.Context, sc scope, p rpc.WaitClearPar
 
 func (c *Controller) waiting(ctx context.Context, project string) ([]domain.Ticket, error) {
 	return c.runService().Waiting(ctx, project)
-}
-
-func (c *Controller) clearWait(ctx context.Context, t domain.Ticket, w *domain.Wait, why string) (domain.Ticket, error) {
-	return c.runService().ClearWait(ctx, t, w, why)
 }
 
 func (c *Controller) applyWait(ctx context.Context, t domain.Ticket, w *domain.Wait, d workflow.Decision) error {

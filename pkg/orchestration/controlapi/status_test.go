@@ -28,22 +28,29 @@ type storeAttentionSource struct {
 }
 
 func (s storeAttentionSource) Now() time.Time { return s.now() }
+
 func (s storeAttentionSource) Ticket(ctx context.Context, id string) (domain.Ticket, error) {
 	return s.st.Get(ctx, id)
 }
+
 func (s storeAttentionSource) Steps(ctx context.Context, run string) ([]domain.Ticket, error) {
 	return s.st.List(ctx, store.Filter{Kind: domain.KindStep, ParentID: run})
 }
+
 func (s storeAttentionSource) LabeledOpen(ctx context.Context, label string) ([]domain.Ticket, error) {
 	return s.st.List(ctx, store.Filter{Label: label, Statuses: domain.OpenStatuses, Limit: store.NoLimit})
 }
+
 func (s storeAttentionSource) NeedsHumanRuns(ctx context.Context) ([]domain.Ticket, error) {
 	return s.st.List(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunNeedsHuman, Order: store.OrderNewest, Limit: store.NoLimit})
 }
+
 func (s storeAttentionSource) TimedOut(context.Context) ([]attention.Waiting, error) { return nil, nil }
+
 func (s storeAttentionSource) Subsystems(context.Context) ([]rpc.AttentionItem, error) {
 	return nil, nil
 }
+
 func (s storeAttentionSource) Stale(context.Context) ([]rpc.AttentionItem, error) { return nil, nil }
 func (s storeAttentionSource) Health() attention.Health                           { return attention.Health{} }
 
@@ -55,7 +62,7 @@ func newStatusService(t *testing.T) (*controlapi.Service, store.Store, *clock.Fa
 		Host: &controlapi.Host{Config: func() *config.Config { return cfg }},
 		Pass: controlapi.Pass{Now: clk.Now, Store: st},
 	}
-	svc.DeskHost.AttentionSource = func() attention.Source { return storeAttentionSource{st: svc.Store, now: clk.Now} }
+	svc.AttentionSource = func() attention.Source { return storeAttentionSource{st: svc.Store, now: clk.Now} }
 	return svc, st, clk
 }
 

@@ -26,18 +26,23 @@ type storeTickets struct{ store.Store }
 func (s storeTickets) Children(ctx context.Context, id string) ([]domain.Ticket, error) {
 	return store.Children(ctx, s.Store, id)
 }
+
 func (s storeTickets) OpenRun(ctx context.Context, wf, key string) (domain.Ticket, error) {
 	return store.FindOne(ctx, s.Store, store.Filter{Kind: domain.KindRun, Workflow: wf, Key: key, Statuses: domain.OpenStatuses})
 }
+
 func (s storeTickets) OpenBatch(ctx context.Context, wf, key string) (domain.Ticket, error) {
 	return store.FindOne(ctx, s.Store, store.Filter{Kind: domain.KindBatch, Workflow: wf, Key: key, Statuses: domain.OpenStatuses})
 }
+
 func (s storeTickets) Edges(ctx context.Context, id string) ([]domain.Edge, error) {
 	return store.Edges(ctx, s.Store, id)
 }
+
 func (s storeTickets) Comments(ctx context.Context, id string) ([]domain.Comment, error) {
 	return store.Comments(ctx, s.Store, id)
 }
+
 func (s storeTickets) AddComment(ctx context.Context, actor, id, body string) (domain.Comment, error) {
 	return store.AddComment(ctx, s.Store, actor, id, body)
 }
