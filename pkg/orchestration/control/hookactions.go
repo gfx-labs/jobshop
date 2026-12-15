@@ -13,6 +13,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	packcue "github.com/gfx-labs/jobshop/pkg/pack/cue"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -392,12 +393,12 @@ func (c *Controller) planHookActions(ctx context.Context, lc *liveConfig, key st
 			if err := f.Validate(); err != nil {
 				return g, fmt.Errorf("step %s: %w", action.ID, err)
 			}
-			meta, err := mergeRunMeta(run.Meta, map[string]any{"automation": hookActionMeta{Invocation: key, Action: i}})
+			meta, err := workflow.MergeRunMeta(run.Meta, map[string]any{"automation": hookActionMeta{Invocation: key, Action: i}})
 			if err != nil {
 				return g, err
 			}
 			nt := store.NewTicket{ID: id, Project: run.Project, Title: title, Body: prompt, Pool: ticketPool, Meta: meta}
-			if err := appendStep(&g, nt, f, ids, fields.Automation.After); err != nil {
+			if err := workflow.AppendStep(&g, nt, f, ids, fields.Automation.After); err != nil {
 				return g, err
 			}
 			previous = action.ID

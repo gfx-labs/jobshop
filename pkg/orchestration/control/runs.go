@@ -310,7 +310,7 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 			title += " " + p.Key
 		}
 	}
-	runMetaJSON, err := mergeRunMeta(meta, extra)
+	runMetaJSON, err := workflow.MergeRunMeta(meta, extra)
 	if err != nil {
 		return g, err
 	}
@@ -353,50 +353,11 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 			stepF.When = &domain.StepWhen{Step: s.When.Step, Outcome: s.When.Outcome}
 			nt.DeferUntil = workflow.GateHold()
 		}
-		if err := appendStep(&g, nt, stepF, stepIDs, p.After); err != nil {
+		if err := workflow.AppendStep(&g, nt, stepF, stepIDs, p.After); err != nil {
 			return store.Graph{}, err
 		}
 	}
 	return g, nil
-}
-
-func mergeRunMeta(meta json.RawMessage, extra map[string]any) (json.RawMessage, error) {
-	if extra == nil {
-		return meta, nil
-	}
-	m := map[string]any{}
-	if len(meta) > 0 {
-		if err := json.Unmarshal(meta, &m); err != nil {
-			return nil, err
-		}
-	}
-	maps.Copy(m, extra)
-	return json.Marshal(m)
-}
-
-// Static and callback steps enter the graph with all blockers. Only root
-// steps inherit the run's outside dependencies (#149).
-func appendStep(g *store.Graph, nt store.NewTicket, f domain.StepFields, ids map[string]string, after []string) error {
-	data, err := json.Marshal(f)
-	if err != nil {
-		return err
-	}
-	nt.Kind, nt.ParentID, nt.Fields = domain.KindStep, f.Run, data
-	g.Tickets = append(g.Tickets, nt)
-	for _, need := range f.Needs {
-		target := ids[need]
-		if target == "" {
-			return fmt.Errorf("step %s needs unknown or later step %s", f.Step, need)
-		}
-		g.Edges = append(g.Edges, domain.Edge{From: nt.ID, To: target, Kind: domain.EdgeBlocks})
-	}
-	if len(f.Needs) == 0 {
-		for _, id := range after {
-			g.Edges = append(g.Edges, domain.Edge{From: nt.ID, To: id, Kind: domain.EdgeBlocks})
-		}
-	}
-	ids[f.Step] = nt.ID
-	return nil
 }
 
 // stepProject is the step's pool's project, or the default project for
