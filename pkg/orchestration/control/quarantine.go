@@ -3,7 +3,6 @@ package control
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -21,18 +20,12 @@ import (
 )
 
 const (
-	// crashReleaseReason marks a release by a crashed session in history,
-	// so crashes per ticket can be counted.
-	crashReleaseReason = "session crashed"
-	quarantineLabel    = "quarantined"
-	quarantineCrashes  = 3
-	quarantineFor      = time.Hour
-	poolCrashes        = scaleplan.PoolCrashLimit
-	poolPause          = 15 * time.Minute
+	poolCrashes  = scaleplan.PoolCrashLimit
+	poolPause    = scaleplan.PoolPause
+	poolMetaPack = scaleplan.PoolMetaPack
 )
 
-// crashRelease releases what a crashed session held with crashReleaseReason
-// and quarantines tickets that have now crashed quarantineCrashes sessions.
+// crashRelease checks each released ticket for repeated session crashes.
 func (c *Controller) crashRelease(ctx context.Context, sessionID string) {
 	held, err := c.store.List(ctx, store.Filter{Holder: sessionID, Status: domain.StatusInProgress})
 	if err != nil {
@@ -40,7 +33,7 @@ func (c *Controller) crashRelease(ctx context.Context, sessionID string) {
 	}
 	for _, t := range held {
 		cl := store.Claim{TicketID: t.ID, Holder: sessionID, Fence: t.Fence}
-		if _, err := c.store.Release(ctx, "", cl.TicketID, &cl, store.Outcome{Reason: crashReleaseReason}); err != nil {
+		if _, err := c.store.Release(ctx, "", cl.TicketID, &cl, store.Outcome{Reason: scaleplan.CrashReleaseReason}); err != nil {
 			c.log.WarnContext(ctx, "crash release", "ticket", t.ID, "err", err)
 			continue
 		}
@@ -49,51 +42,35 @@ func (c *Controller) crashRelease(ctx context.Context, sessionID string) {
 	}
 }
 
-// maybeQuarantine defers a ticket for quarantineFor and labels it once
-// quarantineCrashes crashed sessions have released it since it was last
-// quarantined (removing the label resets the count).
+// maybeQuarantine defers and labels the ticket before adding host diagnostics.
 func (c *Controller) maybeQuarantine(ctx context.Context, id string) {
 	hist, err := store.History(ctx, c.store, id)
 	if err != nil {
 		return
 	}
-	var sessions []string
+	var crashes scaleplan.TicketCrashes
 	for _, h := range hist {
-		var d struct {
-			Reason string `json:"reason"`
-			Label  string `json:"label"`
-		}
-		_ = json.Unmarshal(h.Diff, &d)
-		switch {
-		case (h.Op == "label_add" || h.Op == "label_remove") && d.Label == quarantineLabel:
-			sessions = nil
-		case h.Op == "release" && d.Reason == crashReleaseReason:
-			sessions = append(sessions, h.Actor)
-		}
+		crashes.Record(h.Op, h.Actor, h.Diff)
 	}
-	if len(sessions) < quarantineCrashes {
+	if !crashes.Quarantine() {
 		return
 	}
-	until := c.now().Add(quarantineFor)
+	until := crashes.Until(c.now())
 	if _, err := c.store.Update(ctx, "controller", id, store.Update{DeferUntil: &until}); err != nil {
 		c.log.ErrorContext(ctx, "quarantine", "ticket", id, "err", err)
 		return
 	}
-	if err := store.AddLabel(ctx, c.store, "controller", id, quarantineLabel); err != nil {
+	if err := store.AddLabel(ctx, c.store, "controller", id, scaleplan.QuarantineLabel); err != nil {
 		c.log.ErrorContext(ctx, "quarantine label", "ticket", id, "err", err)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Quarantined until %s: released by %d crashed sessions.\n", until.UTC().Format(time.RFC3339), len(sessions))
-	for _, s := range sessions {
-		reason := "unknown"
-		if ex, ok := host.ReadExit(c.root.SessionDir(s)); ok {
-			reason = fmt.Sprintf("%s (code %d %s)", ex.Reason, ex.ExitCode, ex.Signal)
+	reasons := make(map[string]string, len(crashes))
+	for _, session := range crashes {
+		if ex, ok := host.ReadExit(c.root.SessionDir(session)); ok {
+			reasons[session] = fmt.Sprintf("%s (code %d %s)", ex.Reason, ex.ExitCode, ex.Signal)
 		}
-		fmt.Fprintf(&b, "- %s: %s\n", s, reason)
 	}
-	b.WriteString("Undo with `ticket update " + id + " --defer 0` and `label rm " + id + " quarantined`.")
-	_, _ = store.AddComment(ctx, c.store, "controller", id, b.String())
-	c.log.WarnContext(ctx, "quarantined ticket", "ticket", id, "sessions", sessions)
+	_, _ = store.AddComment(ctx, c.store, "controller", id, crashes.Comment(id, until, reasons))
+	c.log.WarnContext(ctx, "quarantined ticket", "ticket", id, "sessions", crashes)
 }
 
 // poolCrashed records a crashed session of pool, ended by reason, and
@@ -174,10 +151,6 @@ func (c *Controller) poolPaused(pool string) bool {
 	return c.now().Before(c.poolPausedUntil[pool])
 }
 
-// poolMetaPack is the meta pack on a pool quarantine escalation:
-// {"pool": {"name": <pool>, "quarantine": <error>}}.
-const poolMetaPack = "pool"
-
 // quarantinePool pauses pool until reload or unquarantine after a
 // permanent spawn error (#146), and files one open escalation per pool.
 // Retrying would hit the same bad path every time.
@@ -211,28 +184,14 @@ func (c *Controller) ensurePoolEscalation(ctx context.Context, pool, reason stri
 		}
 	}
 	cfg := c.config()
-	proj := cmp.Or(cfg.Pools[pool].Project, cfg.DefaultProject)
-	// The escalation goes where run escalations go (a workflow's
-	// escalate_pool in the same project), never to the quarantined pool.
-	dest := ""
-	for _, name := range slices.Sorted(maps.Keys(cfg.Workflows)) {
-		ep := cfg.Workflows[name].EscalatePool
-		if q, ok := cfg.Pools[ep]; ok && ep != pool && q.Project == proj {
-			dest = ep
-			break
-		}
-	}
-	meta, err := json.Marshal(map[string]map[string]string{poolMetaPack: {"name": pool, "quarantine": reason}})
+	escalation, err := scaleplan.PoolEscalation(cfg, pool, reason)
 	if err != nil {
 		return
 	}
-	body := fmt.Sprintf("Pool %s starts no sessions: a spawn failed with an error that will repeat on every attempt.\n\n%s\n\n"+
-		"This is a host config problem (a repo or workspace path, an agent command). Fix the config, then `jobshop reload` "+
-		"or `jobshop pool unquarantine %s`, and close this ticket.", pool, reason, pool)
 	prio := 1
 	t, err := store.Create(ctx, c.store, "controller", store.NewTicket{
-		Project: proj, Kind: domain.KindTask, Title: clipTitle(fmt.Sprintf("Pool %s quarantined: %s", pool, reason)),
-		Body: body, Priority: &prio, Pool: dest, Labels: []string{"needs-human"}, Meta: meta,
+		Project: escalation.Project, Kind: domain.KindTask, Title: attention.ClipTitle(escalation.Title),
+		Body: escalation.Body, Priority: &prio, Pool: escalation.Pool, Labels: []string{"needs-human"}, Meta: escalation.Meta,
 	})
 	if err != nil {
 		c.log.ErrorContext(ctx, "create pool escalation", "pool", pool, "err", err)
@@ -241,9 +200,6 @@ func (c *Controller) ensurePoolEscalation(ctx context.Context, pool, reason stri
 	c.log.InfoContext(ctx, "pool escalation filed", "pool", pool, "ticket", t.ID)
 	c.ensureEscalationChat(ctx, cfg, t)
 }
-
-// clipTitle keeps the first line of s, at most 200 bytes.
-func clipTitle(s string) string { return attention.ClipTitle(s) }
 
 // unquarantinePools clears permanent quarantines: all of them, or one by
 // name.
