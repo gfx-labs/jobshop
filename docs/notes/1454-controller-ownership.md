@@ -12,4 +12,5 @@ Recovery sweeps revisit incomplete work.
 | Chat routing and decision validation | `conversation`, `conversation/attention` |
 | Prompts and turns | `sessionrun` |
 | Launch preparation and worktrees | `execution/session` |
+| Run callback scheduling | `hooks` |
 | Slow tick evidence | `tickprobe` |
