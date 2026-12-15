@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -143,7 +142,7 @@ func (c *Controller) startRun(ctx context.Context, cfg *config.Config, sc scope,
 
 type preparedRun struct {
 	params rpc.RunStartParams
-	plan   runPlan
+	plan   workflow.RunPlan
 }
 
 // Intake and title reads must finish before the caller takes runMu.
@@ -152,136 +151,46 @@ func (c *Controller) prepareRun(ctx context.Context, cfg *config.Config, sc scop
 	if err != nil {
 		return preparedRun{}, err
 	}
-	p.Title, err = c.planTitle(ctx, cfg, plan.w, plan.vars, p)
+	p.Title, err = c.planTitle(ctx, cfg, plan.Workflow, plan.Vars, p)
 	return preparedRun{params: p, plan: plan}, err
 }
 
-// runPlan is a validated run start: workflow, project, filled vars and meta.
+// runPlan is the input to the controller's intake hook.
 type runPlan struct {
 	w    config.Workflow
 	proj string
-	vars map[string]any
 	meta json.RawMessage
-	// placements are the resolved placements by step index (#409).
-	placements map[int]*domain.StepPlacement
-	hookDigest string
-	hookScope  *domain.RunScope
 }
 
-// planRun checks p against the config and the caller's scope.
-func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams) (runPlan, error) {
-	w, ok := cfg.Workflows[p.Workflow]
-	if !ok {
-		return runPlan{}, fmt.Errorf("%w: unknown workflow %q", domain.ErrInvalid, p.Workflow)
-	}
-	vars := map[string]any{}
-	maps.Copy(vars, w.PackVars)
-	maps.Copy(vars, p.Inputs)
-	for k, v := range p.Vars {
-		if !slices.Contains(w.Vars, k) {
-			return runPlan{}, fmt.Errorf("%w: workflow %s has no var %q (vars: %v)", domain.ErrInvalid, p.Workflow, k, w.Vars)
+func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams) (workflow.RunPlan, error) {
+	plan, err := workflow.PlanRun(cfg, p.Workflow, p.Project, p.Vars, p.Inputs, resolvePlacement, func(project string) error {
+		if !sc.admin && sc.project != project {
+			return forbidden("session is scoped to project %s", sc.project)
 		}
-		// An empty issue or PR var renders "Implement #" with no issue to
-		// work, and its key (issue-) joins every later empty start to one
-		// broken run (#496). Other vars may be empty (a finding's detail).
-		if (k == w.Issue || k == w.PR) && strings.TrimSpace(v) == "" {
-			return runPlan{}, fmt.Errorf("%w: workflow %s var %s is empty", domain.ErrInvalid, p.Workflow, k)
-		}
-		vars[k] = v
-	}
-	for _, k := range w.Vars {
-		if _, ok := vars[k]; !ok {
-			return runPlan{}, fmt.Errorf("%w: workflow %s needs var %s (--var %s=...)", domain.ErrInvalid, p.Workflow, k, k)
-		}
-	}
-	// A step pool may name a run var (#384): resolve every one before
-	// any ticket exists, so a bad pool fails the start.
-	w.Steps = slices.Clone(w.Steps)
-	placements := map[int]*domain.StepPlacement{}
-	for i, s := range w.Steps {
-		if s.Placement != nil {
-			// Placement (#409): the step starts on its top option.
-			sp, err := resolvePlacement(cfg, &w, s.Placement, vars)
-			if err != nil {
-				return runPlan{}, fmt.Errorf("%w: workflow %s step %s: %w", domain.ErrInvalid, p.Workflow, s.ID, err)
-			}
-			placements[i] = sp
-			w.Steps[i].Pool = sp.Options[0].Pool
-			w.Steps[i].NeedsResources = sp.Options[0].Resources
-			continue
-		}
-		if s.Auto() && s.Pool == "" {
-			continue
-		}
-		name, err := cfg.ResolvePool(&w, s.Pool, vars)
-		if err == nil && strings.Contains(s.Pool, "{{") {
-			// A run var routed the step: keep it in the workflow's own
-			// pack instance (#880).
-			err = cfg.CheckInstancePool(p.Workflow, name)
-		}
-		if err != nil {
-			return runPlan{}, fmt.Errorf("%w: workflow %s step %s: %w", domain.ErrInvalid, p.Workflow, s.ID, err)
-		}
-		w.Steps[i].Pool = name
-		if s.RetryPool != "" {
-			rp, err := cfg.ResolvePool(&w, s.RetryPool, vars)
-			if err != nil {
-				return runPlan{}, fmt.Errorf("%w: workflow %s step %s retry_pool: %w", domain.ErrInvalid, p.Workflow, s.ID, err)
-			}
-			if rp == name {
-				rp = ""
-			}
-			w.Steps[i].RetryPool = rp
-		}
-		// Resource keys too (#400): an unknown resource fails the start.
-		rs, err := cfg.ResolveResources(&w, s.NeedsResources, vars)
-		if err != nil {
-			return runPlan{}, fmt.Errorf("%w: workflow %s step %s: %w", domain.ErrInvalid, p.Workflow, s.ID, err)
-		}
-		w.Steps[i].NeedsResources = rs
-	}
-	// Steps live in their pools' projects; the run goes with the first.
-	proj := w.Project
-	if len(w.Steps) > 0 {
-		proj = stepProject(cfg, w.Steps[0])
-	}
-	if proj == "" {
-		proj = cfg.DefaultProject
-	}
-	if p.Project != "" && p.Project != proj {
-		return runPlan{}, fmt.Errorf("%w: workflow %s runs in project %s", domain.ErrInvalid, p.Workflow, proj)
-	}
-	if !sc.admin && sc.project != proj {
-		return runPlan{}, forbidden("session is scoped to project %s", sc.project)
-	}
-	meta, err := runMeta(w, vars)
+		return nil
+	})
 	if err != nil {
-		return runPlan{}, err
+		return workflow.RunPlan{}, err
 	}
 	for _, id := range p.After {
 		t, err := c.store.Get(ctx, id)
 		if err != nil {
-			return runPlan{}, fmt.Errorf("after %s: %w", id, err)
+			return workflow.RunPlan{}, fmt.Errorf("after %s: %w", id, err)
 		}
 		if !sc.admin && t.Project != sc.project {
-			return runPlan{}, forbidden("after %s: session is scoped to project %s", id, sc.project)
+			return workflow.RunPlan{}, forbidden("after %s: session is scoped to project %s", id, sc.project)
 		}
 	}
-	plan := runPlan{w: w, proj: proj, vars: vars, meta: meta, placements: placements}
-	if w.OnStart != "" {
-		plan.hookDigest = cfg.HookRunPins[p.Workflow]
-		plan.hookScope = cfg.HookScope("workflows." + p.Workflow)
-	}
-	if err := c.intakeRun(ctx, cfg, plan); err != nil {
-		return runPlan{}, err
+	if err := c.intakeRun(ctx, cfg, runPlan{w: plan.Workflow, proj: plan.Project, meta: plan.Meta}); err != nil {
+		return workflow.RunPlan{}, err
 	}
 	return plan, nil
 }
 
 // buildRun returns the run ticket (first), its steps in order and their
 // edges, without writing. parent is the run's parent_id (a batch, or "").
-func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartParams, extra map[string]any, parent string) (store.Graph, error) {
-	w, proj, vars, meta := plan.w, plan.proj, plan.vars, plan.meta
+func (c *Controller) buildRun(cfg *config.Config, plan workflow.RunPlan, p rpc.RunStartParams, extra map[string]any, parent string) (store.Graph, error) {
+	w, proj, vars, meta := plan.Workflow, plan.Project, plan.Vars, plan.Meta
 	var g store.Graph
 	runID, err := c.store.NewID(proj)
 	if err != nil {
@@ -297,7 +206,7 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 	}
 	fields := domain.RunFields{Workflow: p.Workflow, Pack: pack, Vars: p.Vars, Inputs: inputs, Key: p.Key, State: domain.RunRunning}
 	if w.OnStart != "" {
-		fields.Automation = &domain.RunAutomation{OnStart: w.OnStart, OnStepCompleted: w.OnStepCompleted, Digest: plan.hookDigest, Scope: plan.hookScope, After: p.After}
+		fields.Automation = &domain.RunAutomation{OnStart: w.OnStart, OnStepCompleted: w.OnStepCompleted, Digest: plan.HookDigest, Scope: plan.HookScope, After: p.After}
 	}
 	rf, err := json.Marshal(fields)
 	if err != nil {
@@ -330,13 +239,13 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 		if err != nil {
 			return g, fmt.Errorf("%w: step %s prompt: %w", domain.ErrInvalid, s.ID, err)
 		}
-		project := stepProject(cfg, s)
+		project := workflow.StepProject(cfg, s)
 		id, err := c.store.NewID(project)
 		if err != nil {
 			return g, err
 		}
 		stepF := domain.StepFields{
-			Run: runID, Step: s.ID, Index: i, Retries: s.RetryLimit(), Resources: s.NeedsResources, Needs: w.StepNeeds(i), Placement: plan.placements[i], RetryPool: s.RetryPool,
+			Run: runID, Step: s.ID, Index: i, Retries: s.RetryLimit(), Resources: s.NeedsResources, Needs: w.StepNeeds(i), Placement: plan.Placements[i], RetryPool: s.RetryPool,
 			OnRequestChanges: w.RequestChangesTarget(i), MaxReviewRounds: s.MaxReviewRounds,
 		}
 		pool := s.Pool
@@ -358,15 +267,6 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 		}
 	}
 	return g, nil
-}
-
-// stepProject is the step's pool's project, or the default project for
-// a command or http step with no pool.
-func stepProject(cfg *config.Config, s config.Step) string {
-	if p, ok := cfg.Pools[s.Pool]; ok {
-		return p.Project
-	}
-	return cfg.DefaultProject
 }
 
 // gateSteps opens or skips gated steps whose needs have all finished,
@@ -408,42 +308,8 @@ func (c *Controller) gateSteps(ctx context.Context, runID string) []domain.Ticke
 	return nil
 }
 
-// runMeta is meta.github = {repo, issue|pr} when the workflow names an
-// issue or pr var (#183). A numeric value is stored as a number.
 func runMeta(w config.Workflow, vars map[string]any) (json.RawMessage, error) {
-	key, name := "issue", w.Issue
-	if w.PR != "" {
-		key, name = "pr", w.PR
-	}
-	if name == "" {
-		return nil, nil
-	}
-	if w.Tracker == config.TrackerLinear {
-		if w.LinearWorkspace == "" {
-			return nil, fmt.Errorf("%w: workflow has tracker linear but no linear_workspace (set the pack's linear_workspace var)", domain.ErrInvalid)
-		}
-		// The issue is a Linear key; meta.github keeps only the code repo,
-		// so GitHub readers (subscriptions, issue_no_run) do not take
-		// ENG-123 for a GitHub issue (#201).
-		key := strings.ToUpper(strings.TrimSpace(fmt.Sprint(vars[name])))
-		if !linear.KeyPattern.MatchString(key) {
-			return nil, fmt.Errorf("%w: %s %q is not a Linear issue key like ENG-123", domain.ErrInvalid, name, key)
-		}
-		lm := map[string]any{"workspace": w.LinearWorkspace, "issue": key}
-		// Who questions and escalations mention on the issue (#293).
-		if h, _ := w.PackVars["linear_human"].(string); strings.TrimSpace(h) != "" {
-			lm["human"] = strings.TrimSpace(h)
-		}
-		return json.Marshal(map[string]map[string]any{
-			"linear": lm,
-			"github": {"repo": w.Repo},
-		})
-	}
-	var ref any = strings.TrimPrefix(fmt.Sprint(vars[name]), "#")
-	if n, err := strconv.Atoi(ref.(string)); err == nil {
-		ref = n
-	}
-	return json.Marshal(map[string]map[string]any{"github": {"repo": w.Repo, key: ref}})
+	return workflow.RunMeta(w, vars)
 }
 
 func (c *Controller) runResult(ctx context.Context, run domain.Ticket) (rpc.RunResult, error) {

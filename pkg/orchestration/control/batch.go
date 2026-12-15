@@ -91,8 +91,8 @@ func (c *Controller) batchStart(ctx context.Context, sc scope, p rpc.BatchStartP
 			return nil, fmt.Errorf("issue %s: %w", n, err)
 		}
 	}
-	proj := plans[0].plan.proj
-	dynamic := plans[0].plan.w.OnStart != ""
+	proj := plans[0].plan.Project
+	dynamic := plans[0].plan.Workflow.OnStart != ""
 
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
