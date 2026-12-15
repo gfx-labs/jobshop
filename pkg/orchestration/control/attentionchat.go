@@ -189,28 +189,20 @@ func (c *Controller) recordAttentionSummary(ctx context.Context, session, said s
 
 // updateDeskMeta sets meta.desk.<field>, keeping the pack's other keys.
 func (c *Controller) updateDeskMeta(ctx context.Context, id, field, value string) error {
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil || metaString(t.Meta, deskMetaPack, field) == value {
-			return err
+	_, err := c.editMeta(ctx, "controller", id, func(t domain.Ticket, m map[string]json.RawMessage) (bool, error) {
+		if metaString(t.Meta, deskMetaPack, field) == value {
+			return false, nil
 		}
-		m := metaMap(t.Meta)
-		d := map[string]any{}
-		if raw, ok := m[deskMetaPack]; ok {
-			_ = json.Unmarshal(raw, &d)
+		d := metaMap(m[deskMetaPack])
+		if d == nil {
+			d = map[string]json.RawMessage{}
 		}
-		d[field] = value
-		m[deskMetaPack], _ = json.Marshal(d)
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		_, err = c.store.Update(ctx, "controller", id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return err
-	}
+		d[field], _ = json.Marshal(value)
+		b, err := json.Marshal(d)
+		m[deskMetaPack] = b
+		return true, err
+	})
+	return err
 }
 
 // attentionPrompt is the context of a resolving chat's first turn.

@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -202,29 +201,8 @@ func (h linearHost) PollThread(ctx context.Context, issue string) {
 
 // SetMeta replaces meta[pack] on id, conditional on the revision read.
 func (h linearHost) SetMeta(ctx context.Context, id, pack string, v any) error {
-	c := h.c
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		m := map[string]json.RawMessage{}
-		if len(t.Meta) > 0 {
-			_ = json.Unmarshal(t.Meta, &m)
-		}
-		if m[pack], err = json.Marshal(v); err != nil {
-			return err
-		}
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		_, err = c.store.Update(ctx, "controller", id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return err
-	}
+	_, err := h.c.setPackMeta(ctx, "controller", id, pack, v)
+	return err
 }
 
 // storeKeys is linear.KeyStore on the store, named like a session's keys

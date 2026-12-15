@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -158,26 +156,7 @@ func (r *runner) setModel(model, effort string) {
 // updateSessionFields applies fn to a session's fields with a revision
 // check, retrying on a concurrent change.
 func (c *Controller) updateSessionFields(ctx context.Context, id string, fn func(*domain.SessionFields)) error {
-	for range 5 {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		f, err := domain.DecodeFields[domain.SessionFields](t)
-		if err != nil {
-			return err
-		}
-		fn(&f)
-		b, err := json.Marshal(f)
-		if err != nil {
-			return err
-		}
-		_, err = c.store.Update(context.WithoutCancel(ctx), "controller", id, store.Update{Fields: b, IfRevision: t.Revision})
-		if !errors.Is(err, domain.ErrConflict) {
-			return err
-		}
-	}
-	return fmt.Errorf("%w: session %s kept changing", domain.ErrConflict, id)
+	return c.editSession(ctx, context.WithoutCancel(ctx), "controller", id, fn)
 }
 
 // sessionConfigRPC sets or resets a session's option override; the

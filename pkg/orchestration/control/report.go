@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -174,26 +173,7 @@ func reportComment(rm reportMeta, question string) string {
 // setReport replaces meta.report, keeping the other packs, conditional on
 // the revision read.
 func (c *Controller) setReport(ctx context.Context, actor, id string, rm reportMeta) (domain.Ticket, error) {
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return t, err
-		}
-		m := map[string]json.RawMessage{}
-		if len(t.Meta) > 0 {
-			_ = json.Unmarshal(t.Meta, &m)
-		}
-		m[reportMetaPack], _ = json.Marshal(rm)
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return t, err
-		}
-		t, err = c.store.Update(ctx, actor, id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return t, err
-	}
+	return c.setPackMeta(ctx, actor, id, reportMetaPack, rm)
 }
 
 // reportOf is the ticket's last report, if any.

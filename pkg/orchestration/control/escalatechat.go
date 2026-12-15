@@ -55,27 +55,15 @@ func (c *Controller) escalationChat(ctx context.Context, cfg *config.Config, t d
 // retrying on conflicts. fn returning errSkipEscalation ends without a
 // write.
 func (c *Controller) updateEscalationMeta(ctx context.Context, id string, fn func(t domain.Ticket, e *EscalationMeta, ok bool) error) (domain.Ticket, error) {
-	for attempt := 0; ; attempt++ {
-		t, err := c.store.Get(ctx, id)
-		if err != nil {
-			return t, err
-		}
+	return c.editMeta(ctx, "controller", id, func(t domain.Ticket, m map[string]json.RawMessage) (bool, error) {
 		e, ok := escalationMeta(t)
 		if err := fn(t, &e, ok); err != nil {
-			return t, err
+			return false, err
 		}
-		m := metaMap(t.Meta)
-		m[escalationMetaPack], _ = json.Marshal(e)
-		mb, err := json.Marshal(m)
-		if err != nil {
-			return t, err
-		}
-		t, err = c.store.Update(ctx, "controller", id, store.Update{Meta: mb, IfRevision: t.Revision})
-		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
-			continue
-		}
-		return t, err
-	}
+		b, err := json.Marshal(e)
+		m[escalationMetaPack] = b
+		return true, err
+	})
 }
 
 var errSkipEscalation = errors.New("skip")

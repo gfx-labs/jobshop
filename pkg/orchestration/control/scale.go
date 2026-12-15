@@ -347,25 +347,11 @@ func (c *Controller) keepWarm(ctx context.Context, pool string) bool {
 // setCordon writes a session's cordon (nil lifts it) with a revision check,
 // so a concurrent fields write by the runner is not lost.
 func (c *Controller) setCordon(ctx context.Context, actor, id string, cd *domain.Cordon) error {
-	for range 5 {
-		t, f, err := c.loadSession(ctx, id)
-		if err != nil {
-			return err
-		}
-		f.Cordoned = cd
-		b, err := json.Marshal(f)
-		if err != nil {
-			return err
-		}
-		_, err = c.store.Update(ctx, actor, id, store.Update{Fields: b, IfRevision: t.Revision})
-		if !errors.Is(err, domain.ErrConflict) {
-			if err == nil {
-				c.wakeRunner(id)
-			}
-			return err
-		}
+	err := c.editSession(ctx, ctx, actor, id, func(f *domain.SessionFields) { f.Cordoned = cd })
+	if err == nil {
+		c.wakeRunner(id)
 	}
-	return fmt.Errorf("%w: session %s kept changing", domain.ErrConflict, id)
+	return err
 }
 
 // wakeRunner ends a runner's idle wait so it sees a cordon change, or a
