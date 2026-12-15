@@ -203,7 +203,7 @@ func (c *Client) Me(ctx context.Context) (user, org string, err error) {
 // *json.RawMessage keeps it as sent). A transport error, a non-200 status
 // or a response with errors is an error carrying Linear's messages.
 func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any, out any) error {
-	b, err := json.Marshal(map[string]any{"query": query, "variables": vars})
+	b, err := json.Marshal(transport.GraphQLRequest{Query: query, Variables: vars})
 	if err != nil {
 		return err
 	}
@@ -211,29 +211,17 @@ func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any,
 	if err != nil {
 		return err
 	}
-	var r struct {
-		Data   json.RawMessage `json:"data"`
-		Errors []struct {
-			Message    string `json:"message"`
-			Extensions struct {
-				Code string `json:"code"`
-			} `json:"extensions"`
-		} `json:"errors"`
-	}
+	var r transport.GraphQLResponse
 	if err := json.Unmarshal(body, &r); err != nil {
 		return &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body)), RetryAfter: retryAfter(resp)}
 	}
 	if len(r.Errors) > 0 {
-		msgs := make([]string, len(r.Errors))
-		for i, e := range r.Errors {
-			msgs[i] = e.Message
-		}
 		// Linear answers a rate limit as a 400 with a RATELIMITED code, so
 		// the code, not the status, says so.
 		if code := r.Errors[0].Extensions.Code; code == "RATELIMITED" || code == "AUTHENTICATION_ERROR" || resp.StatusCode == http.StatusTooManyRequests {
-			return &StatusError{Code: statusFor(code, resp.StatusCode), Status: resp.Status, Body: strings.Join(msgs, "; "), RetryAfter: retryAfter(resp)}
+			return &StatusError{Code: statusFor(code, resp.StatusCode), Status: resp.Status, Body: r.Messages(), RetryAfter: retryAfter(resp)}
 		}
-		return fmt.Errorf("linear: %s", strings.Join(msgs, "; "))
+		return fmt.Errorf("linear: %s", r.Messages())
 	}
 	if resp.StatusCode != http.StatusOK {
 		return &StatusError{Code: resp.StatusCode, Status: resp.Status, RetryAfter: retryAfter(resp)}
@@ -379,21 +367,7 @@ func (c *Client) GetIssue(ctx context.Context, key string) (Issue, error) {
 	var r struct {
 		Issue *struct {
 			Issue
-			Comments struct {
-				Nodes []struct {
-					ID        string     `json:"id"`
-					Body      string     `json:"body"`
-					URL       string     `json:"url"`
-					CreatedAt time.Time  `json:"createdAt"`
-					EditedAt  *time.Time `json:"editedAt"`
-					Parent    *struct {
-						ID  string `json:"id"`
-						URL string `json:"url"`
-					} `json:"parent"`
-					User     *commentUser `json:"user"`
-					BotActor *commentBot  `json:"botActor"`
-				} `json:"nodes"`
-			} `json:"comments"`
+			Comments commentNodes `json:"comments"`
 		} `json:"issue"`
 	}
 	if err := c.GraphQL(ctx, issueQuery, map[string]any{"id": key}, &r); err != nil {
@@ -403,18 +377,8 @@ func (c *Client) GetIssue(ctx context.Context, key string) (Issue, error) {
 		return Issue{}, fmt.Errorf("linear: issue %s not found", key)
 	}
 	is := r.Issue.Issue
-	is.Comments = nil
-	for _, n := range r.Issue.Comments.Nodes {
-		cm := Comment{ID: n.ID, Body: n.Body, URL: n.URL, CreatedAt: n.CreatedAt, EditedAt: n.EditedAt}
-		if n.Parent != nil {
-			cm.ParentID, cm.ParentURL = n.Parent.ID, n.Parent.URL
-		}
-		cm.setAuthor(n.User, n.BotActor)
-		is.Comments = append(is.Comments, cm)
-	}
-	// Linear returns newest first.
-	for i, j := 0, len(is.Comments)-1; i < j; i, j = i+1, j-1 {
-		is.Comments[i], is.Comments[j] = is.Comments[j], is.Comments[i]
+	if len(r.Issue.Comments.Nodes) > 0 {
+		is.Comments = r.Issue.Comments.list()
 	}
 	return is, nil
 }

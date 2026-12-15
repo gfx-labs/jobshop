@@ -205,12 +205,17 @@ func (c *Client) GetContext(ctx context.Context, key string, all bool) (Context,
 
 type commentNodes struct {
 	Nodes []struct {
-		ID        string       `json:"id"`
-		Body      string       `json:"body"`
-		URL       string       `json:"url"`
-		CreatedAt time.Time    `json:"createdAt"`
-		User      *commentUser `json:"user"`
-		BotActor  *commentBot  `json:"botActor"`
+		ID        string     `json:"id"`
+		Body      string     `json:"body"`
+		URL       string     `json:"url"`
+		CreatedAt time.Time  `json:"createdAt"`
+		EditedAt  *time.Time `json:"editedAt"`
+		Parent    *struct {
+			ID  string `json:"id"`
+			URL string `json:"url"`
+		} `json:"parent"`
+		User     *commentUser `json:"user"`
+		BotActor *commentBot  `json:"botActor"`
 	} `json:"nodes"`
 }
 
@@ -218,7 +223,10 @@ type commentNodes struct {
 func (cn commentNodes) list() []Comment {
 	out := []Comment{}
 	for _, n := range cn.Nodes {
-		cm := Comment{ID: n.ID, Body: n.Body, URL: n.URL, CreatedAt: n.CreatedAt}
+		cm := Comment{ID: n.ID, Body: n.Body, URL: n.URL, CreatedAt: n.CreatedAt, EditedAt: n.EditedAt}
+		if n.Parent != nil {
+			cm.ParentID, cm.ParentURL = n.Parent.ID, n.Parent.URL
+		}
 		cm.setAuthor(n.User, n.BotActor)
 		out = append(out, cm)
 	}

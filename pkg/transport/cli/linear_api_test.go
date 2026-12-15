@@ -184,6 +184,7 @@ func TestLinearAPIErrorsExit1(t *testing.T) {
 
 func TestParseOperation(t *testing.T) {
 	for doc, want := range map[string]operation{
+		`mutation { ...Write } fragment Write on Mutation { alias: issueUpdate { success } }`: {kind: "mutation", fields: []string{"issueUpdate"}},
 		"{ viewer { id } }":           {kind: "query", fields: []string{"viewer"}},
 		"query Q { a b(x: 1) { c } }": {kind: "query", name: "Q", fields: []string{"a", "b"}},
 		"fragment F on Issue { id }\nmutation { x: issueUpdate { success } }": {kind: "mutation", fields: []string{"issueUpdate"}},
@@ -193,7 +194,9 @@ func TestParseOperation(t *testing.T) {
 		require.NoError(t, err, doc)
 		assert.Equal(t, want, got, doc)
 	}
-	_, err := parseOperation("subscription { x }")
+	_, err := parseOperation("query A { viewer { id } } mutation B { issueUpdate { success } }")
+	assert.Error(t, err)
+	_, err = parseOperation("subscription { x }")
 	assert.ErrorContains(t, err, "subscription")
 	_, err = parseOperation("# only a comment")
 	assert.Error(t, err)
