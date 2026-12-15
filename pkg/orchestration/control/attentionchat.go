@@ -30,12 +30,7 @@ import (
 // pkg/conversation and pkg/conversation/attention. This file starts,
 // resumes, suspends and closes the sessions, and writes the meta.
 
-const (
-	attentionKeyPrefix = conversation.AttentionPrefix
-	deskMetaPack       = domain.MetaDesk
-)
-
-var attentionTicketKinds = attention.TicketKinds
+const deskMetaPack = domain.MetaDesk
 
 func attentionKey(kind, id string) string { return attention.Key(kind, id) }
 
@@ -66,7 +61,7 @@ func (c *Controller) attentionChat(ctx context.Context, sc scope, p rpc.Attentio
 func (c *Controller) ensureAttentionChat(ctx context.Context, cfg *config.Config, it rpc.AttentionItem, why string, prestart bool) (rpc.AttentionChatResult, error) {
 	res := rpc.AttentionChatResult{Kind: it.Kind, ID: it.ID, Key: attentionKey(it.Kind, it.ID), Pool: cfg.AttentionChatPool()}
 	var t domain.Ticket
-	isTicket := slices.Contains(attentionTicketKinds, it.Kind)
+	isTicket := slices.Contains(attention.TicketKinds, it.Kind)
 	if isTicket {
 		var err error
 		if t, err = c.store.Get(ctx, it.ID); err != nil {
@@ -140,20 +135,6 @@ func (c *Controller) ensureAttentionChat(ctx context.Context, cfg *config.Config
 	return res, nil
 }
 
-// openKeyed is the open session for key.
-func (c *Controller) openKeyed(ctx context.Context, key string) (domain.Ticket, bool, error) {
-	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	for _, t := range open {
-		if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil && f.Key == key {
-			return t, true, nil
-		}
-	}
-	return domain.Ticket{}, false, nil
-}
-
 // recordAttentionChat keeps key in meta.desk.attention_chat.
 func (c *Controller) recordAttentionChat(ctx context.Context, id, key string) error {
 	return c.updateDeskMeta(ctx, id, attention.MetaChat, key)
@@ -162,11 +143,7 @@ func (c *Controller) recordAttentionChat(ctx context.Context, id, key string) er
 // recordAttentionSummary keeps a read-only attention chat's reply as the
 // item's row summary, meta.desk.attention_summary (#607).
 func (c *Controller) recordAttentionSummary(ctx context.Context, session, said string) {
-	t, err := c.store.Get(ctx, session)
-	if err != nil {
-		return
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
+	_, f, err := c.loadSession(ctx, session)
 	if err != nil {
 		return
 	}
@@ -275,7 +252,7 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 // prestartable: the item gets a pre-started chat. Escalation tickets
 // get the escalation chat from sweepEscalationChats instead.
 func (c *Controller) prestartable(ctx context.Context, cfg *config.Config, it rpc.AttentionItem) bool {
-	if !slices.Contains(attentionTicketKinds, it.Kind) {
+	if !slices.Contains(attention.TicketKinds, it.Kind) {
 		return true
 	}
 	t, err := c.store.Get(ctx, it.ID)
@@ -345,11 +322,7 @@ func (c *Controller) humanWrote(ctx context.Context, id string) {
 // resumeSession wakes a suspended session so its host is back before the
 // next message.
 func (c *Controller) resumeSession(ctx context.Context, id string) {
-	t, err := c.store.Get(ctx, id)
-	if err != nil {
-		return
-	}
-	if f, err := domain.DecodeFields[domain.SessionFields](t); err != nil || !f.Suspended {
+	if _, f, err := c.loadSession(ctx, id); err != nil || !f.Suspended {
 		return
 	}
 	if err := c.updateSessionFields(ctx, id, func(f *domain.SessionFields) { f.Suspended = false }); err != nil {
@@ -364,11 +337,7 @@ var errSuspended = errors.New("session suspended")
 
 // prestarted: the session is a pre-started attention chat.
 func (r *runner) prestarted() bool {
-	t, err := r.c.store.Get(r.ctx, r.id)
-	if err != nil {
-		return false
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
+	_, f, err := r.c.loadSession(r.ctx, r.id)
 	return err == nil && f.Prestart
 }
 

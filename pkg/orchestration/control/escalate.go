@@ -24,7 +24,7 @@ import (
 // every tick, so a crash between the two writes is repaired.
 
 // runMetaPack holds the escalation ticket's link to its run.
-const runMetaPack = "run"
+const runMetaPack = domain.MetaRun
 
 // escalationComments is how many recent comments per step the escalation
 // ticket body carries.
@@ -116,14 +116,8 @@ func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID 
 	if err != nil {
 		return false
 	}
-	var failed *domain.Ticket
-	for i := range steps {
-		if domain.StepExhausted(steps[i]) {
-			failed = &steps[i]
-			break
-		}
-	}
-	if failed == nil {
+	failed := slices.IndexFunc(steps, domain.StepExhausted)
+	if failed < 0 {
 		return false
 	}
 	f.Escalations++
@@ -132,7 +126,7 @@ func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID 
 		return false
 	}
 	f.State = domain.RunNeedsHuman
-	c.log.WarnContext(ctx, "run needs a human", "run", runID, "workflow", f.Workflow, "step", failed.ID)
+	c.log.WarnContext(ctx, "run needs a human", "run", runID, "workflow", f.Workflow, "step", steps[failed].ID)
 	c.ensureEscalation(ctx, cfg, run, f)
 	return true
 }
@@ -146,19 +140,13 @@ func (c *Controller) ensureEscalation(ctx context.Context, cfg *config.Config, r
 	if err != nil || len(seen) > 0 {
 		return
 	}
-	pool := ""
-	if w, ok := cfg.Workflows[f.Workflow]; ok {
-		pool = w.EscalatePool
-	}
-	body, err := c.escalationBody(ctx, cfg, run, f)
+	pool := cfg.Workflows[f.Workflow].EscalatePool
+	body, reason, err := c.escalationBody(ctx, cfg, run, f)
 	if err != nil {
 		c.log.ErrorContext(ctx, "escalation body", "run", run.ID, "err", err)
 		return
 	}
-	meta := map[string]json.RawMessage{}
-	if len(run.Meta) > 0 {
-		_ = json.Unmarshal(run.Meta, &meta)
-	}
+	meta := domain.MetaMap(run.Meta)
 	meta[runMetaPack], _ = json.Marshal(map[string]string{"id": run.ID, "workflow": f.Workflow, "escalation": key})
 	mb, err := json.Marshal(meta)
 	if err != nil {
@@ -167,34 +155,28 @@ func (c *Controller) ensureEscalation(ctx context.Context, cfg *config.Config, r
 	prio := 1
 	t, err := store.Create(ctx, c.store, "controller", store.NewTicket{
 		Project: run.Project, Kind: domain.KindTask, Title: "Escalate run " + run.ID,
-		Body: body, Priority: &prio, Pool: pool, Labels: []string{"needs-human"}, Meta: mb,
+		Body: body, Priority: &prio, Pool: pool, Labels: []string{needsHumanLabel}, Meta: mb,
 	})
 	if err != nil {
 		c.log.ErrorContext(ctx, "create escalation", "run", run.ID, "err", err)
 		return
 	}
 	c.log.InfoContext(ctx, "escalation filed", "run", run.ID, "ticket", t.ID, "pool", pool)
-	c.record(ctx, domain.LearningFailure, run, fmt.Sprintf("run %s (workflow %s) escalated to a human: %s (escalation %s)", run.ID, f.Workflow, c.runReason(ctx, run.ID, f), t.ID), "")
+	c.record(ctx, domain.LearningFailure, run, fmt.Sprintf("run %s (workflow %s) escalated to a human: %s (escalation %s)", run.ID, f.Workflow, reason, t.ID), "")
 	c.ensureEscalationChat(ctx, cfg, t)
 	// An earlier round of this run is replaced by the new one (JOB-195).
 	c.settleEscalations(ctx, run.ID)
 }
 
-// runReason is why run needs a human, for a learning summary.
-func (c *Controller) runReason(ctx context.Context, runID string, f domain.RunFields) string {
-	steps, _ := store.Children(ctx, c.store, runID)
-	return conversation.Reason(f.HookError, steps)
-}
-
-// escalationBody lists the run and, per step, its attempts, resolution and
-// last comments, so the escalation agent need not dig.
-func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run domain.Ticket, f domain.RunFields) (string, error) {
+// The escalation ticket and learning summary use the same snapshot of the steps.
+func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run domain.Ticket, f domain.RunFields) (body, reason string, err error) {
 	steps, err := store.Children(ctx, c.store, run.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	reason = conversation.Reason(f.HookError, steps)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Run %s (workflow %s) needs a human: %s.\n", run.ID, f.Workflow, conversation.Reason(f.HookError, steps))
+	fmt.Fprintf(&b, "Run %s (workflow %s) needs a human: %s.\n", run.ID, f.Workflow, reason)
 	if len(f.Vars) > 0 {
 		fmt.Fprintf(&b, "Vars: %v\n", f.Vars)
 	}
@@ -211,7 +193,7 @@ func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run
 	for _, s := range steps {
 		sf, err := domain.DecodeFields[domain.StepFields](s)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		res := s.Resolution
 		if res == "" {
@@ -230,7 +212,7 @@ func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run
 		b.WriteString("\n")
 		comments, err := store.Comments(ctx, c.store, s.ID)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if len(comments) > escalationComments {
 			comments = comments[len(comments)-escalationComments:]
@@ -243,7 +225,7 @@ func (c *Controller) escalationBody(ctx context.Context, cfg *config.Config, run
 			fmt.Fprintf(&b, "- [%s] %s: %s\n", cm.CreatedAt.UTC().Format("2006-01-02 15:04"), cm.Author, body)
 		}
 	}
-	return b.String(), nil
+	return b.String(), reason, nil
 }
 
 // recordRunGauges sets jobshop.runs.needs_human per project.

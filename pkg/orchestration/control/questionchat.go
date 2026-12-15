@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/conversation"
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -18,16 +19,13 @@ import (
 // the open chat. The chat stays open while a follow-up or re-ask is
 // unsettled or a Desk client watches it.
 
-const (
-	grantQuestionAnswer = "question-answer"
-	questionChatPrefix  = conversation.QuestionChatPrefix
-)
+const grantQuestionAnswer = "question-answer"
 
 // noteOperator keeps the human who wrote to an attention chat, so the
 // answer the chat relays records them as from.
 func (c *Controller) noteOperator(ctx context.Context, sess domain.Ticket, actor string) {
 	f, err := domain.DecodeFields[domain.SessionFields](sess)
-	if err != nil || !strings.HasPrefix(f.Key, attentionKeyPrefix) || f.Operator == actor || actor == "" || actor == "admin" || actor == "controller" {
+	if err != nil || !strings.HasPrefix(f.Key, conversation.AttentionPrefix) || f.Operator == actor || actor == "" || actor == "admin" || actor == "controller" {
 		return
 	}
 	if err := c.updateSessionFields(ctx, sess.ID, func(f *domain.SessionFields) { f.Operator = actor }); err != nil {
@@ -38,10 +36,8 @@ func (c *Controller) noteOperator(ctx context.Context, sess domain.Ticket, actor
 // chatAnswerFrom is who a session's answer is from: the operator who
 // wrote to the chat, else the session.
 func (c *Controller) chatAnswerFrom(ctx context.Context, sc scope) string {
-	if s, err := c.store.Get(ctx, sc.session); err == nil {
-		if f, err := domain.DecodeFields[domain.SessionFields](s); err == nil && f.Operator != "" {
-			return f.Operator
-		}
+	if _, f, err := c.loadSession(ctx, sc.session); err == nil && f.Operator != "" {
+		return f.Operator
 	}
 	return sc.actor
 }
@@ -68,53 +64,37 @@ func (c *Controller) answerDelivered(ctx context.Context, msgs []domain.Ticket) 
 		if !strings.HasPrefix(m.Title, answerTitlePrefix) {
 			continue
 		}
-		chats, err := c.followingChats(ctx)
-		if err != nil {
+		if err := c.reportReactions(ctx, func(fl domain.QuestionFollow) bool { return fl.Message == m.ID }); err != nil {
 			return
-		}
-		for _, s := range chats {
-			if f, _ := domain.DecodeFields[domain.SessionFields](s); f.Follow != nil && f.Follow.Message == m.ID {
-				c.reportReaction(ctx, s, *f.Follow)
-			}
 		}
 	}
 }
 
-// followingChats are the open sessions waiting on an asker's reaction.
-func (c *Controller) followingChats(ctx context.Context) ([]domain.Ticket, error) {
+// reportReactions ends the matching follow-ups on open chats.
+func (c *Controller) reportReactions(ctx context.Context, ready func(domain.QuestionFollow) bool) error {
 	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []domain.Ticket
 	for _, s := range open {
-		if f, err := domain.DecodeFields[domain.SessionFields](s); err == nil && f.Follow != nil {
-			out = append(out, s)
+		f, err := domain.DecodeFields[domain.SessionFields](s)
+		if err == nil && f.Follow != nil && ready(*f.Follow) {
+			c.reportReaction(ctx, s, *f.Follow)
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // sweepQuestionFollows reports reactions whose delivery turn will never
 // end here: the asker ended, or the answer had no session to go to.
 func (c *Controller) sweepQuestionFollows(ctx context.Context) {
-	chats, err := c.followingChats(ctx)
-	if err != nil {
-		return
-	}
-	for _, s := range chats {
-		f, _ := domain.DecodeFields[domain.SessionFields](s)
-		fl := *f.Follow
-		gone := fl.Message == "" || fl.Asker == ""
-		if !gone {
-			if a, err := c.store.Get(ctx, fl.Asker); err != nil || a.Status == domain.StatusClosed {
-				gone = true
-			}
+	_ = c.reportReactions(ctx, func(fl domain.QuestionFollow) bool {
+		if fl.Message == "" || fl.Asker == "" {
+			return true
 		}
-		if gone {
-			c.reportReaction(ctx, s, fl)
-		}
-	}
+		a, err := c.store.Get(ctx, fl.Asker)
+		return err != nil || a.Status == domain.StatusClosed
+	})
 }
 
 // reportReaction tells the chat what the asker did after the answer and
@@ -195,10 +175,11 @@ func (c *Controller) threadQuestion(ctx context.Context, q domain.Ticket, qm que
 	}
 	for _, s := range open {
 		f, err := domain.DecodeFields[domain.SessionFields](s)
-		if err != nil || !strings.HasPrefix(f.Key, questionChatPrefix) {
+		id, ok := strings.CutPrefix(f.Key, conversation.QuestionChatPrefix)
+		if err != nil || !ok {
 			continue
 		}
-		first, err := c.store.Get(ctx, strings.TrimPrefix(f.Key, questionChatPrefix))
+		first, err := c.store.Get(ctx, id)
 		if err != nil {
 			continue
 		}
@@ -227,7 +208,7 @@ func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f do
 	if f.Follow != nil || c.watched(s.ID) {
 		return true
 	}
-	qs, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, MetaPack: deskMetaPack, MetaKey: "attention_chat", MetaValue: f.Key})
+	qs, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, MetaPack: deskMetaPack, MetaKey: attention.MetaChat, MetaValue: f.Key, Limit: 1})
 	return err == nil && len(qs) > 0
 }
 

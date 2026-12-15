@@ -69,16 +69,25 @@ func decisionOf(t domain.Ticket) (decisionRef, bool) {
 	return decisionRef{Repo: m.GitHub.Repo, Issue: n}, m.GitHub.Repo != "" && n > 0
 }
 
+// Both decision grants are project-scoped and require an explicit target.
+func (c *Controller) projectTicket(ctx context.Context, sc scope, id string) (domain.Ticket, error) {
+	t, err := c.store.Get(ctx, id)
+	if err != nil {
+		return domain.Ticket{}, err
+	}
+	if !sc.admin && t.Project != sc.project {
+		return domain.Ticket{}, forbidden("%s is in another project", id)
+	}
+	return t, nil
+}
+
 func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.DecisionResolveParams) (any, error) {
 	if err := c.requireGrant(sc, grantDecisionResolve, "decision resolve"); err != nil {
 		return nil, err
 	}
-	t, err := c.store.Get(ctx, p.ID)
+	t, err := c.projectTicket(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
-	}
-	if !sc.admin && t.Project != sc.project {
-		return nil, forbidden("%s is in another project", p.ID)
 	}
 	if !slices.Contains(t.Labels, proposedLabel) {
 		return nil, fmt.Errorf("%w: %s is not a decision (no %s label)", domain.ErrInvalid, t.ID, proposedLabel)
@@ -92,14 +101,14 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 	}
 	who := sc.actor
 	note := strings.TrimSpace(p.Note)
+	if note != "" {
+		note = "\n\n" + note
+	}
 	var resolution, comment string
 	switch p.Action {
 	case rpc.DecisionApprove:
 		resolution = "approved"
-		body := fmt.Sprintf("Approved as target by %s.", who)
-		if note != "" {
-			body += "\n\n" + note
-		}
+		body := fmt.Sprintf("Approved as target by %s.", who) + note
 		if err := c.approveIssue(ctx, ref, body); err != nil {
 			return nil, err
 		}
@@ -109,10 +118,7 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 		}
 	case rpc.DecisionReject:
 		resolution = "rejected"
-		body := fmt.Sprintf("Rejected by %s.", who)
-		if note != "" {
-			body += "\n\n" + note
-		}
+		body := fmt.Sprintf("Rejected by %s.", who) + note
 		if err := c.rejectIssue(ctx, ref, body); err != nil {
 			return nil, err
 		}
@@ -123,10 +129,7 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 	default:
 		return nil, fmt.Errorf("%w: action must be approve, reject or dismiss", domain.ErrInvalid)
 	}
-	if note != "" {
-		comment += "\n\n" + note
-	}
-	if _, err := store.AddComment(ctx, c.store, who, t.ID, comment); err != nil {
+	if _, err := store.AddComment(ctx, c.store, who, t.ID, comment+note); err != nil {
 		return nil, err
 	}
 	// The ticket may be held (the planner parked it while holding, or a
@@ -136,7 +139,10 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 		return nil, err
 	}
 	c.countClose(ctx, closed)
-	undeferred := c.undeferWaiting(ctx, t, ref, ok, who)
+	var undeferred []string
+	if ok {
+		undeferred = c.undeferWaiting(ctx, t, ref, who)
+	}
 	c.wakeWaits()
 	return rpc.DecisionResolveResult{Ticket: closed, Undeferred: undeferred}, nil
 }
@@ -144,7 +150,7 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 // undeferWaiting clears defer_until on open tickets waiting on the
 // proposal: in the decision's project, with the same meta.github issue,
 // or naming the issue (owner/repo#n or #n) in their title or body.
-func (c *Controller) undeferWaiting(ctx context.Context, d domain.Ticket, ref decisionRef, hasRef bool, who string) []string {
+func (c *Controller) undeferWaiting(ctx context.Context, d domain.Ticket, ref decisionRef, who string) []string {
 	ts, err := c.store.List(ctx, store.Filter{Project: d.Project, Status: domain.StatusOpen, Limit: math.MaxInt32})
 	if err != nil {
 		c.log.WarnContext(ctx, "decision: list waiting", "ticket", d.ID, "err", err)
@@ -159,7 +165,7 @@ func (c *Controller) undeferWaiting(ctx context.Context, d domain.Ticket, ref de
 		if t.Kind != domain.KindTask && t.Kind != domain.KindStep {
 			continue
 		}
-		if !hasRef || !waitsOn(t, ref) {
+		if !waitsOn(t, ref) {
 			continue
 		}
 		if _, err := c.clearDefer(ctx, t, who, "decision "+d.ID+" resolved"); err != nil {
@@ -180,23 +186,7 @@ func waitsOn(t domain.Ticket, ref decisionRef) bool {
 	if ref.Linear != "" {
 		return containsKey(text, ref.Linear)
 	}
-	full := fmt.Sprintf("%s#%d", ref.Repo, ref.Issue)
-	short := fmt.Sprintf("#%d", ref.Issue)
-	if strings.Contains(strings.ToLower(text), strings.ToLower(full)) {
-		return true
-	}
-	// "#56" but not "#560".
-	for i := 0; ; {
-		j := strings.Index(text[i:], short)
-		if j < 0 {
-			return false
-		}
-		end := i + j + len(short)
-		if end == len(text) || text[end] < '0' || text[end] > '9' {
-			return true
-		}
-		i = end
-	}
+	return strings.Contains(strings.ToLower(text), strings.ToLower(ref.String())) || containsKey(text, fmt.Sprintf("#%d", ref.Issue))
 }
 
 // clearDefer sets defer_until to zero and notes who did it.
@@ -221,12 +211,9 @@ func (c *Controller) ticketUndefer(ctx context.Context, sc scope, p rpc.IDParams
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: ticket id is required", domain.ErrInvalid)
 	}
-	t, err := c.store.Get(ctx, p.ID)
+	t, err := c.projectTicket(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
-	}
-	if !sc.admin && t.Project != sc.project {
-		return nil, forbidden("%s is in another project", p.ID)
 	}
 	if t.DeferUntil.IsZero() {
 		return t, nil
@@ -234,7 +221,7 @@ func (c *Controller) ticketUndefer(ctx context.Context, sc scope, p rpc.IDParams
 	return c.clearDefer(ctx, t, sc.actor, "by "+sc.actor)
 }
 
-// containsKey: text names the Linear key, "JOB-1" but not "JOB-12".
+// A short issue reference must end at the last digit: #1 or JOB-1, not #12 or JOB-12.
 func containsKey(text, key string) bool {
 	lt, lk := strings.ToLower(text), strings.ToLower(key)
 	for i := 0; ; {
