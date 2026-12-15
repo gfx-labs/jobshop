@@ -376,21 +376,12 @@ const artifactPruneEvery = time.Hour
 // pruneArtifacts deletes attachments of artifacts acked longer than
 // artifacts.retention ago and marks their files pruned. The ticket stays.
 func (c *Controller) pruneArtifacts(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if now.Sub(c.artifactsPrunedAt) < artifactPruneEvery {
+	now, due := c.pruneDue(&c.artifactsPrunedAt, artifactPruneEvery)
+	if !due {
 		return
 	}
-	c.artifactsPrunedAt = now
 	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.RetentionDuration()))
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "artifact prune", "err", err)
-		}
-		return
-	}
-	if n > 0 {
-		c.log.InfoContext(ctx, "artifacts pruned", "artifacts", n)
-	}
+	c.logPrune(ctx, "artifact prune", "artifacts pruned", "artifacts", int64(n), err)
 }
 
 func (c *Controller) pruneArtifactsBefore(ctx context.Context, cutoff time.Time) (int, error) {

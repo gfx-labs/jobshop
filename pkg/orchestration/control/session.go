@@ -714,17 +714,9 @@ func (r *runner) requestRestart(now bool) {
 	r.mu.Lock()
 	r.restartPending = true
 	r.mu.Unlock()
-	signalRunner(r.restartWake)
+	notify(r.restartWake)
 	if now {
-		signalRunner(r.restartNow)
-	}
-}
-
-// A pending wake already makes the runner check for new work or a restart.
-func signalRunner(ch chan<- struct{}) {
-	select {
-	case ch <- struct{}{}:
-	default:
+		notify(r.restartNow)
 	}
 }
 

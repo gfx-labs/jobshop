@@ -977,7 +977,7 @@ func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams
 	if !r.inTurn.Load() {
 		return rpc.SessionCancelResult{ID: p.ID}, nil
 	}
-	signalRunner(r.cancelNow)
+	notify(r.cancelNow)
 	c.log.InfoContext(ctx, "session cancel requested", "session", p.ID)
 	return rpc.SessionCancelResult{ID: p.ID, Cancelled: true}, nil
 }

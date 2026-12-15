@@ -352,7 +352,7 @@ func (c *Controller) wakeRunner(id string) {
 	r := c.runners[id]
 	c.mu.Unlock()
 	if r != nil {
-		signalRunner(r.restartWake)
+		notify(r.restartWake)
 	}
 }
 
