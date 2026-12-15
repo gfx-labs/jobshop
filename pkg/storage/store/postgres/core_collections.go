@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
@@ -23,9 +22,6 @@ func (s *Store) DB() *sql.DB { return s.db }
 // readDB is the read-only pool, for collection reads outside a
 // transaction.
 func (s *Store) readDB() *sql.DB { return s.rdb }
-
-// Now is the store's clock.
-func (s *Store) Now() time.Time { return s.now() }
 
 // writeTx runs fn in a serializable write transaction, rerunning it
 // when it loses a race, as the ticket writes do.

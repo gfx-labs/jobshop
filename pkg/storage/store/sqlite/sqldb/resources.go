@@ -3,6 +3,8 @@ package sqldb
 import (
 	"context"
 
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
+
 	"github.com/georgysavva/scany/v2/sqlscan"
 )
 
@@ -12,11 +14,7 @@ ON CONFLICT DO NOTHING
 `
 
 // AddTicketResourceParams are the arguments of AddTicketResource.
-type AddTicketResourceParams struct {
-	TicketID string
-	Rkey     string
-	Rname    string
-}
+type AddTicketResourceParams = ticketstore.AddTicketResourceParams
 
 // AddTicketResource runs the AddTicketResource query.
 func (q *Queries) AddTicketResource(ctx context.Context, arg AddTicketResourceParams) error {
@@ -60,10 +58,7 @@ DELETE FROM resource_slots WHERE pool = $1 AND id = $2
 `
 
 // DeleteSlotParams are the arguments of DeleteSlot.
-type DeleteSlotParams struct {
-	Pool string
-	ID   string
-}
+type DeleteSlotParams = ticketstore.DeleteSlotParams
 
 // DeleteSlot runs the DeleteSlot query.
 func (q *Queries) DeleteSlot(ctx context.Context, arg DeleteSlotParams) error {
@@ -76,10 +71,7 @@ SELECT pool, id, state, env, ticket, fence, removing, updated_at FROM resource_s
 `
 
 // GetSlotParams are the arguments of GetSlot.
-type GetSlotParams struct {
-	Pool string
-	ID   string
-}
+type GetSlotParams = ticketstore.GetSlotParams
 
 // GetSlot runs the GetSlot query.
 func (q *Queries) GetSlot(ctx context.Context, arg GetSlotParams) (ResourceSlot, error) {
@@ -103,10 +95,7 @@ INSERT INTO resource_caps (name, capacity) VALUES ($1, $2)
 `
 
 // InsertResourceCapParams are the arguments of InsertResourceCap.
-type InsertResourceCapParams struct {
-	Name     string
-	Capacity int64
-}
+type InsertResourceCapParams = ticketstore.InsertResourceCapParams
 
 // InsertResourceCap runs the InsertResourceCap query.
 func (q *Queries) InsertResourceCap(ctx context.Context, arg InsertResourceCapParams) error {
@@ -129,12 +118,7 @@ INSERT INTO resource_slots (pool, id, state, env, updated_at) VALUES ($1, $2, 'r
 `
 
 // InsertSlotParams are the arguments of InsertSlot.
-type InsertSlotParams struct {
-	Pool      string
-	ID        string
-	Env       string
-	UpdatedAt int64
-}
+type InsertSlotParams = ticketstore.InsertSlotParams
 
 // InsertSlot runs the InsertSlot query.
 func (q *Queries) InsertSlot(ctx context.Context, arg InsertSlotParams) error {
@@ -181,10 +165,7 @@ WHERE t.status = 'open' AND r.rkey = CAST($1 AS TEXT)
 `
 
 // ProviderDemandRow is one row of ProviderDemand.
-type ProviderDemandRow struct {
-	Waiting int64
-	Oldest  int64
-}
+type ProviderDemandRow = ticketstore.ProviderDemandRow
 
 // ProviderDemand runs the ProviderDemand query. ProviderDemand is the waiting side of a provider's demand (#407): open
 // tickets naming it and the oldest one's created_at.
@@ -254,10 +235,7 @@ ORDER BY r.rkey
 `
 
 // ResourceUseRow is one row of ResourceUse.
-type ResourceUseRow struct {
-	Rkey string
-	Held int64
-}
+type ResourceUseRow = ticketstore.ResourceUseRow
 
 // ResourceUse counts in-progress tickets per resource key (#400).
 func (q *Queries) ResourceUse(ctx context.Context) ([]ResourceUseRow, error) {
@@ -282,10 +260,7 @@ ORDER BY r.rkey, t.priority, t.created_at, t.id
 `
 
 // ResourceWaitersRow is one row of ResourceWaiters.
-type ResourceWaitersRow struct {
-	ID   string
-	Rkey string
-}
+type ResourceWaitersRow = ticketstore.ResourceWaitersRow
 
 // ResourceWaiters runs the ResourceWaiters query. ResourceWaiters lists open, unblocked, non-deferred tickets per
 // resource key they name, in claim order (#408). The caller keeps the
@@ -307,10 +282,7 @@ ORDER BY r.rkey
 `
 
 // ResourceWaitingRow is one row of ResourceWaiting.
-type ResourceWaitingRow struct {
-	Rkey    string
-	Waiting int64
-}
+type ResourceWaitingRow = ticketstore.ResourceWaitingRow
 
 // ResourceWaiting counts open tickets per resource key (#400).
 func (q *Queries) ResourceWaiting(ctx context.Context) ([]ResourceWaitingRow, error) {
@@ -331,12 +303,7 @@ RETURNING pool, id, state, env, ticket, fence, removing, updated_at
 `
 
 // TakeSlotParams are the arguments of TakeSlot.
-type TakeSlotParams struct {
-	Ticket    string
-	Fence     int64
-	UpdatedAt int64
-	Pool      string
-}
+type TakeSlotParams = ticketstore.TakeSlotParams
 
 // TakeSlot holds pool's longest-idle ready slot for a claim (#407).
 func (q *Queries) TakeSlot(ctx context.Context, arg TakeSlotParams) (ResourceSlot, error) {
@@ -385,16 +352,7 @@ WHERE pool = $7 AND id = $8
 `
 
 // UpdateSlotParams are the arguments of UpdateSlot.
-type UpdateSlotParams struct {
-	State     string
-	Env       string
-	Ticket    string
-	Fence     int64
-	Removing  int64
-	UpdatedAt int64
-	Pool      string
-	ID        string
-}
+type UpdateSlotParams = ticketstore.UpdateSlotParams
 
 // UpdateSlot runs the UpdateSlot query.
 func (q *Queries) UpdateSlot(ctx context.Context, arg UpdateSlotParams) error {

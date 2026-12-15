@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
+
 	"github.com/nullism/bqb"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -276,7 +278,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		// for the small bounded result. Keep broad and unbounded lists on
 		// the single pass, and keep using the ordered index for meta lists.
 		recent := bqb.New("SELECT t.id, t.created_at FROM tickets t ? ORDER BY "+by+
-			" LIMIT CAST(? AS BIGINT)", w, limit(f.Limit))
+			" LIMIT CAST(? AS BIGINT)", w, ticketstore.Limit(f.Limit))
 		return bqb.New("WITH recent AS MATERIALIZED (?) SELECT "+ticketCols+
 			" FROM recent r CROSS JOIN tickets t ON t.id = r.id ORDER BY r.created_at DESC, r.id DESC", recent), nil
 	}
@@ -285,7 +287,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	if f.Limit >= 0 {
 		// CAST keeps the statement text the same for every limit: a bare
 		// bound LIMIT makes SQLite re-prepare a cached statement (#433).
-		q.Space("LIMIT CAST(? AS BIGINT)", limit(f.Limit))
+		q.Space("LIMIT CAST(? AS BIGINT)", ticketstore.Limit(f.Limit))
 	}
 	return q, nil
 }
@@ -375,7 +377,7 @@ func (s *Store) queryTickets(ctx context.Context, d sqldb.DBTX, q *bqb.Query) ([
 
 // List returns tickets matching f in f.Order.
 func (s *Store) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	q, err := listQuery(f, ns(s.now()))
+	q, err := listQuery(f, ns(s.Now()))
 	if err != nil {
 		return nil, err
 	}
@@ -383,13 +385,13 @@ func (s *Store) List(ctx context.Context, f store.Filter) ([]domain.Ticket, erro
 	if err != nil {
 		return nil, err
 	}
-	return s.withLabels(ctx, s.rq, toTickets(rows))
+	return s.ListRows(ctx, rows)
 }
 
 // claimCandidate reads ClaimNext's candidate in tx; sql.ErrNoRows means
 // none.
 func (s *Store) claimCandidate(ctx context.Context, tx *sql.Tx, req store.ClaimNext) (string, error) {
-	rows, err := s.queryTickets(ctx, tx, candidateQuery(req, ns(s.now())))
+	rows, err := s.queryTickets(ctx, tx, candidateQuery(req, ns(s.Now())))
 	if err != nil {
 		return "", err
 	}

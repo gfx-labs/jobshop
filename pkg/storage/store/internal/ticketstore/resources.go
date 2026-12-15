@@ -1,4 +1,4 @@
-package postgres
+package ticketstore
 
 import (
 	"context"
@@ -7,14 +7,13 @@ import (
 	"slices"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	sqldb "github.com/gfx-labs/jobshop/pkg/storage/store/postgres/pgdb"
 )
 
 // SetResources replaces the resource capacities and provider names in
 // one transaction.
-func (s *Store) SetResources(ctx context.Context, r domain.ResourceConfig) error {
+func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) error {
 	caps := r.Caps
-	return s.tx(ctx, func(q *sqldb.Queries) error {
+	return s.tx(ctx, func(q Queries) error {
 		if err := setProviders(ctx, q, r.Providers); err != nil {
 			return err
 		}
@@ -26,7 +25,7 @@ func (s *Store) SetResources(ctx context.Context, r domain.ResourceConfig) error
 			if n <= 0 {
 				return fmt.Errorf("%w: resource %s: capacity must be > 0", domain.ErrInvalid, name)
 			}
-			if err := q.InsertResourceCap(ctx, sqldb.InsertResourceCapParams{Name: name, Capacity: int64(n)}); err != nil {
+			if err := q.InsertResourceCap(ctx, InsertResourceCapParams{Name: name, Capacity: int64(n)}); err != nil {
 				return err
 			}
 		}
@@ -36,7 +35,7 @@ func (s *Store) SetResources(ctx context.Context, r domain.ResourceConfig) error
 
 // Resources reports key use, resource waits and slots (pool's only when
 // pool is set, with its demand).
-func (s *Store) Resources(ctx context.Context, pool string) (domain.ResourceReport, error) {
+func (s *Core) Resources(ctx context.Context, pool string) (domain.ResourceReport, error) {
 	var r domain.ResourceReport
 	use, err := s.resourceUse(ctx)
 	if err != nil {
@@ -58,8 +57,8 @@ func (s *Store) Resources(ctx context.Context, pool string) (domain.ResourceRepo
 }
 
 // resourceUse reports every key held or waited on, with its capacity.
-func (s *Store) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
-	caps, err := s.rq.ResourceCaps(ctx)
+func (s *Core) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
+	caps, err := s.engine.Reader.ResourceCaps(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -67,11 +66,11 @@ func (s *Store) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
 	for _, c := range caps {
 		capOf[c.Name] = int(c.Capacity)
 	}
-	use, err := s.rq.ResourceUse(ctx)
+	use, err := s.engine.Reader.ResourceUse(ctx)
 	if err != nil {
 		return nil, err
 	}
-	wait, err := s.rq.ResourceWaiting(ctx)
+	wait, err := s.engine.Reader.ResourceWaiting(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +103,7 @@ func (s *Store) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
 // resourceWaits lists tickets waiting on a full resource key, in claim
 // order per key (#408). A ticket naming several full keys is listed under
 // the first.
-func (s *Store) resourceWaits(ctx context.Context, use []domain.ResourceUse) ([]domain.ResourceWait, error) {
+func (s *Core) resourceWaits(ctx context.Context, use []domain.ResourceUse) ([]domain.ResourceWait, error) {
 	full := map[string]domain.ResourceUse{}
 	for _, u := range use {
 		if u.Capacity > 0 && u.Held >= u.Capacity {
@@ -114,7 +113,7 @@ func (s *Store) resourceWaits(ctx context.Context, use []domain.ResourceUse) ([]
 	if len(full) == 0 {
 		return nil, nil
 	}
-	rows, err := s.rq.ResourceWaiters(ctx, ns(s.now()))
+	rows, err := s.engine.Reader.ResourceWaiters(ctx, ns(s.now()))
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,8 @@ package pgdb
 import (
 	"context"
 
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
+
 	"github.com/georgysavva/scany/v2/sqlscan"
 )
 
@@ -17,10 +19,7 @@ SELECT EXISTS (SELECT 1 FROM reach WHERE reach.id = CAST($1 AS TEXT))
 `
 
 // BlockingPathExistsParams are the arguments of BlockingPathExists.
-type BlockingPathExistsParams struct {
-	Target string
-	Start  string
-}
+type BlockingPathExistsParams = ticketstore.BlockingPathExistsParams
 
 // BlockingPathExists runs the BlockingPathExists query. BlockingPathExists reports whether start reaches target through blocking
 // edges. Adding (A blocked on B) would close a cycle if B already reaches A.
@@ -36,11 +35,7 @@ DELETE FROM edges WHERE from_id = $1 AND to_id = $2 AND kind = $3
 `
 
 // DeleteEdgeParams are the arguments of DeleteEdge.
-type DeleteEdgeParams struct {
-	FromID string
-	ToID   string
-	Kind   string
-}
+type DeleteEdgeParams = ticketstore.DeleteEdgeParams
 
 // DeleteEdge runs the DeleteEdge query.
 func (q *Queries) DeleteEdge(ctx context.Context, arg DeleteEdgeParams) (int64, error) {
@@ -56,10 +51,7 @@ DELETE FROM labels WHERE ticket_id = $1 AND label = $2
 `
 
 // DeleteLabelParams are the arguments of DeleteLabel.
-type DeleteLabelParams struct {
-	TicketID string
-	Label    string
-}
+type DeleteLabelParams = ticketstore.DeleteLabelParams
 
 // DeleteLabel runs the DeleteLabel query.
 func (q *Queries) DeleteLabel(ctx context.Context, arg DeleteLabelParams) (int64, error) {
@@ -76,12 +68,7 @@ RETURNING id, ticket_id, author, body, created_at, edited_at, deleted
 `
 
 // InsertCommentParams are the arguments of InsertComment.
-type InsertCommentParams struct {
-	TicketID  string
-	Author    string
-	Body      string
-	CreatedAt int64
-}
+type InsertCommentParams = ticketstore.InsertCommentParams
 
 // InsertComment runs the InsertComment query.
 func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (Comment, error) {
@@ -109,12 +96,7 @@ INSERT INTO edges (from_id, to_id, kind, created_at) VALUES ($1, $2, $3, $4)
 `
 
 // InsertEdgeParams are the arguments of InsertEdge.
-type InsertEdgeParams struct {
-	FromID    string
-	ToID      string
-	Kind      string
-	CreatedAt int64
-}
+type InsertEdgeParams = ticketstore.InsertEdgeParams
 
 // InsertEdge runs the InsertEdge query.
 func (q *Queries) InsertEdge(ctx context.Context, arg InsertEdgeParams) error {
@@ -132,14 +114,7 @@ INSERT INTO history (ticket_id, at, actor, op, revision, diff) VALUES ($1, $2, $
 `
 
 // InsertHistoryParams are the arguments of InsertHistory.
-type InsertHistoryParams struct {
-	TicketID string
-	At       int64
-	Actor    string
-	Op       string
-	Revision int64
-	Diff     string
-}
+type InsertHistoryParams = ticketstore.InsertHistoryParams
 
 // InsertHistory runs the InsertHistory query.
 func (q *Queries) InsertHistory(ctx context.Context, arg InsertHistoryParams) error {
@@ -160,10 +135,7 @@ ON CONFLICT DO NOTHING
 `
 
 // InsertLabelParams are the arguments of InsertLabel.
-type InsertLabelParams struct {
-	TicketID string
-	Label    string
-}
+type InsertLabelParams = ticketstore.InsertLabelParams
 
 // InsertLabel runs the InsertLabel query.
 func (q *Queries) InsertLabel(ctx context.Context, arg InsertLabelParams) (int64, error) {

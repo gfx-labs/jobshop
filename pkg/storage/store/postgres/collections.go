@@ -271,7 +271,7 @@ func (c *collection) Put(ctx context.Context, r store.Record) (rec store.Record,
 			" VALUES (?, ?, ?, CAST(? AS jsonb), 1, '', 0, 0, ?, ?) ON CONFLICT DO NOTHING",
 			c.spec.Name, r.Key, r.State, string(r.Value), ns(at), ns(now)))
 		if err != nil {
-			return c.s.classify(err, c.spec.Name+" "+r.Key)
+			return c.s.Classify(err, c.spec.Name+" "+r.Key)
 		}
 		created = n == 1
 		rec, err = c.one(ctx, tx, c.get(r.Key))
@@ -333,7 +333,7 @@ func (c *collection) Update(ctx context.Context, r store.Record) (rec store.Reco
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.whyNot(ctx, tx, r, now)
 		}
-		return c.s.classify(err, c.spec.Name+" "+r.Key)
+		return c.s.Classify(err, c.spec.Name+" "+r.Key)
 	})
 	return rec, err
 }

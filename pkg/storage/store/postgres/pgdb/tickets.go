@@ -2,7 +2,8 @@ package pgdb
 
 import (
 	"context"
-	"database/sql"
+
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 
 	"github.com/georgysavva/scany/v2/sqlscan"
 )
@@ -12,12 +13,7 @@ INSERT INTO ticket_meta (ticket_id, pack, mkey, value) VALUES ($1, $2, $3, $4)
 `
 
 // AddTicketMetaParams are the arguments of AddTicketMeta.
-type AddTicketMetaParams struct {
-	TicketID string
-	Pack     string
-	Mkey     string
-	Value    string
-}
+type AddTicketMetaParams = ticketstore.AddTicketMetaParams
 
 // AddTicketMeta runs the AddTicketMeta query.
 func (q *Queries) AddTicketMeta(ctx context.Context, arg AddTicketMetaParams) error {
@@ -62,16 +58,7 @@ WHERE tickets.id = $7 AND tickets.revision = $8
 `
 
 // ClaimWriteTicketParams are the arguments of ClaimWriteTicket.
-type ClaimWriteTicketParams struct {
-	Status           string
-	Holder           string
-	LeaseUntil       int64
-	Fence            int64
-	Revision         int64
-	UpdatedAt        int64
-	ID               string
-	ExpectedRevision int64
-}
+type ClaimWriteTicketParams = ticketstore.ClaimWriteTicketParams
 
 // ClaimWriteTicket runs the ClaimWriteTicket query. ClaimWriteTicket is WriteTicket for a claim (#406): the not-blocked
 // check runs in the same statement as the write, so a blocker that
@@ -120,19 +107,7 @@ WHERE id = $9 AND revision = $10
 `
 
 // ExpireWriteTicketParams are the arguments of ExpireWriteTicket.
-type ExpireWriteTicketParams struct {
-	Status           string
-	Resolution       string
-	Holder           string
-	LeaseUntil       int64
-	Fields           string
-	Revision         int64
-	UpdatedAt        int64
-	ClosedAt         int64
-	ID               string
-	ExpectedRevision int64
-	Now              int64
-}
+type ExpireWriteTicketParams = ticketstore.ExpireWriteTicketParams
 
 // ExpireWriteTicket runs the ExpireWriteTicket query. ExpireWriteTicket reopens a ticket only if its lease is still expired
 // at write time (#406). Heartbeat renews a lease without a revision
@@ -223,13 +198,7 @@ WHERE id = $3
 `
 
 // HeartbeatParams are the arguments of Heartbeat.
-type HeartbeatParams struct {
-	LeaseUntil int64
-	Now        int64
-	ID         string
-	Holder     string
-	Fence      int64
-}
+type HeartbeatParams = ticketstore.HeartbeatParams
 
 // Heartbeat renews a lease without a revision bump or history row.
 func (q *Queries) Heartbeat(ctx context.Context, arg HeartbeatParams) (int64, error) {
@@ -274,36 +243,7 @@ INSERT INTO tickets (
 `
 
 // InsertTicketParams are the arguments of InsertTicket.
-type InsertTicketParams struct {
-	ID         string
-	Project    string
-	Kind       string
-	Title      string
-	Body       string
-	Status     string
-	Resolution string
-	Priority   int64
-	Pool       string
-	Holder     string
-	LeaseUntil int64
-	Fence      int64
-	ParentID   sql.NullString
-	DeferUntil int64
-	Ephemeral  int64
-	Fields     string
-	Meta       string
-	Revision   int64
-	CreatedBy  string
-	CreatedAt  int64
-	UpdatedAt  int64
-	ClosedAt   int64
-	FKey       sql.NullString
-	FTo        sql.NullString
-	FState     sql.NullString
-	FWorkflow  sql.NullString
-	FIndex     sql.NullInt64
-	FWaiting   int64
-}
+type InsertTicketParams = ticketstore.InsertTicketParams
 
 // InsertTicket runs the InsertTicket query.
 func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) error {
@@ -345,10 +285,7 @@ UPDATE tickets SET parent_id = $1 WHERE id = $2
 `
 
 // SetParentParams are the arguments of SetParent.
-type SetParentParams struct {
-	ParentID sql.NullString
-	ID       string
-}
+type SetParentParams = ticketstore.SetParentParams
 
 // SetParent runs the SetParent query. SetParent re-parents a ticket (batch adoption, #169). The caller bumps
 // the revision and writes history through mutate.
@@ -384,31 +321,7 @@ WHERE id = $22 AND revision = $23
 `
 
 // WriteTicketParams are the arguments of WriteTicket.
-type WriteTicketParams struct {
-	Title            string
-	Body             string
-	Status           string
-	Resolution       string
-	Priority         int64
-	Pool             string
-	Holder           string
-	LeaseUntil       int64
-	Fence            int64
-	DeferUntil       int64
-	Fields           string
-	FKey             sql.NullString
-	FTo              sql.NullString
-	FState           sql.NullString
-	FWorkflow        sql.NullString
-	FIndex           sql.NullInt64
-	FWaiting         int64
-	Meta             string
-	Revision         int64
-	UpdatedAt        int64
-	ClosedAt         int64
-	ID               string
-	ExpectedRevision int64
-}
+type WriteTicketParams = ticketstore.WriteTicketParams
 
 // WriteTicket stores every mutable column, guarded by the previous revision.
 func (q *Queries) WriteTicket(ctx context.Context, arg WriteTicketParams) (int64, error) {

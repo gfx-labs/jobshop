@@ -1,4 +1,4 @@
-package sqlite
+package ticketstore
 
 import (
 	"context"
@@ -9,13 +9,12 @@ import (
 	"slices"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqldb"
 )
 
 // Provider-owned slots (#407). See store.Slot.
 
 // setProviders replaces the provider resource names.
-func setProviders(ctx context.Context, q *sqldb.Queries, names []string) error {
+func setProviders(ctx context.Context, q Queries, names []string) error {
 	if err := q.DeleteResourceProviders(ctx); err != nil {
 		return err
 	}
@@ -28,7 +27,7 @@ func setProviders(ctx context.Context, q *sqldb.Queries, names []string) error {
 }
 
 // Slot applies one slot event.
-func (s *Store) Slot(ctx context.Context, actor string, e domain.SlotEvent) (domain.Slot, string, error) {
+func (s *Core) Slot(ctx context.Context, actor string, e domain.SlotEvent) (domain.Slot, string, error) {
 	switch e.Op {
 	case domain.SlotAdd:
 		sl, err := s.addSlot(ctx, e.Pool, e.ID, e.Env)
@@ -48,7 +47,7 @@ func (s *Store) Slot(ctx context.Context, actor string, e domain.SlotEvent) (dom
 	return domain.Slot{}, "", fmt.Errorf("%w: slot op %q", domain.ErrInvalid, e.Op)
 }
 
-func slotOf(r sqldb.ResourceSlot) domain.Slot {
+func slotOf(r ResourceSlot) domain.Slot {
 	sl := domain.Slot{
 		Pool: r.Pool, ID: r.ID, State: r.State, Ticket: r.Ticket, Fence: r.Fence,
 		Removing: r.Removing != 0, UpdatedAt: fromNS(r.UpdatedAt),
@@ -64,16 +63,16 @@ func checkSlot(pool, id string) error {
 	return nil
 }
 
-func (s *Store) getSlot(ctx context.Context, q *sqldb.Queries, pool, id string) (sqldb.ResourceSlot, error) {
-	r, err := q.GetSlot(ctx, sqldb.GetSlotParams{Pool: pool, ID: id})
+func (s *Core) getSlot(ctx context.Context, q Queries, pool, id string) (ResourceSlot, error) {
+	r, err := q.GetSlot(ctx, GetSlotParams{Pool: pool, ID: id})
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("%w: slot %s/%s", domain.ErrNotFound, pool, id)
 	}
 	return r, err
 }
 
-func (s *Store) writeSlot(ctx context.Context, q *sqldb.Queries, r sqldb.ResourceSlot) error {
-	return q.UpdateSlot(ctx, sqldb.UpdateSlotParams{
+func (s *Core) writeSlot(ctx context.Context, q Queries, r ResourceSlot) error {
+	return q.UpdateSlot(ctx, UpdateSlotParams{
 		State: r.State, Env: r.Env, Ticket: r.Ticket, Fence: r.Fence, Removing: r.Removing,
 		UpdatedAt: ns(s.now()), Pool: r.Pool, ID: r.ID,
 	})
@@ -81,7 +80,7 @@ func (s *Store) writeSlot(ctx context.Context, q *sqldb.Queries, r sqldb.Resourc
 
 // addSlot adds a ready slot or updates a known one's env. A gone slot,
 // or one marked removing, is back in service.
-func (s *Store) addSlot(ctx context.Context, pool, id string, env map[string]string) (out domain.Slot, err error) {
+func (s *Core) addSlot(ctx context.Context, pool, id string, env map[string]string) (out domain.Slot, err error) {
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
@@ -92,11 +91,11 @@ func (s *Store) addSlot(ctx context.Context, pool, id string, env map[string]str
 	if err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q *sqldb.Queries) error {
+	err = s.tx(ctx, func(q Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
-			if err := q.InsertSlot(ctx, sqldb.InsertSlotParams{Pool: pool, ID: id, Env: string(b), UpdatedAt: ns(s.now())}); err != nil {
+			if err := q.InsertSlot(ctx, InsertSlotParams{Pool: pool, ID: id, Env: string(b), UpdatedAt: ns(s.now())}); err != nil {
 				return err
 			}
 		case err != nil:
@@ -119,11 +118,11 @@ func (s *Store) addSlot(ctx context.Context, pool, id string, env map[string]str
 
 // removeSlot deletes a slot that no claim holds; a held or releasing
 // one is marked removing and deleted when its claim ends.
-func (s *Store) removeSlot(ctx context.Context, pool, id string) (out domain.Slot, err error) {
+func (s *Core) removeSlot(ctx context.Context, pool, id string) (out domain.Slot, err error) {
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q *sqldb.Queries) error {
+	err = s.tx(ctx, func(q Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -135,7 +134,7 @@ func (s *Store) removeSlot(ctx context.Context, pool, id string) (out domain.Slo
 		}
 		out = slotOf(r)
 		out.State = domain.SlotGone
-		return q.DeleteSlot(ctx, sqldb.DeleteSlotParams{Pool: pool, ID: id})
+		return q.DeleteSlot(ctx, DeleteSlotParams{Pool: pool, ID: id})
 	})
 	return out, err
 }
@@ -143,11 +142,11 @@ func (s *Store) removeSlot(ctx context.Context, pool, id string) (out domain.Slo
 // slotUnhealthy marks a slot gone. If a live claim holds it, the ticket
 // is reopened in the same transaction without counting a step failure:
 // the infrastructure failed, not the work.
-func (s *Store) slotUnhealthy(ctx context.Context, actor, pool, id, reason string) (out domain.Slot, reopened string, err error) {
+func (s *Core) slotUnhealthy(ctx context.Context, actor, pool, id, reason string) (out domain.Slot, reopened string, err error) {
 	if err := checkSlot(pool, id); err != nil {
 		return out, "", err
 	}
-	err = s.tx(ctx, func(q *sqldb.Queries) error {
+	err = s.tx(ctx, func(q Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -175,7 +174,7 @@ func (s *Store) slotUnhealthy(ctx context.Context, actor, pool, id, reason strin
 		if r.Removing != 0 {
 			out = slotOf(r)
 			out.State = domain.SlotGone
-			return q.DeleteSlot(ctx, sqldb.DeleteSlotParams{Pool: pool, ID: id})
+			return q.DeleteSlot(ctx, DeleteSlotParams{Pool: pool, ID: id})
 		}
 		r.State, r.Ticket, r.Fence = domain.SlotGone, "", 0
 		out = slotOf(r)
@@ -187,11 +186,11 @@ func (s *Store) slotUnhealthy(ctx context.Context, actor, pool, id, reason strin
 // slotHealthFailed marks a ready slot gone after a failed health check
 // (JOB-204). A slot in any other state is returned as it is: a claim
 // took it while the check ran, and the reset after that claim checks it.
-func (s *Store) slotHealthFailed(ctx context.Context, pool, id string) (out domain.Slot, err error) {
+func (s *Core) slotHealthFailed(ctx context.Context, pool, id string) (out domain.Slot, err error) {
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q *sqldb.Queries) error {
+	err = s.tx(ctx, func(q Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -208,8 +207,8 @@ func (s *Store) slotHealthFailed(ctx context.Context, pool, id string) (out doma
 }
 
 // slots lists every slot, or pool's when set.
-func (s *Store) slots(ctx context.Context, pool string) ([]domain.Slot, error) {
-	rs, err := s.rq.ListSlots(ctx)
+func (s *Core) slots(ctx context.Context, pool string) ([]domain.Slot, error) {
+	rs, err := s.engine.Reader.ListSlots(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -226,8 +225,8 @@ func (s *Store) slots(ctx context.Context, pool string) ([]domain.Slot, error) {
 // returns all releasing slots. A claim can end on many paths (close,
 // release, lease expiry, dead holder); reading the ticket here covers
 // all of them without a hook in each.
-func (s *Store) ReleaseSlots(ctx context.Context) (out []domain.Slot, err error) {
-	err = s.tx(ctx, func(q *sqldb.Queries) error {
+func (s *Core) ReleaseSlots(ctx context.Context) (out []domain.Slot, err error) {
+	err = s.tx(ctx, func(q Queries) error {
 		out = nil // tx may rerun this after a lost write race
 		if err := q.MarkSlotsReleasing(ctx, ns(s.now())); err != nil {
 			return err
@@ -247,11 +246,11 @@ func (s *Store) ReleaseSlots(ctx context.Context) (out []domain.Slot, err error)
 }
 
 // slotReset records the provider's reset of a releasing slot.
-func (s *Store) slotReset(ctx context.Context, pool, id string, ok bool) (out domain.Slot, err error) {
+func (s *Core) slotReset(ctx context.Context, pool, id string, ok bool) (out domain.Slot, err error) {
 	if err := checkSlot(pool, id); err != nil {
 		return out, err
 	}
-	err = s.tx(ctx, func(q *sqldb.Queries) error {
+	err = s.tx(ctx, func(q Queries) error {
 		r, err := s.getSlot(ctx, q, pool, id)
 		if err != nil {
 			return err
@@ -262,7 +261,7 @@ func (s *Store) slotReset(ctx context.Context, pool, id string, ok bool) (out do
 		if r.Removing != 0 {
 			out = slotOf(r)
 			out.State = domain.SlotGone
-			return q.DeleteSlot(ctx, sqldb.DeleteSlotParams{Pool: pool, ID: id})
+			return q.DeleteSlot(ctx, DeleteSlotParams{Pool: pool, ID: id})
 		}
 		r.Ticket, r.Fence = "", 0
 		r.State = domain.SlotGone
@@ -276,9 +275,9 @@ func (s *Store) slotReset(ctx context.Context, pool, id string, ok bool) (out do
 }
 
 // slotDemand reports a provider resource's demand from its slots.
-func (s *Store) slotDemand(ctx context.Context, pool string, slots []domain.Slot) (domain.SlotDemand, error) {
+func (s *Core) slotDemand(ctx context.Context, pool string, slots []domain.Slot) (domain.SlotDemand, error) {
 	var d domain.SlotDemand
-	w, err := s.rq.ProviderDemand(ctx, pool)
+	w, err := s.engine.Reader.ProviderDemand(ctx, pool)
 	if err != nil {
 		return d, err
 	}
@@ -298,13 +297,13 @@ func (s *Store) slotDemand(ctx context.Context, pool string, slots []domain.Slot
 // takeSlots holds one ready slot of each provider resource t needs, in
 // the claim transaction. No ready slot is a conflict: another claimer
 // took the last one, and the transaction rolls back.
-func (s *Store) takeSlots(ctx context.Context, q *sqldb.Queries, t domain.Ticket) error {
+func (s *Core) takeSlots(ctx context.Context, q Queries, t domain.Ticket) error {
 	names, err := q.TicketProviderResources(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	for _, n := range names {
-		_, err := q.TakeSlot(ctx, sqldb.TakeSlotParams{Ticket: t.ID, Fence: t.Fence, UpdatedAt: ns(s.now()), Pool: n})
+		_, err := q.TakeSlot(ctx, TakeSlotParams{Ticket: t.ID, Fence: t.Fence, UpdatedAt: ns(s.now()), Pool: n})
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %s: no ready %s slot", domain.ErrConflict, t.ID, n)
 		}

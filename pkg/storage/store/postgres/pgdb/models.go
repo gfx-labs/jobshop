@@ -1,147 +1,47 @@
 package pgdb
 
 import (
-	"database/sql"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
 // Comment is a row of the comment table.
-type Comment struct {
-	ID        int64
-	TicketID  string
-	Author    string
-	Body      string
-	CreatedAt int64
-	EditedAt  int64
-	Deleted   int64
-}
+type Comment = ticketstore.Comment
 
 // Edge is a row of the edge table.
-type Edge struct {
-	FromID    string
-	ToID      string
-	Kind      string
-	CreatedAt int64
-}
+type Edge = ticketstore.Edge
 
 // FtsJournal is a row of the ftsjournal table.
-type FtsJournal struct {
-	Key  string
-	Body string
-}
+type FtsJournal = ticketstore.FtsJournal
 
 // FtsLearning is a row of the ftslearning table.
-type FtsLearning struct {
-	Key  string
-	Body string
-}
+type FtsLearning = ticketstore.FtsLearning
 
 // History is a row of the history table.
-type History struct {
-	Seq      int64
-	TicketID string
-	At       int64
-	Actor    string
-	Op       string
-	Revision int64
-	Diff     string
-}
+type History = ticketstore.History
 
 // Label is a row of the label table.
-type Label struct {
-	TicketID string
-	Label    string
-}
+type Label = ticketstore.Label
 
 // Recall is a row of the recall table.
-type Recall struct {
-	Body     string
-	Kind     string
-	Ref      string
-	TicketID string
-	Project  string
-	At       string
-}
+type Recall = ticketstore.Recall
 
 // Record is a row of the record table.
-type Record struct {
-	Collection string
-	Key        string
-	State      string
-	Value      string
-	Revision   int64
-	Holder     string
-	LeaseUntil int64
-	Attempts   int64
-	CreatedAt  int64
-	UpdatedAt  int64
-}
+type Record = ticketstore.Record
 
 // ResourceCap is a row of the resourcecap table.
-type ResourceCap struct {
-	Name     string
-	Capacity int64
-}
+type ResourceCap = ticketstore.ResourceCap
 
 // ResourceProvider is a row of the resourceprovider table.
-type ResourceProvider struct {
-	Name string
-}
+type ResourceProvider = ticketstore.ResourceProvider
 
 // ResourceSlot is a row of the resourceslot table.
-type ResourceSlot struct {
-	Pool      string
-	ID        string
-	State     string
-	Env       string
-	Ticket    string
-	Fence     int64
-	Removing  int64
-	UpdatedAt int64
-}
+type ResourceSlot = ticketstore.ResourceSlot
 
 // Ticket is a row of the ticket table.
-type Ticket struct {
-	ID         string
-	Project    string
-	Kind       string
-	Title      string
-	Body       string
-	Status     string
-	Resolution string
-	Priority   int64
-	Pool       string
-	Holder     string
-	LeaseUntil int64
-	Fence      int64
-	ParentID   sql.NullString
-	DeferUntil int64
-	Ephemeral  int64
-	Fields     string
-	Meta       string
-	Revision   int64
-	CreatedBy  string
-	CreatedAt  int64
-	UpdatedAt  int64
-	ClosedAt   int64
-	FKey       sql.NullString
-	FTo        sql.NullString
-	FState     sql.NullString
-	FWorkflow  sql.NullString
-	FIndex     sql.NullInt64
-	FWaiting   int64
-}
+type Ticket = ticketstore.Ticket
 
 // TicketMetum is a row of the ticketmetum table.
-type TicketMetum struct {
-	TicketID string
-	Pack     string
-	Mkey     string
-	Value    string
-}
+type TicketMetum = ticketstore.TicketMetum
 
 // TicketResource is a row of the ticketresource table.
-type TicketResource struct {
-	TicketID string
-	Rkey     string
-	Rname    string
-}
+type TicketResource = ticketstore.TicketResource
