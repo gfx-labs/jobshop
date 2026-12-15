@@ -44,12 +44,7 @@ func newHub(size int) *hub {
 }
 
 // kick is the store's OnCommit. It never blocks.
-func (h *hub) kick() {
-	select {
-	case h.wake <- struct{}{}:
-	default:
-	}
-}
+func (h *hub) kick() { notify(h.wake) }
 
 // add registers a subscriber and returns the last published seq: events
 // after it arrive on the channel, earlier ones come from replay.
