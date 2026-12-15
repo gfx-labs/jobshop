@@ -310,55 +310,56 @@ func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
 	c.log.InfoContext(ctx, "batch state", "batch", batchID, "key", f.Key, "state", state)
 }
 
-// batchState computes the state from the member runs. cur is the stored
-// state: a batch that left open does not return to it (a resumed step is
-// open again, but the batch has been running).
+// batchProgress folds member runs in order so we stop reading steps once activity is known.
+type batchProgress struct {
+	members, done       int
+	started, needsHuman bool
+}
+
+func (b batchProgress) decision(cur string) string {
+	switch {
+	case b.members == 0:
+		return cur
+	case b.done == b.members:
+		return domain.BatchDone
+	case b.needsHuman:
+		return domain.BatchNeedsHuman
+	case b.started:
+		return domain.BatchRunning
+	default:
+		return domain.BatchOpen
+	}
+}
+
 func (c *Controller) batchState(ctx context.Context, cur string, kids []domain.Ticket) (string, error) {
-	members, done, needsHuman, started := 0, 0, false, cur != domain.BatchOpen
+	progress := batchProgress{started: cur != domain.BatchOpen}
 	for _, k := range kids {
 		if k.Kind != domain.KindRun {
 			continue
 		}
-		members++
 		rf, err := domain.DecodeFields[domain.RunFields](k)
 		if err != nil {
 			return "", err
 		}
-		switch {
-		case k.Status == domain.StatusClosed && rf.State == domain.RunDone:
-			done++
-			started = true
-			continue
-		case k.Status == domain.StatusClosed:
-			return domain.BatchFailed, nil
-		case rf.State == domain.RunNeedsHuman:
-			needsHuman = true
-		}
-		if started {
-			continue
-		}
-		steps, err := store.Children(ctx, c.store, k.ID)
-		if err != nil {
-			return "", err
-		}
-		for _, s := range steps {
-			if s.Status != domain.StatusOpen || s.Holder != "" {
-				started = true
-				break
+		progress.members++
+		if k.Status == domain.StatusClosed {
+			if rf.State != domain.RunDone {
+				return domain.BatchFailed, nil
 			}
+			progress.done++
+			progress.started = true
+		} else if rf.State == domain.RunNeedsHuman {
+			progress.needsHuman = true
+		}
+		if !progress.started {
+			steps, err := store.Children(ctx, c.store, k.ID)
+			if err != nil {
+				return "", err
+			}
+			progress.started = slices.ContainsFunc(steps, func(s domain.Ticket) bool { return s.Status != domain.StatusOpen || s.Holder != "" })
 		}
 	}
-	switch {
-	case members == 0:
-		return cur, nil
-	case done == members:
-		return domain.BatchDone, nil
-	case needsHuman:
-		return domain.BatchNeedsHuman, nil
-	case started:
-		return domain.BatchRunning, nil
-	}
-	return domain.BatchOpen, nil
+	return progress.decision(cur), nil
 }
 
 // runBatchEvent derives the state of the batch a run belongs to, if any.

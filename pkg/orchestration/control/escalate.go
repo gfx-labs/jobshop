@@ -81,11 +81,10 @@ func (c *Controller) checkRunState(ctx context.Context, cfg *config.Config, runI
 	if err != nil {
 		return run
 	}
-	unfinished := func(s domain.Ticket) bool { return !domain.StepFinished(s) }
-	switch {
-	case f.State == domain.RunNeedsHuman, f.State == domain.RunRunning && slices.ContainsFunc(steps, domain.StepExhausted):
+	switch runDecision(f, steps) {
+	case domain.RunNeedsHuman:
 		c.escalateRun(ctx, cfg, runID)
-	case f.State == domain.RunRunning && f.Automation == nil && len(steps) > 0 && !slices.ContainsFunc(steps, unfinished):
+	case domain.RunDone:
 		c.completeRun(ctx, runID)
 	}
 	return run
@@ -96,12 +95,8 @@ func (c *Controller) checkRunState(ctx context.Context, cfg *config.Config, runI
 func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID string) bool {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
-	run, err := c.store.Get(ctx, runID)
+	run, f, err := c.loadRun(ctx, runID)
 	if err != nil || run.Kind != domain.KindRun || run.Status == domain.StatusClosed {
-		return false
-	}
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	if err != nil {
 		return false
 	}
 	if f.State == domain.RunNeedsHuman {

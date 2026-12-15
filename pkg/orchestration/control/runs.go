@@ -830,13 +830,8 @@ func (c *Controller) completeRun(ctx context.Context, runID string) {
 		return
 	}
 	steps, err := store.Children(ctx, c.store, runID)
-	if err != nil || len(steps) == 0 {
+	if err != nil || runDecision(f, steps) != domain.RunDone {
 		return
-	}
-	for _, s := range steps {
-		if !domain.StepFinished(s) {
-			return
-		}
 	}
 	if _, err := c.setRunState(ctx, "controller", t, f, domain.RunDone, "done"); err != nil {
 		c.log.ErrorContext(ctx, "complete run", "run", runID, "err", err)
@@ -898,17 +893,29 @@ func runNeedsCheck(run domain.Ticket, steps []domain.Ticket) bool {
 	if err != nil || f.State != domain.RunRunning {
 		return true // includes needs_human runs whose escalation may be missing
 	}
-	allFinished := len(steps) > 0
-	for _, s := range steps {
-		if domain.StepExhausted(s) || (s.Status != domain.StatusClosed && s.DeferUntil.Equal(gateHold)) {
-			return true
-		}
-		if s.Kind == domain.KindStep && s.Status == domain.StatusOpen {
-			if sf, err := domain.DecodeFields[domain.StepFields](s); err == nil && sf.Failures > 0 && sf.RetryPool != "" && s.Pool != sf.RetryPool {
-				return true
-			}
-		}
-		allFinished = allFinished && domain.StepFinished(s)
+	return runDecision(f, steps) != "" || slices.ContainsFunc(steps, func(s domain.Ticket) bool {
+		return (s.Status != domain.StatusClosed && s.DeferUntil.Equal(gateHold)) || retryAttempt(s) > 0
+	})
+}
+
+// runDecision is shared by the sweep snapshot and the synchronous step path.
+// An empty decision leaves the run alone. Hooks own automated completion.
+func runDecision(f domain.RunFields, steps []domain.Ticket) string {
+	if f.State == domain.RunNeedsHuman {
+		return domain.RunNeedsHuman
 	}
-	return f.Automation == nil && allFinished
+	if f.State != domain.RunRunning {
+		return ""
+	}
+	finished := len(steps) > 0 && f.Automation == nil
+	for _, step := range steps {
+		if domain.StepExhausted(step) {
+			return domain.RunNeedsHuman
+		}
+		finished = finished && domain.StepFinished(step)
+	}
+	if finished {
+		return domain.RunDone
+	}
+	return ""
 }
