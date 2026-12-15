@@ -72,6 +72,7 @@ func rules() []Rule {
 				"./pkg/orchestration/activity", "./pkg/orchestration/scaleplan",
 				"./pkg/orchestration/slotprovider", "./pkg/orchestration/ticketview", "./pkg/orchestration/status",
 				"./pkg/orchestration/prcheck", "./pkg/orchestration/tickprobe", "./pkg/orchestration/offpass",
+				"./pkg/orchestration/knowledgesvc",
 			},
 			To: []string{"./pkg/execution/session", "./pkg/execution/sandbox"},
 		},

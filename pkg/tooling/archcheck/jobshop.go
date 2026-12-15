@@ -141,6 +141,7 @@ func owners() []Owner {
 		// orchestration
 		{Pkg: "./pkg/orchestration/controlapi", Target: "orchestration/controlapi", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/hooksvc", Target: "orchestration/hooksvc", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/knowledgesvc", Target: "orchestration/knowledgesvc", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/poolservice", Target: "orchestration/poolservice", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/runservice", Target: "orchestration/runservice", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/runtime", Target: "orchestration/runtime", Family: "orchestration", Child: "-"},

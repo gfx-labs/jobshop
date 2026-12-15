@@ -41,7 +41,7 @@ flowchart TD
 | Queries and schema | [SQLite](../pkg/storage/store/sqlite) or [Postgres](../pkg/storage/store/postgres). Each has handwritten SQL and its own Goose migrations. |
 | Agents, pools and prompts | [Configuration guide](configuration/README.md), [config](../pkg/config) and [pack](../pkg/pack) |
 | Chat escalation, attention and questions | [conversation](../pkg/conversation) |
-| Learnings and memory edits | [knowledge](../pkg/knowledge) |
+| Learnings and memory edits | [knowledge](../pkg/knowledge) and [knowledgesvc](../pkg/orchestration/knowledgesvc) |
 | GitHub, Linear and credentials | [integrations](../pkg/integrations) |
 | Desk frontend | [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) |
 
@@ -55,7 +55,8 @@ recovery sweeps revisit incomplete work.
 | --- | --- |
 | Lifecycle decisions and capacity | `workflow`, `scaleplan` |
 | Ticket graph, timeline and trace reads | `ticketview` |
-| PR checks and tracker reads | `prcheck`, `activity` |
+| PR checks and tracker reads/writes | `prcheck`, `activity`, `tracker` |
+| Learnings, local memory and expiry | `knowledgesvc` |
 | Chat routing and decision validation | `conversation`, `conversation/attention` |
 | Prompts and turns | `sessionrun` |
 | Launch preparation and worktrees | `execution/session` |

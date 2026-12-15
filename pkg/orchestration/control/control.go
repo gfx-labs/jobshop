@@ -15,6 +15,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -24,13 +25,13 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
-	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/configwatch"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
@@ -40,6 +41,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/writekey"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -78,8 +80,6 @@ type Controller struct {
 	// identity name; see outage.go. Memory only: a restart probes again.
 	outages outage.Tracker
 	cleanup housekeeping.Schedule
-	// learnRefs reads open issues and PRs for learning expiry. Nil means GitHub.
-	learnRefs func(ctx context.Context, cfg *config.Config, repos []string) ([]string, error)
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
@@ -98,11 +98,8 @@ type Controller struct {
 	ticks tickprobe.History
 	// probe gathers the evidence for a slow tick (JOB-212); nil in tests
 	// that build a Controller by hand.
-	probe *tickprobe.Probe
-	// localMemory serializes local memory writes and restores (#592), so
-	// a write's before text is the file it replaced.
-	localMemory knowledge.LocalMemory
-	cgroups     sandbox.Cgroups
+	probe   *tickprobe.Probe
+	cgroups sandbox.Cgroups
 	// minter caches identity tokens (#200).
 	minter *identity.Minter
 	// linearURL is the Linear GraphQL endpoint for identity check; "" is
@@ -388,3 +385,51 @@ func init() {
 		return c.api(), sc.identity()
 	})
 }
+
+func (c *Controller) housekeeping() {
+	work := runtime.Housekeeping{
+		Tracing: c.tracing(), Schedule: &c.cleanup, Now: c.now, Config: c.config,
+		ScanSessions: c.scanSessions, PruneSessions: c.pruneSessions, PruneSync: c.pruneSync,
+		PruneArtifacts: c.pruneArtifacts, ExpireLearnings: c.expireLearnings, CompressJournals: c.maybeCompressJournals,
+		PruneInbox: func(ctx context.Context, before time.Time) (int64, error) {
+			return ingest.InboxPrune(ctx, c.store, before)
+		},
+		PruneWriteKeys: func(ctx context.Context, before time.Time) (int64, error) {
+			return writekey.Prune(ctx, c.store, before)
+		},
+		Maintain: c.store.Maintain,
+	}
+	work.Run(c.ctx)
+}
+
+func (c *Controller) logPrune(ctx context.Context, failure, success, key string, n int64, err error) {
+	runtime.LogPrune(ctx, c.log, failure, success, key, n, err)
+}
+
+// wakePass asks the serve loop for a supervisor pass now, not at the next
+// tick (JOB-193). The channel holds one wake, so wakes that arrive before
+// the loop takes one, or while a pass runs, cost one further pass in all.
+// A controller built by hand in a test has no channel.
+func (c *Controller) wakePass() { notify(c.offWake) }
+
+// A pending notification already schedules a pass. A nil channel disables it.
+func notify(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Controller) tracing() runtime.Tracing {
+	return runtime.Tracing{Tracer: c.tracer, Metrics: c.metrics, Ticks: &c.ticks, Log: c.log, Probe: c.probe}
+}
+
+func (c *Controller) rootSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
+	return c.tracing().RootSpan(ctx, name, attrs...)
+}
+
+func (c *Controller) passStep(ctx context.Context, cfg *config.Config, name string, fn runtime.Step) {
+	c.tracing().PassStep(ctx, cfg, name, fn)
+}
+
+var stepHTTP = stepexec.StepHTTP()
