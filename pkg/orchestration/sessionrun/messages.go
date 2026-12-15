@@ -60,8 +60,8 @@ func Messages(claimed []domain.Ticket, attachDir, sessionDir string) (MessagesPr
 }
 
 // Render returns the visible prompt and a separate model-only context.
-func (batch MessagesPrompt) Render(parts []PromptPart) (text, modelContext string) {
-	text = JoinParts(parts)
+func (batch MessagesPrompt) Render(parts []PromptPart) Prompt {
+	p := Prompt{Text: JoinParts(parts), Attachments: batch.Attachments, Presentation: batch.Presentation}
 	var background []PromptPart
 	for _, part := range parts {
 		if part.Source != "messages" {
@@ -74,8 +74,8 @@ func (batch MessagesPrompt) Render(parts []PromptPart) (text, modelContext strin
 		// A message with context is background for the model: the pool
 		// prompt, rules and the context go in one block the conversation
 		// view does not show, and only the message text stays visible.
-		text = JoinParts(parts[len(parts)-1:])
-		modelContext = JoinParts(append(parts[:len(parts)-1:len(parts)-1], PromptPart{Text: strings.Join(batch.context, "\n\n")}))
+		p.Text = JoinParts(parts[len(parts)-1:])
+		p.Context = JoinParts(append(parts[:len(parts)-1:len(parts)-1], PromptPart{Text: strings.Join(batch.context, "\n\n")}))
 	}
-	return text, modelContext
+	return p
 }

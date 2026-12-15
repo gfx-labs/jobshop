@@ -75,7 +75,6 @@ func (r *runner) inbox(ctx context.Context, interruptOnly bool) []domain.Ticket 
 // delivered before the prompt, so the agent never sees a message as its
 // current ticket. Delivery is at most once: a crash mid-prompt loses it.
 func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) error {
-	defer func() { r.promptAttachments = nil }()
 	var claimed []domain.Ticket
 	attachmentBytes := 0
 	for _, m := range r.inbox(ctx, false) {
@@ -109,12 +108,11 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 	// them; it leads their first message turn (again after a respawn).
 	poolPrompt := r.c.config().Pools[r.pool].Chat() && r.delivered.IsZero()
 	parts := r.useSend(r.c.assemble(ctx, r.turnSpec(turnMessage, nil, poolPrompt), batch.Body))
-	text, modelContext := batch.Render(parts)
-	r.context, r.promptAttachments, r.promptPresentation = modelContext, batch.Attachments, batch.Presentation
+	prompt := batch.Render(parts)
 	r.log.InfoContext(ctx, "delivering messages", "messages", ids(claimed))
 	// A message turn can be interrupted too (a chat user sending a
 	// correction); the interrupting message is then delivered at once.
-	interrupted, err := r.interruptible(ctx, conn, text)
+	interrupted, err := r.interruptible(ctx, conn, prompt)
 	// The turn that took an answer is the asker's reaction (JOB-52).
 	r.c.answerDelivered(ctx, claimed)
 	r.mu.Lock()
@@ -139,7 +137,7 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 // interrupt setting does not allow it (JOB-206) leaves interrupt messages
 // for the delivery after the turn; the setting is read per poll, so a
 // reload applies to a running turn.
-func (r *runner) interruptible(ctx context.Context, conn *acp.ClientSideConnection, text string) (bool, error) {
+func (r *runner) interruptible(ctx context.Context, conn *acp.ClientSideConnection, prompt sessionrun.Prompt) (bool, error) {
 	var interrupted atomic.Bool
 	// A cancel sent before this turn is not for it.
 	select {
@@ -176,7 +174,7 @@ func (r *runner) interruptible(ctx context.Context, conn *acp.ClientSideConnecti
 			}
 		}
 	}()
-	err := r.turn(ctx, conn, text)
+	err := r.turn(ctx, conn, prompt)
 	stop()
 	<-done
 	return interrupted.Load(), err

@@ -99,38 +99,11 @@ type runner struct {
 	jobsSince     time.Time       // reset the grace period for background jobs
 	unclosed      int             // reset; ticket history still bounds repeated releases
 
-	// Per-turn state resets on restart. deliver queues context for the
-	// model only, plus the presentation and attachments for this turn.
-	turnTicket         string
-	turnRules          []string
-	context            string
-	promptAttachments  []acp.ContentBlock
-	promptPresentation *rpc.PromptPresentation
-	lastStop           string // stuck diagnostics together with traffic.Said
+	// Per-turn state resets on restart.
+	turnTicket string
+	turnRules  []string
+	lastStop   string // stuck diagnostics together with traffic.Said
 }
-
-// promptMeta is the session/prompt _meta: the ticket and the prompt rules
-// in the prompt, if any.
-func (r *runner) promptMeta() map[string]any {
-	m := map[string]any{}
-	if r.turnTicket != "" {
-		m[journal.MetaTicket] = r.turnTicket
-	}
-	if len(r.turnRules) > 0 {
-		m[metaRules] = r.turnRules
-	}
-	if r.model != "" {
-		m[journal.MetaModel] = r.model
-	}
-	if r.effort != "" {
-		m[journal.MetaEffort] = r.effort
-	}
-	return m
-}
-
-// metaRules is the session/prompt _meta key listing the prompt rules the
-// prompt carries; the host journals it with the prompt.
-const metaRules = "jobshop/rules"
 
 // newConversation starts an empty ACP session, either the first or a replacement.
 func (r *runner) newConversation(ctx context.Context, conn *acp.ClientSideConnection, cwd string) (acp.NewSessionResponse, error) {
@@ -255,11 +228,6 @@ func (r *runner) takeSeed(ctx context.Context) string {
 	}
 	return s
 }
-
-// providerNetRetries bounds prompt retries after provider transport
-// errors. With the doubling backoff capped at 15x Options.Backoff this is
-// a few minutes in production before the turn fails as before.
-const providerNetRetries = 6
 
 // setBackoff records the end of a rate limit or outage backoff, in memory
 // and (JOB-196) in the session's fields, so a controller restart waits it
@@ -956,7 +924,8 @@ func (r *runner) workTicket(ctx context.Context, conn *acp.ClientSideConnection,
 	}
 	r.turnTicket = t.ID
 	defer func() { r.turnTicket = "" }()
-	interrupted, err := r.interruptible(ctx, conn, slotprovider.Prompt(r.c.slotEnv(ctx, t))+r.ticketPrompt(t, comments))
+	text := slotprovider.Prompt(r.c.slotEnv(ctx, t)) + r.ticketPrompt(t, comments)
+	interrupted, err := r.interruptible(ctx, conn, sessionrun.Prompt{Text: text})
 	if err != nil {
 		return err
 	}
@@ -987,40 +956,27 @@ func (r *runner) project() string {
 }
 
 // turn sends one prompt and waits for the agent to finish it.
-func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text string) error {
-	presentation := r.promptPresentation
-	r.promptPresentation = nil
-	addContext := func(s string) {
-		if presentation != nil {
-			presentation.Context = strings.TrimSpace(presentation.Context + "\n\n" + s)
-		}
+func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, prompt sessionrun.Prompt) error {
+	agent := sessionrun.Agent{
+		Conn: conn, SessionID: r.acpID, SetBackoff: r.setBackoff,
+		Log: r.log, Clock: r.c.clk(), Backoff: r.c.opt.Backoff,
+		Replace: func() (string, error) {
+			r.lifecycle("acp_session_unknown")
+			if err := r.replaceConversation(ctx, conn); err != nil {
+				return "", err
+			}
+			return r.takeSeed(ctx), nil
+		},
 	}
 	timeout := config.Duration(r.c.config().Pools[r.pool].TurnTimeout, defaultTurn)
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	stop := context.AfterFunc(tctx, func() {
-		if ctx.Err() == nil { // turn timeout, not a lost connection
-			_ = conn.Cancel(context.Background(), acp.CancelNotification{SessionId: r.acpID()})
-		}
-	})
+	stop := agent.LimitTurn(ctx, timeout)
 	defer stop()
-	if r.resumed {
+	resumed := r.resumed
+	if resumed {
 		r.resumed = false
 		r.saveOwn("clear recovery note due", func(f *domain.SessionFields) { f.RecoveryDue = false })
-		text = sessionrun.RecoveryNote + "\n\n" + text
-		addContext(sessionrun.RecoveryNote)
 	}
-	// No extra turn: the summary rides on the next prompt or retry.
-	addSeed := func() {
-		if seed := r.takeSeed(ctx); seed != "" {
-			text = seed + "\n\n" + host.SummaryEnd + "\n\n" + text
-			addContext(seed)
-		}
-	}
-	addSeed()
-	// A rate limit is not a crash: keep the session and its claims (the
-	// supervisor keeps heartbeating) and retry the same prompt later.
-	wait := r.c.opt.Backoff
+	summary := r.takeSeed(ctx)
 	var res acp.PromptResponse
 	var err error
 	r.traffic.Reset()
@@ -1039,89 +995,21 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 				telemetry.AttrPool.String(r.pool), telemetry.AttrStopReason.String(r.lastStop)))
 		}
 	}()
-	if c := r.context; c != "" {
-		r.context = ""
-		text = strings.TrimSpace(rpc.ContextOpen + "\n" + c + "\n" + rpc.ContextClose + "\n\n" + text)
+	prompt.Ticket, prompt.Rules = r.turnTicket, r.turnRules
+	prompt.Model, prompt.Effort = r.model, r.effort
+	res, err = agent.Send(ctx, prompt, resumed, summary)
+	if errors.Is(err, sessionrun.ErrAgentStuck) {
+		// Reconnecting would keep the stuck agent. Respawn and retry the claim.
+		r.log.WarnContext(ctx, "agent stuck busy, respawning host", "host_pid", session.HostPid(r.dir))
+		r.lifecycle("agent_stuck_busy")
+		r.c.stopHost(r.dir)
+		return errRefresh
 	}
-	busyRetries, netRetries := 0, 0
-	attachments := r.promptAttachments
-	r.promptAttachments = nil
-	if presentation == nil {
-		presentation = &rpc.PromptPresentation{Version: 1, Context: text}
-	}
-	meta := r.promptMeta()
-	meta[rpc.MetaPresentation] = presentation
-	replaced := false
-prompt:
-	for {
-		res, err = conn.Prompt(context.WithoutCancel(ctx), acp.PromptRequest{
-			SessionId: r.acpID(),
-			Prompt:    append([]acp.ContentBlock{acp.TextBlock(text)}, attachments...),
-			Meta:      meta,
-		})
-		switch {
-		case err == nil || ctx.Err() != nil:
-			break prompt
-		case !replaced && session.UnknownSession(err):
-			// The agent lost the conversation (a restart it did not
-			// reload): continue in a new one on this host, keeping the
-			// claims, instead of restarting the host into the same error.
-			replaced = true
-			r.log.WarnContext(ctx, "agent does not know the ACP session, starting a new conversation", "acp_session", r.acpID(), "err", err)
-			r.lifecycle("acp_session_unknown")
-			if err = r.replaceConversation(ctx, conn); err != nil {
-				if ctx.Err() != nil {
-					return r.dropped(conn)
-				}
-				return err
-			}
-			addSeed()
-			continue
-		case session.AgentBusy(err):
-			if busyRetries == 3 {
-				// Reconnecting keeps the stuck agent. Respawn and retry the claim.
-				r.log.WarnContext(ctx, "agent stuck busy, respawning host", "host_pid", session.HostPid(r.dir))
-				r.lifecycle("agent_stuck_busy")
-				r.c.stopHost(r.dir)
-				return errRefresh
-			}
-			busyRetries++
-			r.log.WarnContext(ctx, "agent still busy with an earlier prompt, cancelling it", "attempt", busyRetries, "err", err)
-			_ = conn.Cancel(context.WithoutCancel(ctx), acp.CancelNotification{SessionId: r.acpID()})
-			select {
-			case <-ctx.Done():
-				return r.dropped(conn)
-			case <-r.c.after(r.c.opt.Backoff):
-			}
-			continue
-		case session.ProviderUnreachable(err):
-			// Only transport retries have a cap, even if the error also
-			// mentions a rate limit (JOB-66).
-			if netRetries == providerNetRetries {
-				break prompt
-			}
-			netRetries++
-			r.log.WarnContext(ctx, "provider unreachable, backing off", "attempt", netRetries, "wait", wait, "err", err)
-		case session.RateLimited(err):
-			r.log.WarnContext(ctx, "provider rate limited, backing off", "wait", wait, "err", err)
-		default:
-			break prompt
-		}
-		r.setBackoff(r.c.now().Add(wait))
-		select {
-		case <-ctx.Done():
-			r.setBackoff(time.Time{})
-			return r.dropped(conn)
-		case <-r.c.after(wait):
-		}
-		wait = min(wait*2, 15*r.c.opt.Backoff)
-	}
-	r.setBackoff(time.Time{})
 	if err != nil {
 		if ctx.Err() != nil {
 			return r.dropped(conn)
 		}
-		return fmt.Errorf("session/prompt: %w", err)
+		return err
 	}
 	r.log.InfoContext(ctx, "turn finished", "stop_reason", res.StopReason)
 	return nil
@@ -1141,7 +1029,7 @@ func (r *runner) afterTurn(ctx context.Context, conn *acp.ClientSideConnection, 
 		return
 	}
 	if ticketID != "" {
-		if err := r.turn(ctx, conn, sessionrun.UnclosedReminder(ids(held))); err != nil {
+		if err := r.turn(ctx, conn, sessionrun.Prompt{Text: sessionrun.UnclosedReminder(ids(held))}); err != nil {
 			return
 		}
 		if held, err = r.promptable(ctx); err != nil {
