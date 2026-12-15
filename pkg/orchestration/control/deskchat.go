@@ -173,6 +173,6 @@ func (c *Controller) deskCommand(ctx context.Context, sc scope, p rpc.DeskComman
 	if err := c.store.Record(ctx, sc.actor, t.ID, "desk_command", p); err != nil {
 		return nil, err
 	}
-	c.events.publish([]rpc.Event{ev})
+	c.events.Publish([]rpc.Event{ev})
 	return ev, nil
 }

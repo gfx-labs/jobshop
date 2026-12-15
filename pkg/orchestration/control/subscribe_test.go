@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -83,7 +85,7 @@ func subController(t *testing.T) (*Controller, *scanClock, *fakeThreads) {
 	clk := newScanClock(time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC))
 	// Commits kick the hub as in production; no pumpEvents runs, so a
 	// test can wait on events.wake for the next write (JOB-84).
-	c := fixtureController(t, root, loadConfig(t, root), clk, newHub(0))
+	c := fixtureController(t, root, loadConfig(t, root), clk, eventstream.New(0))
 	// Cleanups run last in, first out: wait for goroutines the controller
 	// started (t.Context is already done) before the store closes and
 	// TempDir is removed, or one still writing makes RemoveAll fail with

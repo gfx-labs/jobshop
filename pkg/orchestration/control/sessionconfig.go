@@ -81,7 +81,7 @@ func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection
 		r.log.InfoContext(ctx, "session config option set", "option", id, "old", old, "new", v, "current", cur[id])
 		r.lifecycle("config", attribute.String("jobshop.config.option", id),
 			attribute.String("jobshop.config.old", old), attribute.String("jobshop.config.new", v))
-		r.c.events.publish([]rpc.Event{{
+		r.c.events.Publish([]rpc.Event{{
 			Kind: rpc.EventKindSession, Op: rpc.OpSessionConfig, ID: r.id, Pool: r.pool,
 			Option: id, Old: old, New: v, Time: r.c.now(),
 		}})

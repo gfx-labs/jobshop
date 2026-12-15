@@ -53,7 +53,7 @@ func (h activityHost) Admitted(ctx context.Context, items []rpc.ActivityItem) {
 
 func (h activityHost) Changed(now time.Time) {
 	if h.c.events != nil {
-		h.c.events.publish([]rpc.Event{{Kind: rpc.EventKindActivity, Time: now}})
+		h.c.events.Publish([]rpc.Event{{Kind: rpc.EventKindActivity, Time: now}})
 	}
 }
 

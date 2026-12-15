@@ -114,7 +114,7 @@ func untilCommit(t *testing.T, c *Controller, cond func() bool, msg string) {
 	bound := time.After(commitBound)
 	for !cond() {
 		select {
-		case <-c.events.wake:
+		case <-c.events.Wake():
 		case <-bound:
 			require.True(t, cond(), msg)
 			return

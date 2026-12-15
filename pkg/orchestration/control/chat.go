@@ -168,9 +168,9 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 	var changes <-chan rpc.Event
 	var lagged <-chan struct{}
 	if c.events != nil {
-		sub, _ := c.events.add()
-		defer c.events.remove(sub)
-		changes, lagged = sub.ch, sub.lagged
+		var stop func()
+		changes, lagged, stop = c.events.Watch()
+		defer stop()
 	}
 	t, err := c.store.Get(ctx, p.ID)
 	if err != nil {

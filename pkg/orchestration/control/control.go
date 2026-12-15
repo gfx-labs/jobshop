@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
+
 	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
 
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
@@ -317,7 +319,7 @@ type Controller struct {
 	autoMu sync.Mutex
 	auto   autoSteps
 	// events fans store changes out to events.subscribe.
-	events *hub
+	events *eventstream.Hub
 	// subSource reads GitHub threads; nil means gh (tests set a fake).
 	subSource threads.Source
 	// threadsEng is the thread engine (JOB-156, pkg/orchestration/threads); see
@@ -410,8 +412,8 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	}
 	defer unlock()
 
-	ev := newHub(opt.EventBuffer)
-	st, err := bootstrap.OpenStore(ctx, root, cfg.Store, bootstrap.StoreOptions{Now: opt.Clock.Now, OnCommit: ev.kick, Prefix: func(p string) string {
+	ev := eventstream.New(opt.EventBuffer)
+	st, err := bootstrap.OpenStore(ctx, root, cfg.Store, bootstrap.StoreOptions{Now: opt.Clock.Now, OnCommit: ev.Kick, Prefix: func(p string) string {
 		// Follows reloads, so a project added later gets its prefix.
 		return live.Load().cfg.Prefix(p)
 	}, IDs: func(p string) idgen.Spec {
@@ -471,9 +473,11 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	c.hooks().Remember(lc.runtime)
 	// The stream starts at the current end of history; older rows are
 	// only sent as replay.
-	if ev.last, err = store.LastSeq(ctx, st); err != nil {
+	last, err := store.LastSeq(ctx, st)
+	if err != nil {
 		return err
 	}
+	ev.StartAt(last)
 	// Metrics ride on the ctx so outbound HTTP below any path records its
 	// timing without a parameter (JOB-105).
 	c.backgroundChecks = true
@@ -504,7 +508,7 @@ func (c *Controller) serve() error {
 	}
 	c.watcher = newConfigWatcher(c)
 	c.wg.Go(c.watcher.run)
-	c.wg.Go(c.pumpEvents)
+	c.wg.Go(func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) })
 	c.wg.Go(c.pumpSubscriptions)
 	c.wg.Go(c.pumpWaits)
 	c.wg.Go(func() { c.activitySvc().Run(c.ctx, c.activitySource()) })

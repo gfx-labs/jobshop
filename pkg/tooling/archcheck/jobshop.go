@@ -152,6 +152,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/sessionrun", Target: "orchestration/sessionrun", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/artifacts", Target: "orchestration/artifacts", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/bootstrap", Target: "orchestration/bootstrap", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/eventstream", Target: "orchestration/eventstream", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ticketview", Target: "orchestration/ticketview", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/tickprobe", Target: "orchestration/tickprobe", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/workflow", Target: "stay", Family: "orchestration", Child: "-"},
