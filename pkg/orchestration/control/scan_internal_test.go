@@ -1,9 +1,7 @@
 package control
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,43 +101,8 @@ func findingKeys(t *testing.T, c *Controller) []string {
 	return out
 }
 
-func TestScanReadyUnclaimed(t *testing.T) {
-	t.Parallel()
-	c, clk, _ := scanController(t)
-	tk := devTask(t, c, "x")
-	mkTicket(t, c, store.NewTicket{Title: "orphan", Pool: "gone"})
-	assert.Empty(t, findingKeys(t, c), "fresh ticket")
-	clk.advance(30 * time.Minute)
-	_, err := store.AddComment(t.Context(), c.store, "admin", tk.ID, "touch")
-	require.NoError(t, err)
-	clk.advance(50 * time.Minute)
-	assert.Empty(t, findingKeys(t, c), "a comment resets the clock")
-	clk.advance(11 * time.Minute)
-	assert.Equal(t, []string{"scan:ready_unclaimed:" + tk.ID}, findingKeys(t, c), "orphans are not ready_unclaimed")
-}
-
-func TestScanReadyUnclaimedSinceUnblock(t *testing.T) {
-	t.Parallel()
-	c, clk, _ := scanController(t)
-	ctx := t.Context()
-	blocked := func() (domain.Ticket, domain.Ticket) {
-		step := devTask(t, c, "step")
-		b := mkTicket(t, c, store.NewTicket{Title: "blocker"})
-		require.NoError(t, store.AddEdge(ctx, c.store, "admin", domain.Edge{From: step.ID, To: b.ID, Kind: domain.EdgeBlocks}))
-		return step, b
-	}
-	// Blocker closed 2h ago: the step is idle.
-	old, ob := blocked()
-	mustClose(t, c, "admin", ob.ID, "done")
-	// Created 2h ago, blocker closes 1m ago: not idle.
-	fresh, fb := blocked()
-	clk.advance(2*time.Hour - time.Minute)
-	mustClose(t, c, "admin", fb.ID, "done")
-	clk.advance(time.Minute)
-	keys := findingKeys(t, c)
-	assert.Contains(t, keys, "scan:ready_unclaimed:"+old.ID)
-	assert.NotContains(t, keys, "scan:ready_unclaimed:"+fresh.ID)
-}
+// Pure signal detection tests (ready_unclaimed, step_idle, session_silent,
+// needs_human, blocked, issue_no_run) live in pkg/orchestration/triggers.
 
 func TestScanPoolQuarantined(t *testing.T) {
 	t.Parallel()
@@ -195,70 +158,6 @@ func TestPoolPauseNamesSpawnError(t *testing.T) {
 	for _, it := range items {
 		assert.NotEqual(t, rpc.AttentionPool, it.Kind)
 	}
-}
-
-func TestScanStepAndSession(t *testing.T) {
-	t.Parallel()
-	c, clk, _ := scanController(t)
-	res, err := c.startRun(t.Context(), c.config(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "work", Vars: map[string]string{"n": "1"}, Key: "w1"}, nil)
-	require.NoError(t, err)
-	steps := res.(rpc.RunResult).Steps
-	sess := mkTicket(t, c, store.NewTicket{Kind: domain.KindSession, Fields: json.RawMessage(`{"agent":"fake"}`)})
-	mustClaim(t, c, steps[0].ID, sess.ID)
-
-	clk.advance(31 * time.Minute)
-	assert.Equal(t, []string{"scan:session_silent:" + sess.ID}, findingKeys(t, c), "no journal yet")
-
-	// Journal output resets session_silent; the step still ages.
-	sd := c.root.SessionDir(sess.ID)
-	require.NoError(t, os.MkdirAll(sd, 0o700))
-	line := fmt.Sprintf(`{"seq":1,"t":%d}`+"\n", clk.now().UnixMilli())
-	testutil.WriteText(t, filepath.Join(sd, host.JournalFile), line)
-	clk.advance(28 * time.Minute)
-	assert.Empty(t, findingKeys(t, c))
-	clk.advance(3 * time.Minute)
-	assert.ElementsMatch(t, []string{"scan:step_idle:" + steps[0].ID, "scan:session_silent:" + sess.ID}, findingKeys(t, c))
-}
-
-func TestScanNeedsHumanAndBlocked(t *testing.T) {
-	t.Parallel()
-	c, clk, _ := scanController(t)
-	res, err := c.startRun(t.Context(), c.config(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "work", Vars: map[string]string{"n": "1"}}, nil)
-	require.NoError(t, err)
-	run := res.(rpc.RunResult).Run
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	require.NoError(t, err)
-	_, err = c.setRunState(t.Context(), "controller", run, f, domain.RunNeedsHuman, "")
-	require.NoError(t, err)
-	mustClose(t, c, "admin", res.(rpc.RunResult).Steps[0].ID, "failed")
-	// An escalation ticket is covered by its run.
-	mkTicket(t, c, store.NewTicket{Title: "Escalate", Labels: []string{"needs-human"}, Meta: json.RawMessage(`{"run":{"id":"` + run.ID + `"}}`)})
-	nh := mkTicket(t, c, store.NewTicket{Title: "waits", Pool: "plan", Labels: []string{"needs-human"}, DeferUntil: clk.now().Add(5 * time.Hour)})
-	bl := mkTicket(t, c, store.NewTicket{Title: "blocked", Pool: "plan", Labels: []string{"blocked"}, DeferUntil: clk.now().Add(5 * time.Hour)})
-
-	clk.advance(2*time.Hour + time.Minute)
-	assert.Equal(t, []string{"scan:needs_human:" + run.ID}, findingKeys(t, c), "deferred tickets wait from their defer time")
-	clk.advance(5 * time.Hour)
-	assert.ElementsMatch(t, []string{"scan:needs_human:" + run.ID, "scan:needs_human:" + nh.ID, "scan:blocked:" + bl.ID}, findingKeys(t, c))
-}
-
-func TestScanCheckSignal(t *testing.T) {
-	t.Parallel()
-	c, _, dir := scanController(t)
-	assert.Empty(t, findingKeys(t, c), "check fails without the file: no finding")
-	testutil.WriteText(t, filepath.Join(dir, "issues"), "issue-7 open, no run\n\nissue-9\n")
-	found, err := c.triggerEngine().Detect(t.Context(), c.config(), c.config().Triggers["scan"], nil)
-	require.NoError(t, err)
-	require.Len(t, found, 2)
-	assert.Equal(t, triggers.Finding{Signal: "issue_no_run", Subject: "issue-7", Detail: "open, no run"}, found[0])
-	assert.Equal(t, "issue-9", found[1].Subject)
-
-	// An issue with an open run in the same repo (meta.github) is not a
-	// finding; the same number in another repo still is (#183).
-	testutil.WriteText(t, filepath.Join(dir, "issues"), "#12\n13\n")
-	mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r", Fields: json.RawMessage(`{"workflow":"work","state":"running"}`), Meta: json.RawMessage(`{"github":{"repo":"acme/widget","issue":12}}`)})
-	mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r2", Fields: json.RawMessage(`{"workflow":"work","state":"running"}`), Meta: json.RawMessage(`{"github":{"repo":"other/repo","issue":13}}`)})
-	assert.Equal(t, []string{"scan:issue_no_run:13"}, findingKeys(t, c))
 }
 
 func triageRuns(t *testing.T, c *Controller) []domain.Ticket {

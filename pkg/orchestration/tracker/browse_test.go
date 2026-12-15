@@ -138,3 +138,38 @@ func TestBrowseRevisionFollowsActivity(t *testing.T) {
 	assert.Equal(t, before+2, svc.Browse.Revision(), "once per repo or team")
 	assert.Equal(t, svc.Browse.Revision(), svc.Browse.Scope().Revision)
 }
+
+func TestLinearIntakeRPC(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, clk := sqlitetest.OpenDir(t, dir)
+	cfg := &config.Config{
+		Triggers: map[string]config.Trigger{
+			"scan": {When: config.TriggerWhen{Scan: []config.ScanSignal{
+				{Signal: config.SignalLinearIssueNoRun, Team: "ENG", States: "Todo, Backlog"},
+			}}},
+		},
+	}
+	svc := tracker.New(tracker.Dependencies{
+		Root: config.Root{Dir: dir},
+		Host: triggerHost{cfg: cfg, st: st, now: clk.Now, log: testutil.DiscardLog()},
+	})
+
+	res, err := svc.LinearIntake(rpc.LinearIntakeParams{Team: "eng"})
+	require.NoError(t, err)
+	assert.Equal(t, rpc.LinearIntakeResult{Watched: true, States: []string{"Todo", "Backlog"}}, res)
+
+	res, err = svc.LinearIntake(rpc.LinearIntakeParams{Team: "OPS"})
+	require.NoError(t, err)
+	assert.Equal(t, rpc.LinearIntakeResult{}, res)
+
+	_, err = svc.LinearIntake(rpc.LinearIntakeParams{})
+	require.ErrorIs(t, err, domain.ErrInvalid)
+
+	cfg.Triggers["scan"] = config.Trigger{When: config.TriggerWhen{Scan: []config.ScanSignal{
+		{Signal: config.SignalLinearIssueNoRun, Team: "ENG"},
+	}}}
+	res, err = svc.LinearIntake(rpc.LinearIntakeParams{Team: "ENG"})
+	require.NoError(t, err)
+	assert.Equal(t, rpc.LinearIntakeResult{Watched: true}, res)
+}

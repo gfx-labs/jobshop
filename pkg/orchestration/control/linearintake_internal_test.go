@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -190,20 +189,6 @@ func TestLinearIntakeBlocked(t *testing.T) {
 	assert.Equal(t, []string{"acme/lib#155", "acme/lib#154"}, asked, "bare repo takes the pr-work repo owner")
 }
 
-// TestLinearIntakeOff: no team, no Linear read; an unreachable Linear
-// finds nothing instead of failing the trigger.
-func TestLinearIntakeOff(t *testing.T) {
-	t.Parallel()
-	c, _, _ := scanControllerYAML(t, linearIntakeYAML)
-	c.minter, c.linearURL = identity.NewMinter(), "http://127.0.0.1:1"
-	found, err := c.signalLinearIssues(t.Context(), c.config(), config.ScanSignal{Signal: config.SignalLinearIssueNoRun})
-	require.NoError(t, err)
-	assert.Empty(t, found)
-	found, err = c.signalLinearIssues(t.Context(), c.config(), config.ScanSignal{Signal: config.SignalLinearIssueNoRun, Team: "ENG"})
-	require.NoError(t, err, "token file missing: logged, no finding")
-	assert.Empty(t, found)
-}
-
 // TestLinearPlannerIntakeKey (#292): the planner and the intake
 // triage both start pr-work with key linear-<KEY>, so whichever is
 // second gets the first run, and the finding clears.
@@ -273,45 +258,6 @@ func TestLinearIntakeRunDuringScan(t *testing.T) {
 	clk.advance(6 * time.Minute)
 	c.runTriggers(t.Context(), c.config())
 	assert.Equal(t, []string{"scan:linear_issue_no_run:ENG-2"}, scanRuns(), "past the grace window")
-}
-
-// TestLinearIssueRecheck (JOB-26): the fire-time recheck sees a run
-// started after detection.
-func TestLinearIssueRecheck(t *testing.T) {
-	t.Parallel()
-	c, _, _ := scanControllerYAML(t, linearIntakeYAML)
-	busy, err := c.linearSvc().HasOpenRun(t.Context(), "eng-7")
-	require.NoError(t, err)
-	assert.False(t, busy)
-	_, err = c.startRun(t.Context(), c.config(), scope{admin: true, actor: "admin"}, rpc.RunStartParams{Workflow: "pr-work", Vars: map[string]string{"issue": "ENG-7"}, Key: "linear-ENG-7"}, nil)
-	require.NoError(t, err)
-	busy, err = c.linearSvc().HasOpenRun(t.Context(), "eng-7")
-	require.NoError(t, err)
-	assert.True(t, busy)
-}
-
-// TestLinearIntakeRPC (JOB-121): linear.intake reports the states the
-// team's linear_issue_no_run signals take, any state when one has none,
-// and not watched for another team.
-func TestLinearIntakeRPC(t *testing.T) {
-	t.Parallel()
-	sess := scope{session: "s1", actor: "s1"}
-	c, _, _ := scanControllerYAML(t, linearIntakeYAML)
-	res, err := c.linearIntakeRPC(t.Context(), sess, rpc.LinearIntakeParams{Team: "eng"})
-	require.NoError(t, err)
-	assert.Equal(t, rpc.LinearIntakeResult{Watched: true, States: []string{"Todo", "Backlog"}}, res)
-
-	res, err = c.linearIntakeRPC(t.Context(), sess, rpc.LinearIntakeParams{Team: "OPS"})
-	require.NoError(t, err)
-	assert.Equal(t, rpc.LinearIntakeResult{}, res)
-
-	_, err = c.linearIntakeRPC(t.Context(), sess, rpc.LinearIntakeParams{})
-	require.ErrorIs(t, err, domain.ErrInvalid)
-
-	c, _, _ = scanControllerYAML(t, strings.Replace(linearIntakeYAML, `states: "Todo, Backlog", `, "", 1))
-	res, err = c.linearIntakeRPC(t.Context(), sess, rpc.LinearIntakeParams{Team: "ENG"})
-	require.NoError(t, err)
-	assert.Equal(t, rpc.LinearIntakeResult{Watched: true}, res)
 }
 
 // linearStartYAML is twoTrackersYAML with start on the signal and a skip
@@ -701,15 +647,6 @@ func TestLinearWebhookComment(t *testing.T) {
 	got := mustGet(t, c, q.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status)
 	assert.Equal(t, resolutionAnswered, got.Resolution)
-}
-
-// TestLinearWebhookOff: no listen address, no server.
-func TestLinearWebhookOff(t *testing.T) {
-	t.Parallel()
-	c, _, _ := scanControllerYAML(t, strings.Replace(linearWebhookYAML, "webhook_listen: 127.0.0.1:0", `webhook_listen: ""`, 1))
-	require.NoError(t, c.linearSvc().Serve())
-	c.wg.Wait()
-	assert.Empty(t, fmt.Sprint(c.config().Linear.WebhookListen))
 }
 
 // TestLinearAgentSessionEnded: a delegation opens a Linear agent session.

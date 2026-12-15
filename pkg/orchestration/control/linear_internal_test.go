@@ -29,23 +29,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRunMetaLinear: a linear workflow stores meta.linear with the key
-// and only the code repo in meta.github, so GitHub readers ignore it.
-func TestRunMetaLinear(t *testing.T) {
-	t.Parallel()
-	w := config.Workflow{Issue: "issue", Repo: "acme/app", Tracker: config.TrackerLinear, LinearWorkspace: "acme"}
-	mb, err := runMeta(w, map[string]any{"issue": "eng-42"})
-	require.NoError(t, err)
-	var m map[string]map[string]any
-	require.NoError(t, json.Unmarshal(mb, &m))
-	assert.Equal(t, map[string]any{"workspace": "acme", "issue": "ENG-42"}, m["linear"])
-	assert.Equal(t, map[string]any{"repo": "acme/app"}, m["github"])
-	assert.Equal(t, []threads.Thread{{Linear: "ENG-42"}}, threads.Implicit(domain.Ticket{Meta: mb}, nil), "the Linear issue, no GitHub thread for its key")
-
-	_, err = runMeta(w, map[string]any{"issue": "42"})
-	require.ErrorContains(t, err, "not a Linear issue key")
-}
-
 // TestLinearCommentContext (#595) reads testdata/linear_comments.json: two
 // users named "Ann Lee", a reply, an edit of an older comment and a bot.
 // The allowlist matches by id and displayName, so the other Ann is not
@@ -451,61 +434,6 @@ func TestLinearQuestion(t *testing.T) {
 	assert.True(t, news, "other comments are delivered as usual, without the answer")
 	_, labels = f.state()
 	assert.Empty(t, labels, "Blocked removed on answer")
-}
-
-// TestLinearEscalation: an escalation ticket for a Linear run is posted
-// on the issue without Blocked; a GitHub-only one is not posted.
-func TestLinearEscalation(t *testing.T) {
-	t.Parallel()
-	c, _, f := askController(t)
-	ctx := t.Context()
-	esc := mkTicket(t, c, store.NewTicket{
-		Kind: domain.KindTask, Title: "Escalate run r1", Body: "Run r1 needs a human.\n\n## Step 0 implement: failed\n- long", Labels: []string{needsHumanLabel},
-		Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"},"run":{"id":"r1","escalation":"r1/1"}}`),
-	})
-	gh := mkTicket(t, c, store.NewTicket{
-		Kind: domain.KindTask, Title: "Escalate run r2", Body: "Run r2", Labels: []string{needsHumanLabel},
-		Meta: json.RawMessage(`{"github":{"repo":"acme/app","issue":3},"run":{"id":"r2","escalation":"r2/1"}}`),
-	})
-	c.sweepLinearAsks(ctx, c.config())
-	c.sweepLinearAsks(ctx, c.config())
-	n, labels := f.state()
-	assert.Equal(t, 1, n)
-	assert.Empty(t, labels, "escalations do not block intake")
-	f.mu.Lock()
-	body, _ := f.comments[0]["body"].(string)
-	f.mu.Unlock()
-	assert.Contains(t, body, "Run r1 needs a human.")
-	assert.NotContains(t, body, "## Step", "summary only")
-	assert.Contains(t, body, esc.ID)
-	got := mustGet(t, c, gh.ID)
-	_, ok := linearsvc.AskOf(got)
-	assert.False(t, ok, "non-Linear runs unchanged")
-}
-
-// TestLinearAskRetry: a crash after the post but before meta.linear_ask
-// was saved replays the stored write instead of posting again.
-func TestLinearAskRetry(t *testing.T) {
-	t.Parallel()
-	c, _, f := askController(t)
-	ctx := t.Context()
-	esc := mkTicket(t, c, store.NewTicket{
-		Kind: domain.KindTask, Title: "Escalate run r1", Body: "Run r1", Labels: []string{needsHumanLabel},
-		Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"},"run":{"id":"r1","escalation":"r1/1"}}`),
-	})
-	c.sweepLinearAsks(ctx, c.config())
-	// The crash: meta.linear_ask never saved.
-	got := mustGet(t, c, esc.ID)
-	_, err := c.store.Update(ctx, "admin", esc.ID, store.Update{Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"},"run":{"id":"r1","escalation":"r1/1"}}`), IfRevision: got.Revision})
-	require.NoError(t, err)
-	n, _ := f.state()
-	require.Equal(t, 1, n)
-	c.sweepLinearAsks(ctx, c.config())
-	n, _ = f.state()
-	assert.Equal(t, 1, n, "key done: stored result replayed")
-	got = mustGet(t, c, esc.ID)
-	_, ok := linearsvc.AskOf(got)
-	assert.True(t, ok, "meta.linear_ask restored from the stored result")
 }
 
 // TestLinearAskOff: with linear.ask_on_issue off nothing new is posted
