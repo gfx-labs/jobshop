@@ -9,6 +9,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
@@ -25,6 +26,7 @@ type services struct {
 	compress   lazy[compress.Sweeper]
 	ship       lazy[ship.Shipper]
 	linSvc     lazy[linearsvc.Service]
+	off        lazy[offpass.Calls]
 	slotClient lazy[slotprovider.Client]
 	threadsEng lazy[threads.Engine]
 	trig       lazy[triggers.Engine]
@@ -67,6 +69,22 @@ func (c *Controller) shipper() *ship.Shipper {
 
 func (c *Controller) linearSvc() *linearsvc.Service {
 	return c.services.linSvc.get(func() *linearsvc.Service { return linearsvc.New(linearHost{engineHost{c}}) })
+}
+
+func (c *Controller) offCalls() *offpass.Calls {
+	return c.services.off.get(func() *offpass.Calls {
+		calls := &offpass.Calls{
+			Context: func() context.Context { return c.ctx },
+			Now:     c.now,
+			Wake:    c.wakePass,
+			Log:     c.log,
+			Metrics: c.metrics,
+		}
+		if c.backgroundChecks {
+			calls.Start = c.wg.Go
+		}
+		return calls
+	})
 }
 
 func (c *Controller) slots() *slotprovider.Client {

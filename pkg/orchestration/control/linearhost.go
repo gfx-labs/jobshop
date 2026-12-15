@@ -24,7 +24,7 @@ import (
 // mirroring and the outage backoff. This file is the controller's side:
 // the Host it hands in and the thin steps that call the service. The
 // controller keeps the clients and their credentials (apiclients.go),
-// every store write, the tick lock and the off-pass machinery.
+// every store write, the tick lock and the wiring to offpass.
 
 // sweepLinearAsks is the tick step that posts open questions and
 // escalations on their Linear issues.
@@ -113,7 +113,7 @@ func (h linearHost) ClientIn(cfg *config.Config, key string) (*linear.Client, er
 }
 
 func (h linearHost) OffGo(key, poller string, timeout time.Duration, fn func(ctx context.Context)) bool {
-	return h.c.offGo(key, poller, timeout, false, func(ctx context.Context) any {
+	return h.c.offCalls().Go(key, poller, timeout, false, func(ctx context.Context) any {
 		fn(ctx)
 		return nil
 	})

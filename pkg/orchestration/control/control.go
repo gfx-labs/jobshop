@@ -238,12 +238,9 @@ type Controller struct {
 	// (tests set a fake).
 	activitySrc activity.Source
 	wg          sync.WaitGroup
-	// Trigger checks run outside the tick when backgroundChecks is set, by
-	// Run (JOB-109, pkg/orchestration/triggers).
+	// Run enables background trigger checks and off-pass calls (JOB-103).
 	backgroundChecks bool
-	// off is the pass's calls running outside it (JOB-103, offpass.go);
-	// offWake asks the serve loop for a pass that records a finished one.
-	off     offCalls
+	// offWake asks the serve loop for a pass before the next tick.
 	offWake chan struct{}
 }
 

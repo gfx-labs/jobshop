@@ -61,12 +61,13 @@ func (c *Controller) releaseForOutage(ctx context.Context, cfg *config.Config, a
 func (c *Controller) probeOutages(ctx context.Context, cfg *config.Config) {
 	for _, name := range c.outages.Due(c.now()) {
 		key := outageProbeKey(name)
-		if v, ok := c.offTake(key); ok {
+		calls := c.offCalls()
+		if v, ok := calls.Take(key); ok {
 			err, _ := v.(error)
 			c.probed(ctx, name, err)
 			continue
 		}
-		c.offGo(key, "outage", outageProbeTimeout, true, func(ctx context.Context) any {
+		calls.Go(key, "outage", outageProbeTimeout, true, func(ctx context.Context) any {
 			if err := c.probeIdentity(ctx, cfg, name); err != nil {
 				return err
 			}

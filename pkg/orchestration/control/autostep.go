@@ -235,7 +235,7 @@ func (c *Controller) removeRunDir(runID string) {
 	// git worktree remove and a large RemoveAll take a while: outside the
 	// tick and the close RPC (JOB-103), one per run dir. A dir left behind
 	// is removed by a later sweepRunDirs.
-	c.offGo("rundir\x00"+runID, "run_dir", runDirRemoveTimeout, false, func(ctx context.Context) any {
+	c.offCalls().Go("rundir\x00"+runID, "run_dir", runDirRemoveTimeout, false, func(ctx context.Context) any {
 		stepexec.RemoveRunDir(ctx, c.log, &c.gitMu, c.root.Dir, runID)
 		return nil
 	})

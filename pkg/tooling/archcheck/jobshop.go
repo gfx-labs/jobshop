@@ -144,6 +144,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/ingest/queue", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ingest", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/linearsvc", Target: "stay", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/offpass", Target: "orchestration/offpass", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/scaleplan", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/slotprovider", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/status", Target: "stay", Family: "orchestration", Child: "-"},

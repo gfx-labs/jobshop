@@ -15,7 +15,6 @@ import (
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -83,11 +82,7 @@ func (h triggerHost) RootSpan(ctx context.Context, name string, attrs ...attribu
 // TimedOut logs and counts an off-pass call that ran out its timeout
 // (JOB-103).
 func (h triggerHost) TimedOut(poller string, timeout time.Duration, args ...any) {
-	c := h.c
-	c.log.WarnContext(c.ctx, "off-pass call exceeded its timeout", append([]any{"poller", poller, "timeout", timeout}, args...)...)
-	if c.metrics != nil {
-		c.metrics.PollerTimeouts.Add(c.ctx, 1, metric.WithAttributes(telemetry.AttrPoller.String(poller)))
-	}
+	h.c.offCalls().TimedOut(poller, timeout, args...)
 }
 
 // RunCheck runs a trigger check with sh in the root dir. Triggers have no
@@ -202,7 +197,7 @@ func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, n
 	// tick (JOB-103) and closes or flags the record when it ends. Its
 	// timeout is the command's own, logged as a failure on the record.
 	timeout := a.Command.Timeout
-	c.offGo("command\x00"+t.ID, "trigger_command", timeout+time.Minute, false, func(ctx context.Context) any {
+	c.offCalls().Go("command\x00"+t.ID, "trigger_command", timeout+time.Minute, false, func(ctx context.Context) any {
 		c.finishCommand(ctx, name, t, a.Command.Script, timeout)
 		return nil
 	})
@@ -277,7 +272,7 @@ func (c *Controller) runTriggerCommand(ctx context.Context, script string, timeo
 		out = "..." + out[len(out)-triggerOutputMax:]
 	}
 	if ctx.Err() != nil {
-		c.offTimedOut(ctx, "trigger_command", "command", timeout)
+		c.offCalls().CheckTimeout(ctx, "trigger_command", "command", timeout)
 		return out, fmt.Errorf("timed out after %s", timeout)
 	}
 	var exit *exec.ExitError

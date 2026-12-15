@@ -88,11 +88,12 @@ func (c *Controller) resetSlots(ctx context.Context, cfg *config.Config) {
 // providerResult also picks up inline results on this pass. A running call
 // keeps its key until a later pass consumes its result.
 func (c *Controller) providerResult(key string, timeout time.Duration, call func(context.Context) any) (any, bool) {
-	if v, ok := c.offTake(key); ok {
+	calls := c.offCalls()
+	if v, ok := calls.Take(key); ok {
 		return v, true
 	}
-	c.offGo(key, "provider", timeout, true, call)
-	return c.offTake(key)
+	calls.Go(key, "provider", timeout, true, call)
+	return calls.Take(key)
 }
 
 // healthResult is a finished health check and the slot state it ran on.
