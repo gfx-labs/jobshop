@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
@@ -91,22 +90,12 @@ func newConversationService(c *Controller) *service.Service {
 }
 
 const (
-	grantQuestionAnswer = service.GrantQuestionAnswer
-	targetLabel         = attention.TargetLabel
-	reportMetaPack      = conversation.ReportPack
-	resolutionAnswered  = question.Resolution
-	questionTo          = question.To
-	runMetaPack         = domain.MetaRun
-	deskMetaPack        = domain.MetaDesk
-	escalationKeyPrefix = conversation.EscalationPrefix
+	targetLabel        = attention.TargetLabel
+	resolutionAnswered = question.Resolution
+	questionTo         = question.To
 )
 
-// EscalationMeta is meta.escalation.
-type EscalationMeta = conversation.Escalation
-
-func metaMap(raw json.RawMessage) map[string]json.RawMessage { return domain.MetaMap(raw) }
-func escalationMeta(t domain.Ticket) (EscalationMeta, bool)  { return conversation.EscalationOf(t) }
-func reportOf(t domain.Ticket) (conversation.Report, bool)   { return conversation.ReportOf(t) }
+func reportOf(t domain.Ticket) (conversation.Report, bool) { return conversation.ReportOf(t) }
 
 func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.SessionSubscribeParams) (any, error) {
 	var notify func(rpc.SessionEvent) error
@@ -137,10 +126,6 @@ func (c *Controller) attentionAnswer(ctx context.Context, sc scope, p rpc.Attent
 
 func (c *Controller) attentionChat(ctx context.Context, sc scope, p rpc.AttentionChatParams) (any, error) {
 	return c.conversations().AttentionChat(ctx, sc.identity(), p)
-}
-
-func (c *Controller) recordAttentionChat(ctx context.Context, id, key string) error {
-	return c.conversations().RecordAttentionChat(ctx, id, key)
 }
 
 func (c *Controller) recordAttentionSummary(ctx context.Context, session, said string) {
@@ -187,10 +172,6 @@ func (c *Controller) deskCommand(ctx context.Context, sc scope, p rpc.DeskComman
 	return c.conversations().DeskCommand(ctx, sc.identity(), p)
 }
 
-func (c *Controller) updateEscalationMeta(ctx context.Context, id string, fn func(domain.Ticket, *EscalationMeta, bool) error) (domain.Ticket, error) {
-	return c.conversations().UpdateEscalationMeta(ctx, id, fn)
-}
-
 func (c *Controller) ensureEscalationChat(ctx context.Context, cfg *config.Config, t domain.Ticket) {
 	c.conversations().EnsureEscalationChat(ctx, cfg, t)
 }
@@ -213,10 +194,6 @@ func (c *Controller) checkInterrupt(ctx context.Context, to string) error {
 
 func (c *Controller) answerDelivered(ctx context.Context, msgs []domain.Ticket) {
 	c.conversations().AnswerDelivered(ctx, msgs)
-}
-
-func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f domain.SessionFields) bool {
-	return c.conversations().QuestionChatOpen(ctx, s, f)
 }
 
 func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (any, error) {

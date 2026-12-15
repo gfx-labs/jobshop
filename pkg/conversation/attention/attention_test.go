@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -182,17 +184,13 @@ func TestTicketItem(t *testing.T) {
 func TestSummaryOf(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "one two", attention.SummaryOf("\n one \n\n two \nthree"))
-	long := attention.SummaryOf(string(make([]byte, 0)) + stringOf('a', 400))
+	long := attention.SummaryOf(strings.Repeat("a", 400))
 	assert.Len(t, long, attention.MaxSummary+3)
+	utf := attention.SummaryOf(strings.Repeat("é", 300))
+	assert.True(t, strings.HasSuffix(utf, "..."))
+	assert.LessOrEqual(t, len(utf), attention.MaxSummary+3)
+	assert.True(t, utf8.ValidString(utf))
 	assert.Equal(t, "", attention.SummaryOf(" \n "))
-}
-
-func stringOf(b byte, n int) string {
-	out := make([]byte, n)
-	for i := range out {
-		out[i] = b
-	}
-	return string(out)
 }
 
 func titles(as []attention.Action) []string {

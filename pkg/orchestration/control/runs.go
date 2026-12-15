@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -10,10 +9,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-func runMeta(w config.Workflow, vars map[string]any) (json.RawMessage, error) {
-	return workflow.RunMeta(w, vars)
-}
 
 func (c *Controller) runStart(ctx context.Context, sc scope, p rpc.RunStartParams) (any, error) {
 	return c.liveRuns().Start(ctx, sc.runScope(), p)

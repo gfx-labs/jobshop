@@ -8,11 +8,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-const hookMetaPack = hooksvc.MetaPack
 
 // claimDenyDefer is how long a ticket a claim hook refused stays out of
 // the queue, so the session's next claim gets other work.

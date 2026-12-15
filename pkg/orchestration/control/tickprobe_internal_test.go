@@ -2,18 +2,21 @@ package control
 
 import (
 	"context"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
-
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
 const quietYAML = `projects:
@@ -146,4 +149,65 @@ func TestScanSessionsOffTick(t *testing.T) {
 
 	c.housekeeping()
 	assert.Equal(t, 1, scans, "housekeeping scans")
+}
+
+// TestPassWakeCoalesces (JOB-193): invocations applied while a pass runs
+// leave one wake, so the serve loop runs one further pass, not one each.
+func TestPassWakeCoalesces(t *testing.T) {
+	t.Parallel()
+	c, _, _ := offTickController(t, offTickCommandYAML, io.Discard)
+	// The pass holds tickMu; the serve loop is inside it, not receiving.
+	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
+	applied := hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}}
+	for range 5 {
+		c.hooks().HookApplied(t.Context(), applied)
+	}
+	c.wakePass()
+	unlock()
+	assert.Len(t, c.offWake, 1, "five applied invocations and a direct wake leave one")
+
+	// The loop takes it and runs one pass; nothing else is queued.
+	<-c.offWake
+	assert.Empty(t, c.offWake)
+}
+
+// TestPassWakeWithoutChannel (JOB-193): a controller built by hand has no
+// wake channel and ignores a wake.
+func TestPassWakeWithoutChannel(t *testing.T) {
+	t.Parallel()
+	c := &Controller{}
+	c.wakePass()
+}
+
+// passListCalls makes n open sessions of pool dev, every other one holding
+// a ticket, and returns how many List calls one supervise makes.
+func passListCalls(t *testing.T, n int) int {
+	t.Helper()
+	c, _, _ := scanController(t)
+	c.metrics = testMetrics(t)
+	ctx := t.Context()
+	counter := &storetest.CallCounter{Store: c.store}
+	c.store = counter
+	for i := range n {
+		s := storetest.CreateSession(t, c.store, "dev")
+		if i%2 == 0 {
+			storetest.CreateTicket(t, c.store, store.NewTicket{Title: "t", Pool: "dev"})
+			_, _, err := c.store.ClaimNext(ctx, store.ClaimNext{Project: "js", Pool: "dev", Holder: s.ID, Lease: c.leaseDur()})
+			require.NoError(t, err)
+		}
+	}
+	counter.Reset()
+	c.supervise(ctx, c.config(), c.leaseDur())
+	return counter.Lists + counter.Children
+}
+
+// TestSuperviseQueriesDoNotGrowWithSessions (JOB-197): the held state for
+// heartbeats, gauges and the scale plan is one read per pass, so a pass
+// over 20 sessions lists as often as one over 2.
+func TestSuperviseQueriesDoNotGrowWithSessions(t *testing.T) {
+	t.Parallel()
+	few := passListCalls(t, 2)
+	many := passListCalls(t, 20)
+	assert.Equal(t, few, many, "List calls per supervise pass, 2 sessions vs 20")
+	assert.Positive(t, few)
 }

@@ -96,5 +96,3 @@ func (s attentionSource) Health() attention.Health {
 	h.Outages = c.outages.Health()
 	return h
 }
-
-const maxSummary = attention.MaxSummary

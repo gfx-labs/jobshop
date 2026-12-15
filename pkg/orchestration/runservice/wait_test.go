@@ -760,3 +760,28 @@ func TestWaitDeployNoCommit(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	assert.ErrorContains(t, err, "reports no build commit")
 }
+
+func TestWaitLabel(t *testing.T) {
+	t.Parallel()
+	h := newWaitHarness(t)
+	ctx := t.Context()
+	tk := h.task("proposal")
+	_, err := h.svc.WaitAdd(ctx, h.admin(), rpc.WaitAddParams{
+		ID: tk.ID, Reason: "approval",
+		Conds: []domain.WaitCond{{Type: domain.WaitLabel, Repo: "acme/app", Issue: 56, Label: "target"}},
+	})
+	require.NoError(t, err)
+
+	h.prs.issues["acme/app#56"] = `{"number":56,"state":"open","labels":[{"name":"proposed"}]}`
+	h.poll()
+	require.NotNil(t, domain.WaitOf(storetest.Get(t, h.st, tk.ID)), "still proposed")
+
+	h.prs.issues["acme/app#56"] = `{"number":56,"state":"open","labels":[{"name":"target"}]}`
+	h.poll()
+	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, tk.ID)), "labeled target")
+
+	is, err := github.ParseIssue([]byte(`{"number":56,"state":"closed","state_reason":"not_planned","labels":[{"name":"proposed"}]}`))
+	require.NoError(t, err)
+	assert.Equal(t, "closed", is.State)
+	require.Error(t, (&domain.Wait{Reason: "x", Conds: []domain.WaitCond{{Type: domain.WaitLabel, Repo: "acme/app"}}}).Validate(), "issue and label required")
+}

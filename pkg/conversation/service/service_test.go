@@ -34,6 +34,8 @@ type convHarness struct {
 	clk        *clock.Fake
 	cfg        *config.Config
 	claims     map[string]store.Claim
+	watched    map[string]bool
+	readOnly   map[string]bool
 	ghChanges  []attention.IssueChange
 	linApprove []string
 	linReject  []string
@@ -45,8 +47,26 @@ func newConvHarness(t *testing.T) *convHarness {
 	st, clk := sqlitetest.Open(t)
 	h := &convHarness{
 		st: st, clk: clk,
-		cfg:    &config.Config{Pools: map[string]config.Pool{"dev": {}}},
-		claims: map[string]store.Claim{},
+		cfg:      &config.Config{Pools: map[string]config.Pool{"dev": {}}},
+		claims:   map[string]store.Claim{},
+		watched:  map[string]bool{},
+		readOnly: map[string]bool{},
+	}
+	editMeta := func(ctx context.Context, actor, id string, fn func(domain.Ticket, map[string]json.RawMessage) (bool, error)) (domain.Ticket, error) {
+		tk, err := st.Get(ctx, id)
+		if err != nil {
+			return domain.Ticket{}, err
+		}
+		m := domain.MetaMap(tk.Meta)
+		changed, err := fn(tk, m)
+		if err != nil || !changed {
+			return tk, err
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			return domain.Ticket{}, err
+		}
+		return st.Update(ctx, actor, id, store.Update{Meta: b, IfRevision: tk.Revision})
 	}
 	h.svc = &service.Service{
 		Store: st,
@@ -65,10 +85,51 @@ func newConvHarness(t *testing.T) *convHarness {
 			return rpc.ErrForbidden
 		},
 		RedactWrite: func(rpc.Whoami, string, string, ...*string) {},
+		EditMeta:    editMeta,
 		SetPackMeta: func(ctx context.Context, actor, id, pack string, v any) (domain.Ticket, error) {
 			return storetest.SetPackMeta(ctx, st, actor, id, pack, v)
 		},
 		Sessions: service.Sessions{
+			Start: func(ctx context.Context, cfg *config.Config, actor, pool, key string) (domain.Ticket, error) {
+				p := cfg.Pools[pool]
+				proj := p.Project
+				if proj == "" {
+					proj = "js"
+				}
+				b, err := json.Marshal(domain.SessionFields{Agent: p.Agent, Key: key})
+				if err != nil {
+					return domain.Ticket{}, err
+				}
+				return store.Create(ctx, st, actor, store.NewTicket{
+					Project: proj, Kind: domain.KindSession, Pool: pool, Title: pool + " " + key, Fields: b,
+				})
+			},
+			Restore: func(domain.Ticket) error { return nil },
+			Load: func(ctx context.Context, id string) (domain.Ticket, domain.SessionFields, error) {
+				tk, err := st.Get(ctx, id)
+				if err != nil {
+					return domain.Ticket{}, domain.SessionFields{}, err
+				}
+				f, err := domain.DecodeFields[domain.SessionFields](tk)
+				return tk, f, err
+			},
+			UpdateFields: func(ctx context.Context, id string, fn func(*domain.SessionFields)) error {
+				tk, err := st.Get(ctx, id)
+				if err != nil {
+					return err
+				}
+				f, err := domain.DecodeFields[domain.SessionFields](tk)
+				if err != nil {
+					return err
+				}
+				fn(&f)
+				b, err := json.Marshal(f)
+				if err != nil {
+					return err
+				}
+				_, err = st.Update(ctx, "controller", id, store.Update{Fields: b, IfRevision: tk.Revision})
+				return err
+			},
 			Notify: func(ctx context.Context, actor string, nt store.NewTicket, mf domain.MessageFields) (domain.Ticket, error) {
 				fields, err := json.Marshal(mf)
 				if err != nil {
@@ -81,6 +142,12 @@ func newConvHarness(t *testing.T) *convHarness {
 				}
 				return m, err
 			},
+			Counted:     scaleplan.Counted,
+			Draining:    func() bool { return false },
+			Wake:        func(string) {},
+			Watched:     func(id string) bool { return h.watched[id] },
+			IsReadOnly:  func(id string) bool { return h.readOnly[id] },
+			SetReadOnly: func(id string, ro bool) { h.readOnly[id] = ro },
 		},
 		Reports: service.Reports{
 			BlockedLabel: triggers.BlockedLabel,
