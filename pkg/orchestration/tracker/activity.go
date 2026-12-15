@@ -52,8 +52,10 @@ func (a activityClients) GitHubSelf(ctx context.Context, repo string) string {
 // ActivitySource is the configured activity source: the test fake, else
 // the live APIs.
 func (s *Service) ActivitySource() activity.Source {
-	if src := s.d.ActivitySource(); src != nil {
-		return src
+	if s.d.ActivitySource != nil {
+		if src := s.d.ActivitySource(); src != nil {
+			return src
+		}
 	}
 	return &activity.Live{C: activityClients{engineHost{s}}}
 }

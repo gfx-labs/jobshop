@@ -171,7 +171,7 @@ func TestLearnFinding(t *testing.T) {
 		assert.Empty(t, failures(c), "firing the scan records nothing")
 		_, err := c.closeTicket(t.Context(), sc, rpc.CloseParams{})
 		require.NoError(t, err)
-		c.completeRun(t.Context(), run.ID)
+		c.runService().CompleteRun(t.Context(), run.ID)
 		assert.Equal(t, domain.RunDone, runStateOf(t, c, run.ID))
 		assert.Empty(t, learnings(t, c, store.LearningFilter{}), "step %s closed done", step.ID)
 	})

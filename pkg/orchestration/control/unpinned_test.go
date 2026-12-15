@@ -3,7 +3,6 @@ package control_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -95,7 +94,7 @@ func TestUnpinnedRunFollowsLiveCallbacks(t *testing.T) {
 	assert.NotEqual(t, before, runFieldsOf(t, c, id).Automation.Digest, "the run moved to the live manifest")
 
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: steps[1].ID}, nil)
-	c.PassUntil(func() bool { return showRun(t, c.Admin, id).Run.Status == domain.StatusClosed }, "run did not finish")
+	waitRunClosed(t, c, id, "run did not finish")
 	assert.Equal(t, 1, countContaining(commentsOf(t, c, id), "Repinned to the live callback manifest"), "one comment for the move")
 }
 
@@ -151,7 +150,7 @@ def handle(event, args):
 
 	deploy(t, c, root, strings.ReplaceAll(script, `"v1"`, `"v2"`))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: gate.ID}, nil)
-	c.PassUntil(func() bool { return showRun(t, c.Admin, id).Run.Status == domain.StatusClosed }, "script step did not run under the new code")
+	waitRunClosed(t, c, id, "script step did not run under the new code")
 
 	f := runFieldsOf(t, c, id)
 	assert.Equal(t, domain.RunDone, f.State)
@@ -172,7 +171,7 @@ func TestUnpinnedIncompatibleEditFailsInCallback(t *testing.T) {
     if step.id == "a":`, 1)
 	deploy(t, c, root, broken)
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
-	c.PassUntil(func() bool { return runFieldsOf(t, c, id).State == domain.RunNeedsHuman }, "incompatible callback did not stop the run")
+	waitRunState(t, c, id, domain.RunNeedsHuman, "incompatible callback did not stop the run")
 	comments := commentsOf(t, c, id)
 	assert.Equal(t, 1, countContaining(comments, "unknown step a"), "the callback's error is on the run: %v", comments)
 	assert.Zero(t, countContaining(comments, "manifest changed"), "not a pin failure: %v", comments)
@@ -203,12 +202,10 @@ def handle(event, args):
     return []
 `
 	root := hookTestRoot(t, script)
-	data, err := os.ReadFile(root.Config())
-	require.NoError(t, err)
-	testutil.WriteFile(t, root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600)
+	appendConfig(t, root, "automation: {http: true}\n")
 	c := controltest.StartWith(t, root)
 	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}})
-	c.PassUntil(func() bool { return runFieldsOf(t, c, run.Run.ID).State == domain.RunNeedsHuman }, "missing prompt did not stop the hook")
+	waitRunState(t, c, run.Run.ID, domain.RunNeedsHuman, "missing prompt did not stop the hook")
 
 	// The edit asks a different URL, so the recorded call does not match.
 	deploy(t, c, root, strings.Replace(script, `http.get(run.inputs["url"])`, `http.get(run.inputs["url"] + "/changed")`, 1))
@@ -235,7 +232,7 @@ func TestPinnedRunStopsOnDeploy(t *testing.T) {
 
 	deploy(t, c, root, strings.ReplaceAll(unpinnedV1, "second v1", "second v2"))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
-	c.PassUntil(func() bool { return runFieldsOf(t, c, id).State == domain.RunNeedsHuman }, "pinned run did not stop")
+	waitRunState(t, c, id, domain.RunNeedsHuman, "pinned run did not stop")
 	comments := commentsOf(t, c, id)
 	assert.Equal(t, 1, countContaining(comments, "hook manifest changed"), "%v", comments)
 	assert.Zero(t, countContaining(comments, "Repinned"))
@@ -245,7 +242,12 @@ func TestPinnedRunStopsOnDeploy(t *testing.T) {
 
 	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: id, Repin: true}, nil))
 	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "repinned run did not continue")
+	assert.Equal(t, domain.RunRunning, runFieldsOf(t, c, id).State)
 	assert.Equal(t, "second v2", showRun(t, c.Admin, id).Steps[1].Body)
+	assert.Equal(t, 1, countContaining(commentsOf(t, c, id), "Repinned to the live callback manifest"), "the repin is logged as a run comment")
+
+	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: showRun(t, c.Admin, id).Steps[1].ID}, nil)
+	waitRunClosed(t, c, id, "repinned run did not finish")
 }
 
 // A run stranded by a changed manifest before the option existed (here: a
@@ -259,13 +261,10 @@ func TestStrandedRunResumesWithoutRepin(t *testing.T) {
 	id, first := startOpenRun(t, c)
 	deploy(t, c, root, strings.ReplaceAll(unpinnedV1, "second v1", "second v2"))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
-	c.PassUntil(func() bool { return runFieldsOf(t, c, id).State == domain.RunNeedsHuman }, "pinned run did not stop")
+	waitRunState(t, c, id, domain.RunNeedsHuman, "pinned run did not stop")
 
 	// Turning the option off releases the run.
-	path := filepath.Join(root.Dir, "pack.cue")
-	pack, err := os.ReadFile(path)
-	require.NoError(t, err)
-	testutil.WriteText(t, path, strings.Replace(string(pack), "    pin_callbacks: true\n", "", 1))
+	patchFile(t, filepath.Join(root.Dir, "pack.cue"), "    pin_callbacks: true\n", "")
 	c.Call(rpc.MethodReload, struct{}{}, nil)
 	c.Call(rpc.MethodRunResume, rpc.RunResumeParams{ID: id}, nil)
 	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "stranded run did not continue")
@@ -296,14 +295,6 @@ def handle(event, args):
 		return "  " + name + `: {project: "js", agent: "fake", max_sessions: 0, dir: "$ROOT"}` + "\n"
 	}
 	grant := "automation: {http: true}\n"
-	edit := func(t *testing.T, root config.Root, file, from, to string) {
-		t.Helper()
-		path := filepath.Join(root.Dir, file)
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.Contains(t, string(data), from)
-		testutil.WriteText(t, path, strings.Replace(string(data), from, to, 1))
-	}
 	for name, tc := range map[string]struct {
 		next    string
 		before  string // pools and grants present when the run starts
@@ -312,26 +303,24 @@ def handle(event, args):
 		failure string // empty: the run continues
 	}{
 		"grant and pool added": {next: "later", change: func(t *testing.T, root config.Root) {
-			edit(t, root, "pack.cue", "pools: {\n", "pools: {\n"+strings.ReplaceAll(pool("later"), "$ROOT", root.Dir))
-			data, err := os.ReadFile(root.Config())
-			require.NoError(t, err)
-			testutil.WriteFile(t, root.Config(), append(data, []byte(grant)...), 0o600)
+			patchFile(t, filepath.Join(root.Dir, "pack.cue"), "pools: {\n", "pools: {\n"+strings.ReplaceAll(pool("later"), "$ROOT", root.Dir))
+			appendConfig(t, root, grant)
 		}},
 		"pool removed": {next: "spare", granted: true, before: pool("spare"), change: func(t *testing.T, root config.Root) {
-			edit(t, root, "pack.cue", strings.ReplaceAll(pool("spare"), "$ROOT", root.Dir), "")
+			patchFile(t, filepath.Join(root.Dir, "pack.cue"), strings.ReplaceAll(pool("spare"), "$ROOT", root.Dir), "")
 		}, failure: "spare"},
 		"grant removed": {next: "dev", granted: true, change: func(t *testing.T, root config.Root) {
-			edit(t, root, "jobshop.yaml", grant, "")
+			patchFile(t, root.Config(), grant, "")
 		}, failure: "http"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := hookTestRoot(t, script)
-			edit(t, root, "pack.cue", "pools: {\n", "pools: {\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir))
+			if tc.before != "" {
+				patchFile(t, filepath.Join(root.Dir, "pack.cue"), "pools: {\n", "pools: {\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir))
+			}
 			if tc.granted {
-				data, err := os.ReadFile(root.Config())
-				require.NoError(t, err)
-				testutil.WriteFile(t, root.Config(), append(data, []byte(grant)...), 0o600)
+				appendConfig(t, root, grant)
 			}
 			c := controltest.StartWith(t, root)
 			run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL, "next": tc.next}})
@@ -350,7 +339,7 @@ def handle(event, args):
 				assert.NotContains(t, startScope.Pools, "later")
 				return
 			}
-			c.PassUntil(func() bool { return runFieldsOf(t, c, run.Run.ID).State == domain.RunNeedsHuman }, "narrowed authority did not stop the run")
+			waitRunState(t, c, run.Run.ID, domain.RunNeedsHuman, "narrowed authority did not stop the run")
 			comments := commentsOf(t, c, run.Run.ID)
 			assert.Equal(t, 1, countContaining(comments, tc.failure), "%v", comments)
 			assert.Zero(t, countContaining(comments, "manifest changed"), "%v", comments)

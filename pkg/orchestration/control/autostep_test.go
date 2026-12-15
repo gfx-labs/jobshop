@@ -234,13 +234,6 @@ func passUntilWall(t *testing.T, root config.Root, cond func() bool, msg string)
 	}, 30*time.Second, 10*time.Millisecond, msg)
 }
 
-func stepFields(t *testing.T, s domain.Ticket) domain.StepFields {
-	t.Helper()
-	f, err := domain.DecodeFields[domain.StepFields](s)
-	require.NoError(t, err)
-	return f
-}
-
 // TestAutoStepsMixedRun runs command, http and agent steps in one run: a
 // not-yet result defers without a failure, output feeds the next step,
 // and the agent step waits for a session.

@@ -1,10 +1,17 @@
 package control
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +24,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
@@ -177,4 +185,128 @@ func setConfig(t *testing.T, c *Controller, cfgYAML string) {
 	t.Helper()
 	testutil.WriteText(t, c.root.Config(), cfgYAML)
 	installConfig(t, c, loadConfig(t, c.root))
+}
+
+const scanYAML = `projects:
+  js: {}
+agents:
+  fake: {command: /bin/false}
+pools:
+  dev: {agent: fake, dir: %[1]q}
+  plan: {agent: fake, dir: %[1]q}
+workflows:
+  triage:
+    vars: [signal, subject, detail]
+    escalate_pool: plan
+    steps:
+      - {id: diagnose, pool: plan, retries: 1, title: "Finding {{.signal}} {{.subject}}", prompt: "Check {{.subject}}: {{.detail}}"}
+  work:
+    vars: [n]
+    issue: n
+    repo: acme/widget
+    steps:
+      - {id: a, pool: dev, retries: 1, title: "A {{.n}}", prompt: a}
+      - {id: b, pool: dev, title: "B {{.n}}", prompt: b}
+triggers:
+  scan:
+    when:
+      scan:
+        - {signal: ready_unclaimed, after: 1h}
+        - {signal: pool_quarantined}
+        - {signal: step_idle, after: 1h}
+        - {signal: session_silent, after: 30m}
+        - {signal: needs_human, after: 2h}
+        - {signal: blocked, after: 1h}
+        - {signal: issue_no_run, repo: acme/widget, check: "cat %[1]s/issues"}
+    run:
+      workflow: triage
+      vars: {signal: "{{.signal}}", subject: "{{.subject}}", detail: "{{.detail}}"}
+    cooldown: 10m
+    max_runs: 2
+`
+
+// scanClock is a clock.Fake with the lower-case helpers these tests use.
+type scanClock struct{ *clock.Fake }
+
+func newScanClock(t time.Time) *scanClock { return &scanClock{clock.NewFake(t)} }
+
+func (c *scanClock) now() time.Time { return c.Now() }
+
+func (c *scanClock) advance(d time.Duration) { c.Advance(d) }
+
+// scanController builds a controller without serving: the test calls the
+// finding functions directly with a fake clock.
+func scanController(t *testing.T) (*Controller, *scanClock, string) {
+	t.Helper()
+	return scanControllerYAML(t, scanYAML)
+}
+
+// scanControllerYAML is scanController with a config whose %[1]s is
+// the temp dir.
+func scanControllerYAML(t *testing.T, yaml string) (*Controller, *scanClock, string) {
+	t.Helper()
+	dir := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(dir, config.FileName), fmt.Appendf(nil, yaml, dir), 0o600)
+	root := config.Root{Dir: dir}
+	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	c := fixtureController(t, root, loadConfig(t, root), clk, nil)
+	return c, clk, dir
+}
+
+func findingKeys(t *testing.T, c *Controller) []string {
+	t.Helper()
+	found, err := c.triggerEngine().Detect(t.Context(), c.config(), c.config().Triggers["scan"], nil)
+	require.NoError(t, err)
+	var out []string
+	for _, s := range found {
+		out = append(out, s.KeyWith(config.DefaultScanKeyPrefix))
+	}
+	return out
+}
+
+// lockedBuf is a log sink written from off-tick goroutines.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// offTickController is a finding controller that runs calls outside the
+// tick as Run sets it up (JOB-103), logging to log, with metrics.
+func offTickController(t *testing.T, yaml string, log io.Writer) (*Controller, *scanClock, string) {
+	t.Helper()
+	c, clk, dir := scanControllerYAML(t, yaml)
+	c.root.Dir = dir
+	c.log = slog.New(slog.NewTextHandler(log, nil))
+	c.metrics = testMetrics(t)
+	c.backgroundChecks = true
+	c.offWake = make(chan struct{}, 1)
+	t.Cleanup(c.wg.Wait)
+	return c, clk, dir
+}
+
+// testTriggerPass runs the trigger step of a tick under the tick lock, as
+// tick does.
+func (c *Controller) testTriggerPass(t *testing.T) {
+	t.Helper()
+	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
+	defer unlock()
+	c.runTriggers(t.Context(), c.config())
+}
+
+func sign(secret string, b []byte) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write(b)
+	return hex.EncodeToString(m.Sum(nil))
 }

@@ -26,8 +26,10 @@ func (h threadsHost) Login(ctx context.Context, name string, id config.Identity)
 
 // ThreadSource is the comment source: the test fake, else gh and Linear.
 func (s *Service) ThreadSource() threads.Source {
-	if src := s.d.ThreadSource(); src != nil {
-		return src
+	if s.d.ThreadSource != nil {
+		if src := s.d.ThreadSource(); src != nil {
+			return src
+		}
 	}
 	return s.Threads.DefaultSource()
 }

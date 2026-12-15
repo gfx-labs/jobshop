@@ -10,7 +10,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
-	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
@@ -50,7 +49,6 @@ type Dependencies struct {
 	ActivitySource func() activity.Source
 	ThreadSource   func() threads.Source
 	LinearURL      func() string
-	IssueOpen      func(context.Context, linear.GitHubDep) (bool, error)
 	InboxActivity  func(context.Context, []rpc.ActivityItem)
 	InboxComment   threads.Put
 	Ingest         func(context.Context)

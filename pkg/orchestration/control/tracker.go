@@ -30,11 +30,8 @@ func (h triggerHost) newTracker() *tracker.Service {
 		Root: c.root, Host: h, After: c.after, OffCalls: c.offCalls, Queue: c.queue,
 		Credentials: trackerCredentials{c}, HostToken: &identity.HostToken{}, JWT: identity.JWTFor,
 		IsOutage: identity.Outage, Outages: &c.outages, OutageProbe: c.opt.OutageProbe, StepEvent: c.stepEvent,
-		ActivitySource: func() activity.Source { return c.activitySrc },
-		ThreadSource:   func() threads.Source { return c.subSource },
-		LinearURL:      func() string { return c.linearURL },
-		IssueOpen:      c.ghIssueOpen,
-		InboxActivity:  c.tickets().InboxActivity, InboxComment: c.tickets().InboxComment, Ingest: c.tickets().IngestPass,
+		LinearURL:     func() string { return c.linearURL },
+		InboxActivity: c.tickets().InboxActivity, InboxComment: c.tickets().InboxComment, Ingest: c.tickets().IngestPass,
 		Changed: func(now time.Time) {
 			if c.events != nil {
 				c.events.Publish([]rpc.Event{{Kind: rpc.EventKindActivity, Time: now}})

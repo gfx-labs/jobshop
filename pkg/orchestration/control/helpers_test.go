@@ -10,9 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 // selfPid is skipped by cleanup that signals host pids: an in-process
@@ -49,4 +52,39 @@ func seedStore(t *testing.T, root config.Root, fn func(st store.Store)) {
 	require.NoError(t, err)
 	fn(st)
 	require.NoError(t, st.Close())
+}
+
+func stepFields(t *testing.T, s domain.Ticket) domain.StepFields {
+	t.Helper()
+	f, err := domain.DecodeFields[domain.StepFields](s)
+	require.NoError(t, err)
+	return f
+}
+
+// claimAs claims ticket id for holder through the admin socket.
+func claimAs(t *testing.T, admin *rpc.Client, id, holder string) rpc.ClaimResult {
+	t.Helper()
+	var cl rpc.ClaimResult
+	require.NoError(t, admin.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{ID: id, Holder: holder}, &cl))
+	return cl
+}
+
+func ticketOf(t *testing.T, client *rpc.Client, id string) domain.Ticket {
+	t.Helper()
+	return getTicket(t, client, id).Ticket
+}
+
+func appendConfig(t *testing.T, root config.Root, extra string) {
+	t.Helper()
+	b, err := os.ReadFile(root.Config())
+	require.NoError(t, err)
+	testutil.WriteFile(t, root.Config(), append(b, extra...), 0o600)
+}
+
+func patchFile(t *testing.T, path, old, replacement string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(b), old)
+	testutil.WriteText(t, path, strings.Replace(string(b), old, replacement, 1))
 }

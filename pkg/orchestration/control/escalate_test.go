@@ -19,9 +19,7 @@ import (
 
 func failures(t *testing.T, tk domain.Ticket) int {
 	t.Helper()
-	f, err := domain.DecodeFields[domain.StepFields](tk)
-	require.NoError(t, err)
-	return f.Failures
+	return stepFields(t, tk).Failures
 }
 
 // escalations lists escalation tickets for run.
@@ -35,14 +33,6 @@ func escalations(t *testing.T, admin *rpc.Client, run string) []domain.Ticket {
 		}
 	}
 	return out
-}
-
-// claimAs claims ticket id for holder through the admin socket.
-func claimAs(t *testing.T, admin *rpc.Client, id, holder string) rpc.ClaimResult {
-	t.Helper()
-	var cl rpc.ClaimResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{ID: id, Holder: holder}, &cl))
-	return cl
 }
 
 // TestStepFailureSources counts one failure for each source: close

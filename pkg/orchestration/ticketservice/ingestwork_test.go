@@ -125,6 +125,12 @@ func (h *ingestHarness) call(ctx context.Context, method string, params, out any
 			return err
 		}
 		res, err = h.svc.IngestAdmit(ctx, p)
+	case rpc.MethodIngestDispatch:
+		var p rpc.IngestClaimParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return err
+		}
+		res, err = h.svc.IngestDispatch(ctx, p)
 	default:
 		h.t.Fatalf("unexpected method %s", method)
 	}

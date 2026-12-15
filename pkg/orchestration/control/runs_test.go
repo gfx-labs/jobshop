@@ -269,6 +269,20 @@ func runState(t *testing.T, r rpc.RunResult) string {
 	return f.State
 }
 
+func listRuns(t *testing.T, admin *rpc.Client, p rpc.RunListParams) []domain.Ticket {
+	t.Helper()
+	var runs []domain.Ticket
+	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, p, &runs))
+	return runs
+}
+
+func cancelRun(t *testing.T, admin *rpc.Client, id string) rpc.RunResult {
+	t.Helper()
+	var got rpc.RunResult
+	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunCancel, rpc.IDParams{ID: id}, &got))
+	return got
+}
+
 // TestRunStart creates the run and its steps in one graph: only step 1 is
 // ready, templates are filled, meta carries the issue.
 func TestRunStart(t *testing.T) {
@@ -287,19 +301,14 @@ func TestRunStart(t *testing.T) {
 	assert.Equal(t, "Implement #42 in /src.\n", s0.Body, "run vars and pack vars filled")
 	assert.JSONEq(t, `{"github":{"repo":"acme/widget","issue":42}}`, string(s0.Meta))
 	assert.JSONEq(t, `{"github":{"repo":"acme/widget","issue":42}}`, string(r.Run.Meta))
-	sf, err := domain.DecodeFields[domain.StepFields](s0)
-	require.NoError(t, err)
-	assert.Equal(t, domain.StepFields{Run: r.Run.ID, Step: "implement", Index: 0, Retries: 3}, sf)
-	sf, err = domain.DecodeFields[domain.StepFields](r.Steps[1])
-	require.NoError(t, err)
-	assert.Equal(t, config.DefaultStepRetries, sf.Retries)
+	assert.Equal(t, domain.StepFields{Run: r.Run.ID, Step: "implement", Index: 0, Retries: 3}, stepFields(t, s0))
+	assert.Equal(t, config.DefaultStepRetries, stepFields(t, r.Steps[1]).Retries)
 
 	assert.Equal(t, []string{s0.ID}, readyIDs(t, admin), "only the first step is ready")
 	closeStep(t, admin, s0.ID, "done")
 	assert.Equal(t, []string{r.Steps[1].ID}, readyIDs(t, admin))
 
-	var runs []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, rpc.RunListParams{State: domain.RunRunning}, &runs))
+	runs := listRuns(t, admin, rpc.RunListParams{State: domain.RunRunning})
 	require.Len(t, runs, 1)
 	assert.Equal(t, r.Run.ID, runs[0].ID)
 }
@@ -317,9 +326,7 @@ func TestRunStepPoolVar(t *testing.T) {
 	err := admin.Call(t.Context(), rpc.MethodRunStart, rpc.RunStartParams{Workflow: "routed", Vars: map[string]string{"review_pool": "nope"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `unknown pool "nope"`)
-	var runs []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, rpc.RunListParams{}, &runs))
-	assert.Len(t, runs, 2, "a bad pool creates no ticket")
+	assert.Len(t, listRuns(t, admin, rpc.RunListParams{}), 2, "a bad pool creates no ticket")
 }
 
 // TestRunRetryPool: a step routed to a cheaper pool moves to its
@@ -329,9 +336,7 @@ func TestRunRetryPool(t *testing.T) {
 	admin := runRoot(t)
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "tiered", Vars: map[string]string{"dev_pool": "dev"}})
 	require.Equal(t, "dev", r.Steps[0].Pool)
-	sf, err := domain.DecodeFields[domain.StepFields](r.Steps[0])
-	require.NoError(t, err)
-	assert.Equal(t, "refinery", sf.RetryPool)
+	assert.Equal(t, "refinery", stepFields(t, r.Steps[0]).RetryPool)
 
 	closeStep(t, admin, r.Steps[0].ID, "failed")
 	got := showRun(t, admin, r.Run.ID)
@@ -350,11 +355,9 @@ func TestRunRetryPool(t *testing.T) {
 	// Started on the retry pool (the pack default): nothing to move.
 	r = startRun(t, admin, rpc.RunStartParams{Workflow: "tiered"})
 	assert.Equal(t, "refinery", r.Steps[0].Pool)
-	sf, err = domain.DecodeFields[domain.StepFields](r.Steps[0])
-	require.NoError(t, err)
-	assert.Empty(t, sf.RetryPool)
+	assert.Empty(t, stepFields(t, r.Steps[0]).RetryPool)
 
-	err = admin.Call(t.Context(), rpc.MethodRunStart, rpc.RunStartParams{Workflow: "tiered", Vars: map[string]string{"dev_pool": "nope"}}, nil)
+	err := admin.Call(t.Context(), rpc.MethodRunStart, rpc.RunStartParams{Workflow: "tiered", Vars: map[string]string{"dev_pool": "nope"}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `unknown pool "nope"`)
 }
@@ -366,13 +369,11 @@ func TestRunStepResources(t *testing.T) {
 	a := startRun(t, admin, rpc.RunStartParams{Workflow: "locked", Vars: map[string]string{"pr": "1"}})
 	b := startRun(t, admin, rpc.RunStartParams{Workflow: "locked", Vars: map[string]string{"pr": "1"}})
 	c := startRun(t, admin, rpc.RunStartParams{Workflow: "locked", Vars: map[string]string{"pr": "2"}})
-	sf, err := domain.DecodeFields[domain.StepFields](a.Steps[0])
-	require.NoError(t, err)
-	assert.Equal(t, []string{"pr:acme#1", "emu"}, sf.Resources)
+	assert.Equal(t, []string{"pr:acme#1", "emu"}, stepFields(t, a.Steps[0]).Resources)
 
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{ID: a.Steps[0].ID, Holder: "s1"}, nil))
+	claimAs(t, admin, a.Steps[0].ID, "s1")
 	assert.ElementsMatch(t, []string{c.Steps[0].ID}, readyIDs(t, admin), "pr 1 is held; pr 2 is free")
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{ID: c.Steps[0].ID, Holder: "s2"}, nil))
+	claimAs(t, admin, c.Steps[0].ID, "s2")
 	assert.Empty(t, readyIDs(t, admin), "emu (max 2) is full too")
 	// run show says what b waits on (#408).
 	assert.Equal(t, []domain.ResourceWait{{Ticket: b.Steps[0].ID, Key: "emu", Held: 2, Capacity: 2}}, showRun(t, admin, b.Run.ID).Waits)
@@ -393,9 +394,7 @@ func TestRunPlacement(t *testing.T) {
 	high := startRun(t, admin, rpc.RunStartParams{Workflow: "placed", Vars: map[string]string{"pr": "3", "risk": "high"}})
 	placement := func(id string) (string, *domain.StepPlacement) {
 		r := showRun(t, admin, id)
-		sf, err := domain.DecodeFields[domain.StepFields](r.Steps[0])
-		require.NoError(t, err)
-		return r.Steps[0].Pool, sf.Placement
+		return r.Steps[0].Pool, stepFields(t, r.Steps[0]).Placement
 	}
 	pool, p := placement(high.Run.ID)
 	assert.Equal(t, "refinery", pool)
@@ -405,7 +404,7 @@ func TestRunPlacement(t *testing.T) {
 	assert.Equal(t, []string{"pr:acme#2", "flagship"}, p.Options[0].Resources)
 
 	// hog takes the only flagship slot.
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{ID: hog.Steps[0].ID, Holder: "s1"}, nil))
+	claimAs(t, admin, hog.Steps[0].ID, "s1")
 	pass(t, admin, 2)
 	pool, _ = placement(low.Run.ID)
 	assert.Equal(t, "refinery", pool, "holds out for flagship during prefer_for")
@@ -481,7 +480,7 @@ func TestRunKeyDedup(t *testing.T) {
 	other := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "7"}, Key: "sha2"})
 	assert.NotEqual(t, a.Run.ID, other.Run.ID)
 
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunCancel, rpc.IDParams{ID: a.Run.ID}, nil))
+	cancelRun(t, admin, a.Run.ID)
 	c := startRun(t, admin, p)
 	assert.NotEqual(t, a.Run.ID, c.Run.ID)
 	assert.False(t, c.Existing)
@@ -509,8 +508,7 @@ func TestRunCancel(t *testing.T) {
 	admin := runRoot(t)
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "1"}})
 	closeStep(t, admin, r.Steps[0].ID, "done")
-	var got rpc.RunResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunCancel, rpc.IDParams{ID: r.Run.ID}, &got))
+	got := cancelRun(t, admin, r.Run.ID)
 	assert.Equal(t, domain.StatusClosed, got.Run.Status)
 	assert.Equal(t, domain.RunCancelled, got.Run.Resolution)
 	assert.Equal(t, domain.RunCancelled, runState(t, got))
@@ -540,9 +538,7 @@ func TestRunResume(t *testing.T) {
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: r.Run.ID}, &got))
 	assert.Equal(t, domain.RunRunning, runState(t, got))
 	assert.Equal(t, domain.StatusOpen, got.Steps[1].Status)
-	f, err := domain.DecodeFields[domain.StepFields](got.Steps[1])
-	require.NoError(t, err)
-	assert.Equal(t, 0, f.Failures)
+	assert.Equal(t, 0, stepFields(t, got.Steps[1]).Failures)
 	assert.Equal(t, []string{r.Steps[1].ID}, readyIDs(t, admin))
 
 	// A resumed step gets its full retries again: one failure only reopens.
@@ -554,7 +550,7 @@ func TestRunResume(t *testing.T) {
 	assert.Equal(t, domain.StatusOpen, got.Steps[0].Status)
 	assert.Equal(t, []string{r.Steps[0].ID}, readyIDs(t, admin))
 
-	err = admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: r.Run.ID, Step: "nope"}, nil)
+	err := admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: r.Run.ID, Step: "nope"}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `no step "nope"`)
 }
@@ -626,97 +622,34 @@ func TestSelfdevDrill(t *testing.T) {
 func selfdevRoot(t *testing.T) *rpc.Client {
 	t.Helper()
 	t.Parallel()
-	dir := controltest.ShortDir(t)
-	root := config.Root{Dir: dir}
-	pack := filepath.Join(dir, "pack")
-	require.NoError(t, os.MkdirAll(pack, 0o700))
-	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pack: {
-	path:   "pack"
-	prefix: ""
+	root := controltest.NewRoot(t, fmt.Sprintf("pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: %q}}\n", os.Args[0]))
+	require.NoError(t, os.MkdirAll(filepath.Join(root.Dir, "pack"), 0o700))
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pack: {
+	path: "pack", prefix: ""
 	let V = vars
-	vars: {checkout: "`+dir+`", agent: "fake"}
+	vars: {checkout: "`+root.Dir+`", agent: "fake"}
 	pools: {
-		dev: {
-			agent:        V.agent
-			repo:         V.checkout
-			max_sessions: 0
-		}
-		plan: {
-			agent:        V.agent
-			repo:         V.checkout
-			max_sessions: 0
-		}
-		refinery: {
-			agent:        V.agent
-			repo:         V.checkout
-			max_sessions: 0
-		}
-		"deploy-check": {
-			agent:        V.agent
-			repo:         V.checkout
-			max_sessions: 0
+		for name in ["dev", "plan", "refinery", "deploy-check"] {
+			(name): {agent: V.agent, repo: V.checkout, max_sessions: 0}
 		}
 	}
 	workflows: {
 		"pr-work": {
-			vars: ["issue"]
-			issue:         "issue"
-			repo:          "gfx-labs/jobshop"
-			escalate_pool: "plan"
+			vars: ["issue"], issue: "issue", repo: "gfx-labs/jobshop", escalate_pool: "plan"
 			steps: [
-				{
-					id:      "implement"
-					pool:    "dev"
-					retries: 3
-					title:   "Implement #{{.issue}}"
-					prompt:  "gh issue view {{.issue}} --comments"
-				},
-				{
-					id:      "review-merge"
-					pool:    "refinery"
-					retries: 2
-					title:   "Merge #{{.issue}}"
-					prompt:  "merge"
-				},
-				{
-					id:      "post-merge"
-					pool:    "deploy-check"
-					retries: 2
-					title:   "Deploy #{{.issue}}"
-					prompt:  "deploy"
-				},
+				{id: "implement", pool: "dev", retries: 3, title: "Implement #{{.issue}}", prompt: "gh issue view {{.issue}} --comments"},
+				{id: "review-merge", pool: "refinery", retries: 2, title: "Merge #{{.issue}}", prompt: "merge"},
+				{id: "post-merge", pool: "deploy-check", retries: 2, title: "Deploy #{{.issue}}", prompt: "deploy"},
 			]
 		}
 		drill: {
-			vars: ["issue"]
-			issue:         "issue"
-			repo:          "gfx-labs/jobshop"
-			escalate_pool: "plan"
-			steps: [
-				{
-					id:      "fail"
-					pool:    "dev"
-					retries: 1
-					title:   "Drill #{{.issue}}"
-					prompt:  "jobshop close -r failed"
-				},
-			]
+			vars: ["issue"], issue: "issue", repo: "gfx-labs/jobshop", escalate_pool: "plan"
+			steps: [{id: "fail", pool: "dev", retries: 1, title: "Drill #{{.issue}}", prompt: "jobshop close -r failed"}]
 		}
 	}
 }
 `)
-	cfg := fmt.Sprintf("pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: %q}}\n", os.Args[0])
-	controltest.WriteConfig(t, root, cfg)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			require.NoError(t, err)
-		}
-	})
-	return dial(t, root.AdminSocket())
+	return startAdmin(t, root)
 }
 
 // TestRunShowStepPRLinks: a PR opened after the run started is a run link
@@ -761,13 +694,11 @@ func TestRunListWorkflowKey(t *testing.T) {
 	pr1 := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "1"}, Key: "shared"})
 	pr2 := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "2"}, Key: "issue-2"})
 	tiered := startRun(t, admin, rpc.RunStartParams{Workflow: "tiered", Vars: map[string]string{"dev_pool": "dev"}, Key: "shared"})
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunCancel, rpc.IDParams{ID: pr2.Run.ID}, nil))
+	cancelRun(t, admin, pr2.Run.ID)
 
 	ids := func(p rpc.RunListParams) []string {
-		var runs []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, p, &runs))
 		out := []string{}
-		for _, r := range runs {
+		for _, r := range listRuns(t, admin, p) {
 			out = append(out, r.ID)
 		}
 		return out
@@ -795,16 +726,14 @@ func TestRunListOpen(t *testing.T) {
 	closeStep(t, admin, stuck.Steps[1].ID, "failed")
 	closeStep(t, admin, stuck.Steps[1].ID, "failed")
 	require.Equal(t, domain.RunNeedsHuman, runState(t, showRun(t, admin, stuck.Run.ID)))
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunCancel, rpc.IDParams{ID: cancelled.Run.ID}, nil))
+	cancelRun(t, admin, cancelled.Run.ID)
 	for _, s := range finished.Steps {
 		closeStep(t, admin, s.ID, "done")
 	}
 	require.Equal(t, domain.RunDone, runState(t, showRun(t, admin, finished.Run.ID)))
 
-	var runs []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, rpc.RunListParams{State: "open"}, &runs))
 	got := []string{}
-	for _, r := range runs {
+	for _, r := range listRuns(t, admin, rpc.RunListParams{State: "open"}) {
 		got = append(got, r.ID)
 	}
 	assert.Equal(t, []string{stuck.Run.ID, running.Run.ID}, got)

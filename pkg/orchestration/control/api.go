@@ -184,20 +184,12 @@ func (c *Controller) comment(ctx context.Context, sc scope, p rpc.CommentParams)
 	return c.api().Comment(ctx, sc.identity(), p)
 }
 
-func (c *Controller) claim(ctx context.Context, sc scope, p rpc.ClaimParams) (any, error) {
-	return c.api().Claim(ctx, sc.identity(), p)
-}
-
 func (c *Controller) release(ctx context.Context, sc scope, p rpc.ReleaseParams) (any, error) {
 	return c.api().Release(ctx, sc.identity(), p)
 }
 
 func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionListParams) (any, error) {
 	return c.api().SessionList(ctx, sc.identity(), p)
-}
-
-func (c *Controller) ticketGraph(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
-	return c.api().TicketGraph(ctx, sc.identity(), p)
 }
 
 func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []domain.Ticket) ([]string, string, error) {

@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,13 +217,35 @@ func intAttrOf(s tracetest.SpanStub, key string) int64 {
 // store calls, commands) belongs to a trace.
 func TestEventJobRootSpan(t *testing.T) {
 	t.Parallel()
+	const eventTriggerYAML = `projects:
+  js: {}
+agents:
+  fake: {command: /bin/false}
+pools:
+  dev: {agent: fake, dir: %[1]q}
+triggers:
+  green:
+    on:
+      - github: {event: workflow_run, action: completed, workflow: ci, branch: master, conclusion: success}
+    command:
+      run: echo deploy {{.event.head_sha}} >> deployed
+`
 	exp := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
 	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
 	c, _, _ := scanControllerYAML(t, eventTriggerYAML)
 	c.tracer = tp.Tracer("test")
 
-	c.triggerEngine().Events([]domain.InboxItem{workflowRun("d1", "master", "success", "aaa")})
+	p, err := json.Marshal(map[string]any{
+		"action": "completed",
+		"workflow_run": map[string]any{
+			"name": "CI", "path": ".github/workflows/ci.yml", "head_branch": "master",
+			"head_sha": "aaa", "conclusion": "success",
+		},
+		"repository": map[string]any{"full_name": "acme/app"},
+	})
+	require.NoError(t, err)
+	c.triggerEngine().Events([]domain.InboxItem{{Source: "github", DeliveryID: "d1", Kind: "workflow_run", RepoOrTeam: "acme/app", Payload: p}})
 	c.wg.Wait()
 
 	var job tracetest.SpanStub
@@ -234,7 +257,7 @@ func TestEventJobRootSpan(t *testing.T) {
 	require.NotEmpty(t, job.Name, "root span for the event job")
 	assert.False(t, job.Parent.IsValid(), "a root span")
 	assert.Equal(t, []string{"green"}, stringsOf(job, "jobshop.triggers"))
-	assert.Len(t, triggerTickets(t, c, "green"), 1, "the job ran the trigger")
+	assert.Len(t, mustList(t, c, store.Filter{MetaPack: triggerPack, MetaKey: "name", MetaValue: "green"}), 1, "the job ran the trigger")
 }
 
 func stringsOf(s tracetest.SpanStub, key string) []string {

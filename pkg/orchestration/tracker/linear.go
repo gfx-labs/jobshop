@@ -201,9 +201,6 @@ func (k storeKeys) Finish(ctx context.Context, key, result string) (string, erro
 // GitHubIssueOpen reads a GitHub issue's state as the identity covering
 // its repo.
 func (h linearHost) GitHubIssueOpen(ctx context.Context, cfg *config.Config, d linear.GitHubDep) (bool, error) {
-	if open := h.s.d.IssueOpen; open != nil {
-		return open(ctx, d)
-	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	var v struct {

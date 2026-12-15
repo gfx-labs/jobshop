@@ -265,7 +265,7 @@ func TestConfigWatchRedactRules(t *testing.T) {
 // back into during a pass or an event job (JOB-104, JOB-145). The engine's
 // own code is checked by TestPassConfigInEngine in pkg/orchestration/triggers.
 var passRoots = []string{
-	"tick", "fireTriggerEvent", "fireFinding", "signalPoolQuarantined", "signalResourceWait",
+	"tick", "fireTriggerEvent", "signalPoolQuarantined", "signalResourceWait",
 	"signalIngest", "signalLinearIssues", "waitsOnQuestion", "editsHold", "runTriggers",
 }
 

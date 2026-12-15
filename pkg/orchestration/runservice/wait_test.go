@@ -185,6 +185,13 @@ func (h *waitHarness) admin() runservice.Caller {
 	return runservice.Caller{
 		Scope:   runservice.Scope{Admin: true, Actor: "admin", Project: "js"},
 		Current: func(_ context.Context, id string) (string, error) { return id, nil },
+		HeldClaim: func(ctx context.Context, id string) (store.Claim, error) {
+			tk, err := h.st.Get(ctx, id)
+			if err != nil {
+				return store.Claim{}, err
+			}
+			return store.Claim{TicketID: tk.ID, Holder: tk.Holder, Fence: tk.Fence, LeaseUntil: tk.LeaseUntil}, nil
+		},
 	}
 }
 
