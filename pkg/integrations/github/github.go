@@ -313,19 +313,11 @@ func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any,
 	if vars == nil {
 		vars = map[string]any{}
 	}
-	resp, err := c.Raw(ctx, Request{Method: http.MethodPost, Path: endpoint, Body: map[string]any{"query": query, "variables": vars}, Route: "/graphql"})
+	resp, err := c.Raw(ctx, Request{Method: http.MethodPost, Path: endpoint, Body: transport.GraphQLRequest{Query: query, Variables: vars}, Route: "/graphql"})
 	if err != nil {
 		return err
 	}
-	var r struct {
-		// Message is the body of a non-GraphQL error, such as a 403.
-		Message string          `json:"message"`
-		Data    json.RawMessage `json:"data"`
-		Errors  []struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"errors"`
-	}
+	var r transport.GraphQLResponse
 	at := retryAt(resp.Header, time.Now())
 	if err := json.Unmarshal(resp.Body, &r); err != nil {
 		if resp.Status != http.StatusOK {
@@ -334,16 +326,12 @@ func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any,
 		return fmt.Errorf("github graphql: HTTP %d: invalid JSON response", resp.Status)
 	}
 	if len(r.Errors) > 0 {
-		msgs := make([]string, len(r.Errors))
-		for i, e := range r.Errors {
-			msgs[i] = e.Message
-		}
 		// GraphQL reports a used-up rate limit as a 200 with a RATE_LIMITED
 		// error type.
 		if r.Errors[0].Type == "RATE_LIMITED" {
-			return &StatusError{Method: http.MethodPost, Path: "/graphql", Status: http.StatusTooManyRequests, Body: strings.Join(msgs, "; "), RetryAt: at}
+			return &StatusError{Method: http.MethodPost, Path: "/graphql", Status: http.StatusTooManyRequests, Body: r.Messages(), RetryAt: at}
 		}
-		return fmt.Errorf("github graphql: %s", strings.Join(msgs, "; "))
+		return fmt.Errorf("github graphql: %s", r.Messages())
 	}
 	if resp.Status != http.StatusOK || len(r.Data) == 0 || string(r.Data) == "null" {
 		if resp.Status != http.StatusOK {

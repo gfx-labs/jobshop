@@ -1,17 +1,19 @@
 package github
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	gh "github.com/google/go-github/v88/github"
 
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
@@ -224,37 +226,32 @@ func commitChecks(ctx context.Context, repo, sha string) ([]Check, error) {
 // and for a PR its reviews and review comments. Reviews carry no since
 // filter, so the caller filters by At.
 func (CLI) Comments(ctx context.Context, th Thread, since time.Time) ([]Comment, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	base := fmt.Sprintf("repos/%s", th.Repo)
 	s := since.UTC().Format(time.RFC3339)
-	const user = `author: .user.login, bot: (.user.type == "Bot")`
-	queries := [][2]string{{
-		fmt.Sprintf("%s/issues/%d/comments?since=%s&per_page=100", base, th.Number, s),
-		`.[] | {id: ("c" + (.id|tostring)), kind: "comment", body, url: .html_url, at: .updated_at, ` + user + `}`,
-	}}
-	if th.PR {
-		queries = append(queries,
-			[2]string{
-				fmt.Sprintf("%s/pulls/%d/reviews?per_page=100", base, th.Number),
-				`.[] | select(.submitted_at != null) | {id: ("r" + (.id|tostring)), kind: "review", state, body, url: .html_url, at: .submitted_at, ` + user + `}`,
-			},
-			[2]string{
-				fmt.Sprintf("%s/pulls/%d/comments?since=%s&per_page=100", base, th.Number, s),
-				`.[] | {id: ("p" + (.id|tostring)), kind: "review comment", body, url: .html_url, at: .updated_at, ` + user + `}`,
-			})
+	api := func(format string, args ...any) ([]byte, error) {
+		return run(ctx, "api", "--paginate", "--slurp", fmt.Sprintf(base+format, args...))
 	}
-	var out []Comment
-	for _, q := range queries {
-		cmd, done := telemetry.ExecContext(ctx, "gh-api", "gh", "api", "--paginate", q[0], "--jq", q[1])
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		b, err := cmd.Output()
-		done(err)
-		if err != nil {
-			return nil, fmt.Errorf("gh api %s: %w: %s", q[0], err, strings.TrimSpace(stderr.String()))
+	b, err := api("/issues/%d/comments?since=%s&per_page=100", th.Number, s)
+	if err != nil {
+		return nil, err
+	}
+	out, err := ParseIssueComments(b)
+	if err != nil {
+		return nil, err
+	}
+	if th.PR {
+		if b, err = api("/pulls/%d/reviews?per_page=100", th.Number); err != nil {
+			return nil, err
 		}
-		cs, err := ParseCommentLines(b)
+		rs, err := ParseReviewComments(b)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rs...)
+		if b, err = api("/pulls/%d/comments?since=%s&per_page=100", th.Number, s); err != nil {
+			return nil, err
+		}
+		cs, err := ParsePullComments(b)
 		if err != nil {
 			return nil, err
 		}
@@ -264,35 +261,62 @@ func (CLI) Comments(ctx context.Context, th Thread, since time.Time) ([]Comment,
 	return out, nil
 }
 
-// ParseCommentLines reads the JSON lines the gh --jq filters print.
-func ParseCommentLines(b []byte) ([]Comment, error) {
+// pages flattens the slurped pages (gh api --paginate --slurp) of a list
+// endpoint into go-github's type for one item.
+func pages[T any](b []byte, what string) ([]*T, error) {
+	var ps [][]*T
+	if err := json.Unmarshal(b, &ps); err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return slices.Concat(ps...), nil
+}
+
+func isBot(u *gh.User) bool { return u.GetType() == "Bot" }
+
+// ParseIssueComments reads the slurped pages of GET .../issues/{n}/comments.
+func ParseIssueComments(b []byte) ([]Comment, error) {
+	cs, err := pages[gh.IssueComment](b, "issue comments")
 	var out []Comment
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+	for _, c := range cs {
+		out = append(out, Comment{
+			ID: "c" + strconv.FormatInt(c.GetID(), 10), Author: c.GetUser().GetLogin(), Bot: isBot(c.User),
+			Kind: "comment", Body: c.GetBody(), URL: c.GetHTMLURL(), At: c.GetUpdatedAt().Time,
+		})
+	}
+	return out, err
+}
+
+// ParsePullComments reads the slurped pages of GET .../pulls/{n}/comments,
+// the line comments of a review.
+func ParsePullComments(b []byte) ([]Comment, error) {
+	cs, err := pages[gh.PullRequestComment](b, "review comments")
+	var out []Comment
+	for _, c := range cs {
+		out = append(out, Comment{
+			ID: "p" + strconv.FormatInt(c.GetID(), 10), Author: c.GetUser().GetLogin(), Bot: isBot(c.User),
+			Kind: "review comment", Body: c.GetBody(), URL: c.GetHTMLURL(), At: c.GetUpdatedAt().Time,
+		})
+	}
+	return out, err
+}
+
+// ParseReviewComments reads the slurped pages of GET .../pulls/{n}/reviews
+// as comments. A pending review has no submit time and is left out, and so
+// is a COMMENTED review without a body: its line comments arrive on their
+// own.
+func ParseReviewComments(b []byte) ([]Comment, error) {
+	rs, err := pages[gh.PullRequestReview](b, "reviews")
+	var out []Comment
+	for _, r := range rs {
+		if r.SubmittedAt == nil || (r.GetState() == "COMMENTED" && strings.TrimSpace(r.GetBody()) == "") {
 			continue
 		}
-		var r struct {
-			ID     string    `json:"id"`
-			Kind   string    `json:"kind"`
-			State  string    `json:"state"`
-			Body   string    `json:"body"`
-			URL    string    `json:"url"`
-			At     time.Time `json:"at"`
-			Author string    `json:"author"`
-			Bot    bool      `json:"bot"`
-		}
-		if err := json.Unmarshal(line, &r); err != nil {
-			return nil, fmt.Errorf("gh api output: %w", err)
-		}
-		if r.Kind == "review" && strings.TrimSpace(r.Body) == "" && r.State == "COMMENTED" {
-			continue // the review's line comments arrive on their own
-		}
-		out = append(out, Comment{ID: r.ID, Author: r.Author, Bot: r.Bot, Kind: r.Kind, State: r.State, Body: r.Body, URL: r.URL, At: r.At})
+		out = append(out, Comment{
+			ID: "r" + strconv.FormatInt(r.GetID(), 10), Author: r.GetUser().GetLogin(), Bot: isBot(r.User),
+			Kind: "review", State: r.GetState(), Body: r.GetBody(), URL: r.GetHTMLURL(), At: r.GetSubmittedAt().Time,
+		})
 	}
-	return out, sc.Err()
+	return out, err
 }
 
 // CompareContains reads the compare API's status.
@@ -303,58 +327,35 @@ func CompareContains(status string) bool {
 
 // ParseIssue reads GET /repos/{repo}/issues/{n}.
 func ParseIssue(b []byte) (IssueInfo, error) {
-	var r struct {
-		State  string `json:"state"`
-		Labels []struct {
-			Name string `json:"name"`
-		} `json:"labels"`
-	}
+	var r gh.Issue
 	if err := json.Unmarshal(b, &r); err != nil {
 		return IssueInfo{}, fmt.Errorf("issue: %w", err)
 	}
-	out := IssueInfo{State: r.State}
+	out := IssueInfo{State: r.GetState()}
 	for _, l := range r.Labels {
-		out.Labels = append(out.Labels, l.Name)
+		out.Labels = append(out.Labels, l.GetName())
 	}
 	return out, nil
 }
 
 // ParsePR reads GET /repos/{repo}/pulls/{n}.
 func ParsePR(b []byte) (PRInfo, error) {
-	var r struct {
-		State     string `json:"state"`
-		Merged    bool   `json:"merged"`
-		Mergeable *bool  `json:"mergeable"` // null while GitHub computes it
-		Head      struct {
-			SHA string `json:"sha"`
-		} `json:"head"`
-	}
+	var r gh.PullRequest
 	if err := json.Unmarshal(b, &r); err != nil {
 		return PRInfo{}, fmt.Errorf("pull request: %w", err)
 	}
-	return PRInfo{Head: r.Head.SHA, State: r.State, Merged: r.Merged, Conflicting: r.Mergeable != nil && !*r.Mergeable}, nil
+	// Mergeable is null while GitHub computes it.
+	return PRInfo{Head: r.GetHead().GetSHA(), State: r.GetState(), Merged: r.GetMerged(), Conflicting: r.Mergeable != nil && !*r.Mergeable}, nil
 }
 
 // ParseReviews reads the slurped pages of GET .../pulls/{n}/reviews.
 func ParseReviews(b []byte) ([]Review, error) {
-	var pages [][]struct {
-		State       string    `json:"state"`
-		CommitID    string    `json:"commit_id"`
-		SubmittedAt time.Time `json:"submitted_at"`
-		User        struct {
-			Login string `json:"login"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(b, &pages); err != nil {
-		return nil, fmt.Errorf("reviews: %w", err)
-	}
+	rs, err := pages[gh.PullRequestReview](b, "reviews")
 	var out []Review
-	for _, p := range pages {
-		for _, r := range p {
-			out = append(out, Review{Login: r.User.Login, State: r.State, Commit: r.CommitID, At: r.SubmittedAt})
-		}
+	for _, r := range rs {
+		out = append(out, Review{Login: r.GetUser().GetLogin(), State: r.GetState(), Commit: r.GetCommitID(), At: r.GetSubmittedAt().Time})
 	}
-	return out, nil
+	return out, err
 }
 
 // ParsePRChecks reads `gh pr checks --json name,bucket`.
@@ -368,40 +369,26 @@ func ParsePRChecks(b []byte) ([]Check, error) {
 
 // ParseRunList reads GET .../actions/runs?head_sha=.
 func ParseRunList(b []byte) ([]WorkflowRun, error) {
-	var r struct {
-		WorkflowRuns []struct {
-			ID         int64  `json:"id"`
-			Name       string `json:"name"`
-			Path       string `json:"path"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"workflow_runs"`
-	}
+	var r gh.WorkflowRuns
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("workflow runs: %w", err)
 	}
 	var out []WorkflowRun
 	for _, wr := range r.WorkflowRuns {
-		out = append(out, WorkflowRun{ID: wr.ID, Name: wr.Name, Path: wr.Path, Status: wr.Status, Conclusion: wr.Conclusion})
+		out = append(out, WorkflowRun{ID: wr.GetID(), Name: wr.GetName(), Path: wr.GetPath(), Status: wr.GetStatus(), Conclusion: wr.GetConclusion()})
 	}
 	return out, nil
 }
 
 // ParseCheckRuns reads GET .../commits/{sha}/check-runs into gh buckets.
 func ParseCheckRuns(b []byte) ([]Check, error) {
-	var r struct {
-		CheckRuns []struct {
-			Name       string `json:"name"`
-			Status     string `json:"status"`
-			Conclusion string `json:"conclusion"`
-		} `json:"check_runs"`
-	}
+	var r gh.ListCheckRunsResults
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("check runs: %w", err)
 	}
 	var out []Check
 	for _, cr := range r.CheckRuns {
-		out = append(out, Check{Name: cr.Name, Bucket: CheckBucket(cr.Status, cr.Conclusion)})
+		out = append(out, Check{Name: cr.GetName(), Bucket: CheckBucket(cr.GetStatus(), cr.GetConclusion())})
 	}
 	return out, nil
 }

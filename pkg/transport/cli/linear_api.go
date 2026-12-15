@@ -12,6 +12,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/parser"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
@@ -254,149 +257,40 @@ type operation struct {
 	fields []string // top-level fields of the operation
 }
 
-// parseOperation finds the first operation of a document with a small
-// scan, not a full GraphQL parser: comments and strings are skipped, a
-// leading "{" is an anonymous query, and fragments before it are passed.
+// The guard must inspect the same operation that Linear executes. The CLI
+// sends no operationName, so a document must have exactly one operation.
 func parseOperation(doc string) (operation, error) {
-	toks := gqlTokens(doc)
-	for i := 0; i < len(toks); i++ {
-		t := toks[i]
-		switch t {
-		case "{":
-			return operation{kind: "query", fields: topFields(toks[i:])}, nil
-		case "query", "mutation":
-			op := operation{kind: t}
-			if i+1 < len(toks) && isName(toks[i+1]) {
-				op.name = toks[i+1]
-			}
-			for j := i + 1; j < len(toks); j++ {
-				if toks[j] == "(" {
-					j = skipGroup(toks, j, "(", ")")
-					continue
-				}
-				if toks[j] == "{" {
-					op.fields = topFields(toks[j:])
-					break
-				}
-			}
-			return op, nil
-		case "subscription":
-			return operation{}, errors.New("linear api: subscription is not supported")
-		case "fragment":
-			// fragment Name on Type { ... }: skip to the end of its body.
-			for j := i + 1; j < len(toks); j++ {
-				if toks[j] == "{" {
-					i = skipGroup(toks, j, "{", "}")
-					break
-				}
-			}
-		default:
-			return operation{}, fmt.Errorf("linear api: unexpected %q at the top of the document", t)
-		}
+	q, err := parser.ParseQuery(&ast.Source{Input: doc})
+	if err != nil {
+		return operation{}, fmt.Errorf("linear api: %w", err)
 	}
-	return operation{}, errors.New("linear api: no operation in the document")
-}
-
-// topFields lists the field names directly in the selection set that
-// starts at toks[0] ("{"): aliases give the real field, arguments and
-// nested sets are skipped.
-func topFields(toks []string) []string {
-	var out []string
-	for i := 1; i < len(toks); i++ {
-		switch t := toks[i]; {
-		case t == "}":
-			return out
-		case t == "(":
-			i = skipGroup(toks, i, "(", ")")
-		case t == "{":
-			i = skipGroup(toks, i, "{", "}")
-		case t == "...":
-			i++ // fragment spread or inline fragment name
-		case isName(t):
-			if i+2 < len(toks) && toks[i+1] == ":" {
-				i += 2
-				t = toks[i]
-			}
-			out = append(out, t)
-		}
+	if len(q.Operations) != 1 {
+		return operation{}, errors.New("linear api: expected exactly one operation")
 	}
-	return out
-}
-
-// skipGroup returns the index of the close matching toks[i] (open).
-func skipGroup(toks []string, i int, open, end string) int {
-	depth := 0
-	for ; i < len(toks); i++ {
-		switch toks[i] {
-		case open:
-			depth++
-		case end:
-			depth--
-			if depth == 0 {
-				return i
+	def := q.Operations[0]
+	if def.Operation == ast.Subscription {
+		return operation{}, errors.New("linear api: subscription is not supported")
+	}
+	op := operation{kind: string(def.Operation), name: def.Name}
+	seen := map[string]bool{}
+	var collect func(ast.SelectionSet)
+	collect = func(set ast.SelectionSet) {
+		for _, sel := range set {
+			switch v := sel.(type) {
+			case *ast.Field:
+				op.fields = append(op.fields, v.Name)
+			case *ast.InlineFragment:
+				collect(v.SelectionSet)
+			case *ast.FragmentSpread:
+				if !seen[v.Name] {
+					seen[v.Name] = true
+					if f := q.Fragments.ForName(v.Name); f != nil {
+						collect(f.SelectionSet)
+					}
+				}
 			}
 		}
 	}
-	return len(toks) - 1
-}
-
-func isName(t string) bool {
-	if t == "" {
-		return false
-	}
-	for i, r := range t {
-		if r != '_' && !unicode.IsLetter(r) && (i == 0 || !unicode.IsDigit(r)) {
-			return false
-		}
-	}
-	return true
-}
-
-// gqlTokens splits a document into names and punctuation, dropping
-// whitespace, commas, comments and string literals (values do not matter
-// to the guard).
-func gqlTokens(s string) []string {
-	var out []string
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == '#':
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-		case c == '"':
-			if strings.HasPrefix(s[i:], `"""`) {
-				end := strings.Index(s[i+3:], `"""`)
-				if end < 0 {
-					return out
-				}
-				i += end + 6
-				continue
-			}
-			i++
-			for i < len(s) && s[i] != '"' {
-				if s[i] == '\\' {
-					i++
-				}
-				i++
-			}
-			i++
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
-			i++
-		case strings.HasPrefix(s[i:], "..."):
-			out = append(out, "...")
-			i += 3
-		case c == '_' || c == '$' || unicode.IsLetter(rune(c)) || unicode.IsDigit(rune(c)) || c == '-' || c == '.':
-			j := i + 1
-			for j < len(s) && (s[j] == '_' || unicode.IsLetter(rune(s[j])) || unicode.IsDigit(rune(s[j])) || s[j] == '.') {
-				j++
-			}
-			out = append(out, s[i:j])
-			i = j
-		default:
-			out = append(out, string(c))
-			i++
-		}
-	}
-	return out
+	collect(def.SelectionSet)
+	return op, nil
 }

@@ -2,13 +2,15 @@
 // share: renewing a refused token once, telling the caller's observer a
 // response was read, and bounding a response body. It is internal to
 // pkg/integrations. What differs between the providers (URLs, headers,
-// GraphQL shapes, error types, redirect policy) stays in each client.
+// error types, redirect policy) stays in each client.
 package transport
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
 )
@@ -41,4 +43,32 @@ func Authorized[R any](ctx context.Context, src apicall.Source, tok string, send
 func ReadLimited(r io.Reader, limit int) (body []byte, over bool, err error) {
 	body, err = io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	return body, err == nil && len(body) > limit, err
+}
+
+// GraphQLRequest carries a single operation and its variables.
+type GraphQLRequest struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
+}
+
+// GraphQLResponse keeps partial data separate until the provider checks errors.
+type GraphQLResponse struct {
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+	Errors  []struct {
+		Message    string `json:"message"`
+		Type       string `json:"type"`
+		Extensions struct {
+			Code string `json:"code"`
+		} `json:"extensions"`
+	} `json:"errors"`
+}
+
+// Messages joins errors in provider order.
+func (r GraphQLResponse) Messages() string {
+	msgs := make([]string, len(r.Errors))
+	for i, e := range r.Errors {
+		msgs[i] = e.Message
+	}
+	return strings.Join(msgs, "; ")
 }

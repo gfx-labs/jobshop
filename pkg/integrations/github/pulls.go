@@ -48,12 +48,18 @@ const pullRoute = "/repos/{repo}/activity"
 
 // PullRequest reads PR n of repo.
 func (c *Client) PullRequest(ctx context.Context, repo string, n int) (Pull, error) {
-	var pr Pull
 	resp, err := c.Do(ctx, Request{Path: fmt.Sprintf("/repos/%s/pulls/%d", repo, n), Route: pullRoute})
 	if err != nil {
 		return Pull{}, err
 	}
-	return pr, json.Unmarshal(resp.Body, &pr)
+	var pr gh.PullRequest
+	if err := json.Unmarshal(resp.Body, &pr); err != nil {
+		return Pull{}, err
+	}
+	return Pull{
+		Number: pr.GetNumber(), Title: pr.GetTitle(), Body: pr.GetBody(), HTMLURL: pr.GetHTMLURL(),
+		Merged: pr.GetMerged(), MergeCommitSHA: pr.GetMergeCommitSHA(), MergeableState: pr.GetMergeableState(),
+	}, nil
 }
 
 // CommitPulls lists the PRs a commit of repo is associated with.
@@ -62,15 +68,13 @@ func (c *Client) CommitPulls(ctx context.Context, repo, sha string) ([]int, erro
 	if err != nil {
 		return nil, err
 	}
-	var prs []struct {
-		Number int `json:"number"`
-	}
+	var prs []*gh.PullRequest
 	if err := json.Unmarshal(resp.Body, &prs); err != nil {
 		return nil, err
 	}
 	out := make([]int, len(prs))
 	for i, p := range prs {
-		out[i] = p.Number
+		out[i] = p.GetNumber()
 	}
 	return out, nil
 }
