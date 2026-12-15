@@ -17,6 +17,7 @@ const (
 	PromptCommentSize = 2000
 )
 
+// TicketPrompt combines the pool prompt with the ticket and its history.
 func TicketPrompt(poolPrompt string, t domain.Ticket, comments []domain.Comment, changes string) string {
 	var b strings.Builder
 	if p := poolPrompt; p != "" {

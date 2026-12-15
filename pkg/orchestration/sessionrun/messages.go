@@ -18,6 +18,7 @@ type MessagesPrompt struct {
 	context, generated []string
 }
 
+// Messages renders claimed messages and prepares their attachments.
 func Messages(claimed []domain.Ticket, attachDir, sessionDir string) (MessagesPrompt, error) {
 	var batch MessagesPrompt
 	var elements []string

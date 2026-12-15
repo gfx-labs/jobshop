@@ -17,8 +17,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// PromptPart and RuleEvent are the public prompt and command formats.
+// PromptPart preserves the public prompt format.
 type PromptPart = sessionrun.PromptPart
+
+// RuleEvent preserves the public command format.
 type RuleEvent = sessionrun.RuleEvent
 
 const (
