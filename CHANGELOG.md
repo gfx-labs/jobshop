@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.3](https://github.com/gfx-labs/jobshop/compare/v0.12.2...v0.12.3) (2026-12-15)
+
+
+### Features
+
+* **status:** serve GET /api/status and add jobshop status ([#1461](https://github.com/gfx-labs/jobshop/issues/1461)) ([#1472](https://github.com/gfx-labs/jobshop/issues/1472)) ([c77e7de](https://github.com/gfx-labs/jobshop/commit/c77e7dee85b065a818aaa7629b02d3de59ce7a54))
+* **tickprobe:** list writer waits per tick step in slow tick log ([#1468](https://github.com/gfx-labs/jobshop/issues/1468)) ([#1469](https://github.com/gfx-labs/jobshop/issues/1469)) ([4495f19](https://github.com/gfx-labs/jobshop/commit/4495f197aa1e4f00ade5f5f03e9368f606c1c553))
+
 ## [0.12.2](https://github.com/gfx-labs/jobshop/compare/v0.12.1...v0.12.2) (2026-12-15)
 
 
