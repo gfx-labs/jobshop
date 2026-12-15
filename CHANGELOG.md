@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/gfx-labs/jobshop/compare/v0.12.0...v0.12.1) (2026-12-15)
+
+
+### Bug fixes
+
+* **control:** stop TestSessionNewRepo racing pool scale ([#1457](https://github.com/gfx-labs/jobshop/issues/1457)) ([#1458](https://github.com/gfx-labs/jobshop/issues/1458)) ([5fcb618](https://github.com/gfx-labs/jobshop/commit/5fcb618a7bae46aecdaf2703f1dffb7c3825500e))
+
 ## [0.12.0](https://github.com/gfx-labs/jobshop/compare/v0.11.0...v0.12.0) (2026-12-15)
 
 
