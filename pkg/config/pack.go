@@ -9,6 +9,7 @@ import (
 	"github.com/goccy/go-yaml"
 
 	"github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/pack/tmpl"
 )
 
 // packFile is the schema of the mergeable work sections exported by CUE.
@@ -145,4 +146,49 @@ func parseFile(path string, b []byte, rewrite func(string) string) (*Config, err
 // entry declares the pool and the workflow's own entry does not (#880).
 func (c *Config) CheckInstancePool(workflow, pool string) error {
 	return pack.CheckInstancePool(c.Instances, workflow, pool)
+}
+
+// ScriptEntry is one configured Starlark entry and the number of
+// positional arguments its host passes.
+type ScriptEntry struct {
+	Entry      string
+	Positional int
+}
+
+// ScriptEntries lists every configured Starlark entry, empty ones
+// included, so callers share one inventory of callbacks and handlers.
+func (c *Config) ScriptEntries() []ScriptEntry {
+	var out []ScriptEntry
+	for _, w := range c.Workflows {
+		out = append(out, ScriptEntry{w.OnStart, 1}, ScriptEntry{w.OnStepCompleted, 2})
+	}
+	for _, tr := range c.Triggers {
+		out = append(out, ScriptEntry{tr.Handler, 2})
+		for _, s := range tr.When.Scan {
+			out = append(out, ScriptEntry{s.Script, 1})
+		}
+	}
+	for _, h := range c.Hooks {
+		out = append(out, ScriptEntry{h.Handler, 2})
+	}
+	return out
+}
+
+// Config values such as step titles, check commands and escalation prompts
+// are Go templates (#383) rendered with the language pack loading uses. The
+// helpers below are the only template entry points config keeps.
+
+// Fill renders the Go template s from vars. A missing var is an error.
+func Fill(s string, vars map[string]any) (string, error) {
+	return tmpl.Render(s, vars)
+}
+
+// refs returns the var names s references.
+func refs(s string) ([]string, error) {
+	return tmpl.Vars(s)
+}
+
+// placeholder is the reference to var name, as it reads in an error.
+func placeholder(name string) string {
+	return pack.Placeholder(name)
 }

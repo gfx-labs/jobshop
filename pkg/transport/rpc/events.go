@@ -11,7 +11,93 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/domain"
 )
+
+// MethodEventsSubscribe streams store change events (#147).
+var MethodEventsSubscribe = register("events.subscribe", EventsSubscribeParams{}, EventsSubscribeResult{})
+
+// NotifyEvent is the notification events.subscribe sends.
+const NotifyEvent = "events.event"
+
+// Change event kinds. Ready and Lagged are stream control: Ready is sent
+// once replay is done and live events follow; Lagged means the subscriber
+// fell behind, the stream ends and the client must resync.
+const (
+	EventKindTicket  = "ticket"
+	EventKindRun     = "run"
+	EventKindSession = "session"
+	EventKindReady   = "ready"
+	// EventKindPool: a pool scale or session cordon change (#281); Op is
+	// up, cordon, uncordon, manual or auto.
+	EventKindPool   = "pool"
+	EventKindLagged = "lagged"
+	// EventKindActivity: new external activity items (#255); refetch
+	// activity.list. Seq is 0: it is not a history row.
+	EventKindActivity = "activity"
+	// EventKindState signals a committed non-ticket state change; Seq is 0.
+	EventKindState = "state"
+	// EventKindSystem carries a completed scheduler pass; Seq is 0.
+	EventKindSystem = "system"
+	// EventKindDesk carries a view-only command for a named chat; Seq is 0.
+	EventKindDesk = "desk"
+)
+
+// Session event ops; other session history ops (claim, update) keep their
+// history name.
+const (
+	OpSessionStart = "start"
+	OpSessionStop  = "stop"
+	OpSessionCrash = "crash"
+	// OpSessionConfig: the controller set an ACP config option on a live
+	// session (#304); Option, Old and New say which.
+	OpSessionConfig = "config"
+	OpRunState      = "state"
+)
+
+// EventsSubscribeParams selects change events. SinceSeq > 0 replays
+// history rows after that seq first, so a reconnect misses nothing.
+// Kinds and Labels filter: an event matches if its kind is in Kinds and
+// its ticket has (or the label op names) one of Labels; empty matches all.
+type EventsSubscribeParams struct {
+	SinceSeq int64    `json:"since_seq,omitempty"`
+	Kinds    []string `json:"kinds,omitempty"`
+	Labels   []string `json:"labels,omitempty"`
+}
+
+// EventsSubscribeResult is sent when the stream ends.
+type EventsSubscribeResult struct {
+	Seq    int64 `json:"seq"` // last history seq sent
+	Lagged bool  `json:"lagged,omitempty"`
+}
+
+// Event is one store change, derived from a ticket history row. Seq is the
+// history seq. Ticket fields (Status, Labels, State) are read when the
+// event is sent, so they can be newer than the row.
+type Event struct {
+	System     *SystemStatus     `json:"system,omitempty"`
+	Session    string            `json:"session,omitempty"`
+	Args       map[string]string `json:"args,omitempty"`
+	Seq        int64             `json:"seq"`
+	Time       time.Time         `json:"time,omitzero"`
+	Kind       string            `json:"kind"`
+	Op         string            `json:"op,omitempty"`
+	ID         string            `json:"id,omitempty"`
+	Revision   int64             `json:"revision,omitempty"`
+	Actor      string            `json:"actor,omitempty"`
+	TicketKind domain.Kind       `json:"ticket_kind,omitempty"`
+	Label      string            `json:"label,omitempty"` // label_add, label_remove
+	Status     domain.Status     `json:"status,omitempty"`
+	Resolution string            `json:"resolution,omitempty"`
+	State      string            `json:"state,omitempty"` // run state
+	Labels     []string          `json:"labels,omitempty"`
+	Pool       string            `json:"pool,omitempty"`    // pool events
+	Desired    int               `json:"desired,omitempty"` // pool events
+	Option     string            `json:"option,omitempty"`  // session config events
+	Old        string            `json:"old,omitempty"`
+	New        string            `json:"new,omitempty"`
+}
 
 // ContextOpen and ContextClose delimit session.send context in a prompt.
 // ACP text blocks carry no audience on the wire (the SDK drops it), so

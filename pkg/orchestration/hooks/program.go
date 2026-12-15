@@ -1,10 +1,12 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
 	"github.com/gfx-labs/jobshop/pkg/pack"
+	packcue "github.com/gfx-labs/jobshop/pkg/pack/cue"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // Program pins loaded source, credentials, authority, and the prompt asset root.
@@ -278,4 +282,114 @@ func LiveEntry(cfg *config.Config, in Invocation) string {
 		return w.OnStart
 	}
 	return w.OnStepCompleted
+}
+
+// DefaultOutputBytes bounds a step's structured output when
+// automation.output_bytes is unset.
+const DefaultOutputBytes = 1 << 20
+
+// CheckStepOutput validates a finished step's structured output: its size
+// against limit (0 is DefaultOutputBytes) and, when the step declared one,
+// its JSON Schema. Schema evaluation is pack/cue's.
+func CheckStepOutput(limit int, schema, output map[string]any) error {
+	data, err := json.Marshal(output)
+	if err != nil {
+		return err
+	}
+	if limit == 0 {
+		limit = DefaultOutputBytes
+	}
+	if len(data) > limit {
+		return fmt.Errorf("step output exceeds %d bytes", limit)
+	}
+	return packcue.CheckSchema(schema, output, true)
+}
+
+// DecodeJSON keeps structured numeric inputs exact across durable recovery.
+func DecodeJSON(data []byte, out any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(out)
+}
+
+// Digest identifies the accepted source and authority manifest.
+func (p *Program) Digest() string { return p.digest }
+
+// Prompt resolves prompt files within the accepted program's asset root.
+func (p *Program) Prompt(action automation.Action) (string, error) {
+	if action.PromptFile == "" {
+		if strings.TrimSpace(action.Prompt) == "" {
+			return "", errors.New("step prompt must not be blank")
+		}
+		return action.Prompt, nil
+	}
+	root, err := os.OpenRoot(p.root)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(action.PromptFile)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("prompt_file must be a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > 1<<20 {
+		return "", errors.New("prompt_file exceeds 1 MiB")
+	}
+	return string(data), nil
+}
+
+// Resume marks only safely replayable work for retry. The host then resumes its run.
+func (c *Engine) Resume(ctx context.Context, run, workflow, digest string) (string, error) {
+	col, err := c.store.Collection(ctx, hookInvocations)
+	if err != nil {
+		return "", err
+	}
+	records, err := col.List(ctx, store.RecordFilter{Where: map[string]string{"run": run}, States: []string{"failed", "retry"}, Order: store.OrderCreatedDesc, Limit: 1})
+	if err != nil || len(records) == 0 {
+		return "", err
+	}
+	rec := records[0]
+	var in Invocation
+	if err := DecodeJSON(rec.Value, &in); err != nil {
+		return "", err
+	}
+	runtime := c.host.CurrentHooks()
+	if runtime.Programs[LiveEntry(runtime.Config, in)] == nil || !RunAllowed(runtime.Programs, runtime.Config, workflow, digest) {
+		return "", errors.New("restore the pinned hook configuration before resuming")
+	}
+	calls, err := c.store.Collection(ctx, hookCalls)
+	if err != nil {
+		return "", err
+	}
+	observed, err := calls.List(ctx, store.RecordFilter{Where: map[string]string{"invocation": rec.Key}, Limit: 10000})
+	if err != nil {
+		return "", err
+	}
+	for _, call := range observed {
+		var record hookCallRecord
+		if err := DecodeJSON(call.Value, &record); err != nil {
+			return "", err
+		}
+		if call.State != "completed" || record.Observation.Redacted {
+			return "", errors.New("external outcome is unknown, failed, or redacted: reconcile it before retrying this invocation")
+		}
+	}
+	// Retry survives a crash before the run resumes. Enqueue refreshes its read set.
+	rec.State = "retry"
+	if _, err := col.Update(ctx, rec); err != nil {
+		return "", err
+	}
+	return rec.Key, nil
 }

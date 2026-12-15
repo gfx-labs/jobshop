@@ -1,8 +1,10 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 )
@@ -145,4 +148,95 @@ func (spec Spec) Prepare(dir string, worktree bool, shellProbe []string) error {
 	// host as exited before it has taken the lock.
 	_ = os.Remove(filepath.Join(dir, host.ExitFile))
 	return nil
+}
+
+// Spec is acphost.Spec, stored flat in spec.json.
+type Spec struct {
+	host.Spec
+}
+
+// Write stores s in dir as acphost.SpecFile.
+func Write(dir string, s Spec) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, host.SpecFile), b, 0o600)
+}
+
+// Read loads the spec from dir. acphost.ReadSpec checks the protocol.
+func Read(dir string) (Spec, error) {
+	base, err := host.ReadSpec(dir)
+	if err != nil {
+		return Spec{}, err
+	}
+	var s Spec
+	b, err := os.ReadFile(filepath.Join(dir, host.SpecFile))
+	if err != nil {
+		return Spec{}, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return Spec{}, fmt.Errorf("%s: %w", host.SpecFile, err)
+	}
+	s.Spec = base
+	return s, nil
+}
+
+// HostOptions returns the acphost.Main options for the session in dir.
+// There are none since conversation export was removed; it stays so
+// detached hosts (acphost.MaybeChild in cli.Main, which passes "": its
+// options apply to every host) and in-process hosts have one place to
+// add them.
+func HostOptions(string) []host.Option { return nil }
+
+// Per-session isolation (#540): with isolation.user.per_session each live
+// session of a pool runs as its own host uid/gid, map_uid+slot and
+// map_gid+slot. The slot is chosen when the session is created (lowest
+// free among the pool's open sessions) and kept in the session's fields,
+// so a controller restart reuses it and two sessions never share one. A
+// full range is a capacity limit: scale up stops at it.
+//
+// The controller is unprivileged and cannot chown to a subuid, so it
+// stays the owner of the session dir and worktree and grants the slot's
+// uid, itself and the pool's first group through POSIX ACLs (ApplySlot).
+// The agent gets no supplementary groups, so another session's uid
+// matches no entry and falls to "other", which has none.
+
+// SlotSource reports which slots the open sessions of a pool hold. The
+// controller implements it over the store, where the slot lives in the
+// session's durable fields. sessionrt reads nothing else of a session.
+type SlotSource interface {
+	UsedSlots(ctx context.Context, pool string) (map[int]bool, error)
+}
+
+// AllocSlot returns the lowest slot in [0, n) not used by another open
+// session of pool, or ok false when all are taken. The caller holds the
+// controller's slotMu from this call until the session row carries the
+// slot, so two creates cannot pick the same one.
+func AllocSlot(ctx context.Context, src SlotSource, pool string, n int) (slot int, ok bool, err error) {
+	used, err := src.UsedSlots(ctx, pool)
+	if err != nil {
+		return 0, false, err
+	}
+	for s := range n {
+		if !used[s] {
+			return s, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// FreeSlots is how many slots in [0, n) pool has left.
+func FreeSlots(ctx context.Context, src SlotSource, pool string, n int) (int, error) {
+	used, err := src.UsedSlots(ctx, pool)
+	if err != nil {
+		return 0, err
+	}
+	free := 0
+	for s := range n {
+		if !used[s] {
+			free++
+		}
+	}
+	return free, nil
 }
