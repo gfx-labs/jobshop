@@ -1,4 +1,4 @@
-package control
+package triggers
 
 import (
 	"cmp"
@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +22,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
@@ -40,16 +41,12 @@ const (
 	defaultTicks = 20
 )
 
-// opStat is the work of one kind of store read: how many times it ran,
-// how long it took in total and how many rows it returned.
 type opStat struct {
 	n    int
 	took time.Duration
 	rows int
 }
 
-// countStore counts List, Get and Thread calls by shape, so a tick can
-// say which reads it made and what each cost.
 type countStore struct {
 	store.Store
 	mu  sync.Mutex
@@ -72,7 +69,6 @@ func (s *countStore) note(op string, start time.Time, rows int) {
 	st.rows += rows
 }
 
-// take returns the counts since the last take and resets them.
 func (s *countStore) take() map[string]opStat {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,8 +80,6 @@ func (s *countStore) take() map[string]opStat {
 	return out
 }
 
-// filterShape names the fields of f a query is selected by, not their
-// values, so the same query on different ids counts as one shape.
 func filterShape(f store.Filter) string {
 	var parts []string
 	add := func(on bool, name string) {
@@ -147,16 +141,12 @@ func (s *countStore) Thread(ctx context.Context, id string, p store.Parts) (stor
 	return th, err
 }
 
-// storeOnly are the scan signals that read only the store (and a session
-// journal's mtime). The others run a check, a script, Linear or the ingest
-// queue, which a profile on a copy must not call.
 var storeOnly = map[string]bool{
 	config.SignalReadyUnclaimed: true, config.SignalPoolQuarantined: true,
 	config.SignalStepIdle: true, config.SignalSessionSilent: true,
 	config.SignalNeedsHuman: true, config.SignalBlocked: true,
 }
 
-// pct is the p-th percentile (0..1) of sorted d, nearest rank.
 func pct(d []time.Duration, p float64) time.Duration {
 	if len(d) == 0 {
 		return 0
@@ -177,18 +167,32 @@ func writeOps(out io.Writer, indent string, ops map[string]opStat, ticks int) {
 	}
 }
 
-// profileScanEval evaluates each scan trigger of c's config ticks times
-// through Engine.Info (the read half of a tick: no run starts), keeping
-// only the store-only signals, and writes per trigger the p50 and p95 tick
-// time, then each signal alone with the store reads it made, averaged per
-// tick. c.store is wrapped to count.
-func profileScanEval(t *testing.T, c *Controller, ticks int, out io.Writer) {
+type profileHost struct {
+	Host
+	root config.Root
+	st   store.Store
+	now  func() time.Time
+}
+
+func (h *profileHost) Store() store.Store                                  { return h.st }
+func (h *profileHost) Now() time.Time                                      { return h.now() }
+func (h *profileHost) Log() *slog.Logger                                   { return testutil.DiscardLog() }
+func (h *profileHost) Background() bool                                    { return false }
+func (h *profileHost) QuarantinedPools(*config.Config) []Finding           { return nil }
+func (h *profileHost) WaitsOnQuestion(context.Context, domain.Ticket) bool { return false }
+
+func (h *profileHost) JournalAt(session string) time.Time {
+	if fi, err := os.Stat(filepath.Join(h.root.SessionDir(session), "journal.ndjson")); err == nil {
+		return fi.ModTime()
+	}
+	return time.Time{}
+}
+
+func profileScanEval(t *testing.T, root config.Root, cfg *config.Config, st store.Store, now func() time.Time, ticks int, out io.Writer) {
 	t.Helper()
 	ctx := t.Context()
-	cs := &countStore{Store: c.store}
-	c.store = cs
-	cfg := c.config()
-	eng := c.triggerEngine()
+	cs := &countStore{Store: st}
+	eng := New(&profileHost{root: root, st: cs, now: now})
 
 	names := make([]string, 0, len(cfg.Triggers))
 	for name, tr := range cfg.Triggers {
@@ -260,39 +264,6 @@ func profileScanEval(t *testing.T, c *Controller, ticks int, out io.Writer) {
 	}
 }
 
-// openProfileController builds a controller on the store at dbPath with
-// the config file at cfgPath (copied into a temp root: the live root is
-// never touched) and the sessions directory linked in.
-func openProfileController(t *testing.T, dbPath, cfgPath, sessionsDir string) *Controller {
-	t.Helper()
-	ctx := t.Context()
-	rootDir := t.TempDir()
-	raw, err := os.ReadFile(cfgPath)
-	require.NoError(t, err)
-	testutil.WriteFile(t, filepath.Join(rootDir, config.FileName), raw, 0o600)
-	require.NoError(t, os.Symlink(sessionsDir, filepath.Join(rootDir, "sessions")))
-	root := config.Root{Dir: rootDir}
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
-	lc, err := newLiveConfig(cfg)
-	require.NoError(t, err)
-	live := new(atomic.Pointer[liveConfig])
-	live.Store(lc)
-	st, err := sqlite.Open(ctx, dbPath, sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	c := &Controller{
-		root: root, live: live, store: st, log: slog.New(slog.DiscardHandler),
-		super: newSupervisor(),
-	}
-	c.ctx = ctx
-	return c
-}
-
-// TestScanEvalProfile profiles scan evaluation on a copy of a real
-// database. It skips unless JOBSHOP_SCAN_DB, JOBSHOP_SCAN_SESSIONS and
-// JOBSHOP_SCAN_CONFIG (a copy of jobshop.yaml) are set; run it with -v
-// -count=1 to see the output.
 func TestScanEvalProfile(t *testing.T) {
 	dbPath, sessionsDir, cfgPath := os.Getenv(scanDBEnv), os.Getenv(scanSessionsEnv), os.Getenv(scanConfigEnv)
 	if dbPath == "" || sessionsDir == "" || cfgPath == "" {
@@ -305,25 +276,55 @@ func TestScanEvalProfile(t *testing.T) {
 		require.Positive(t, n, scanTicksEnv)
 		ticks = n
 	}
-	c := openProfileController(t, dbPath, cfgPath, sessionsDir)
+	rootDir := t.TempDir()
+	raw, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	testutil.WriteFile(t, filepath.Join(rootDir, config.FileName), raw, 0o600)
+	require.NoError(t, os.Symlink(sessionsDir, filepath.Join(rootDir, "sessions")))
+	root := config.Root{Dir: rootDir}
+	cfg, err := config.Load(root)
+	require.NoError(t, err)
+	st, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
 	var out strings.Builder
 	load, _ := os.ReadFile("/proc/loadavg")
 	_, _ = fmt.Fprintf(&out, "db=%s loadavg=%s", dbPath, strings.TrimSpace(string(load)))
 	_, _ = fmt.Fprintln(&out)
-	profileScanEval(t, c, ticks, &out)
+	profileScanEval(t, root, cfg, st, time.Now, ticks, &out)
 	t.Log("\n" + out.String())
 }
 
-// TestScanEvalProfileFixture runs the profile on a small generated store:
-// it prints the tick time and the reads of each store signal.
 func TestScanEvalProfileFixture(t *testing.T) {
 	t.Parallel()
-	c, _, _ := scanController(t)
-	for range 3 {
-		devTask(t, c, "x")
+	dir := t.TempDir()
+	st, clk := sqlitetest.OpenDir(t, dir)
+	cfg := &config.Config{
+		DefaultProject: "js",
+		Projects:       map[string]config.Project{"js": {}},
+		Pools:          map[string]config.Pool{"dev": {Project: "js"}, "plan": {Project: "js"}},
+		Workflows:      map[string]config.Workflow{"triage": {}},
+		Triggers: map[string]config.Trigger{
+			"scan": {
+				Run: &config.TriggerRun{Workflow: "triage"},
+				When: config.TriggerWhen{Scan: []config.ScanSignal{
+					{Signal: config.SignalReadyUnclaimed, After: "1h"},
+					{Signal: config.SignalPoolQuarantined},
+					{Signal: config.SignalStepIdle, After: "1h"},
+					{Signal: config.SignalSessionSilent, After: "30m"},
+					{Signal: config.SignalNeedsHuman, After: "2h"},
+					{Signal: config.SignalBlocked, After: "1h"},
+					{Signal: config.SignalIssueNoRun, Repo: "acme/widget", Check: "true"},
+				}},
+			},
+		},
 	}
+	for range 3 {
+		storetest.CreateTicket(t, st, store.NewTicket{Title: "x", Pool: "dev"})
+	}
+	clk.Advance(2 * time.Hour)
 	var out strings.Builder
-	profileScanEval(t, c, 2, &out)
+	profileScanEval(t, config.Root{Dir: dir}, cfg, st, clk.Now, 2, &out)
 	got := out.String()
 	assert.Contains(t, got, "trigger scan: 6 signals")
 	assert.Contains(t, got, "skipped [issue_no_run]")
