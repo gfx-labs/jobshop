@@ -55,7 +55,7 @@ recovery sweeps revisit incomplete work.
 | --- | --- |
 | Lifecycle decisions and capacity | `workflow`, `scaleplan` |
 | Ticket graph, timeline and trace reads | `ticketview` |
-| PR checks and tracker reads | `prcheck`, `activity`, `browse` |
+| PR checks and tracker reads | `prcheck`, `activity` |
 | Chat routing and decision validation | `conversation`, `conversation/attention` |
 | Prompts and turns | `sessionrun` |
 | Launch preparation and worktrees | `execution/session` |

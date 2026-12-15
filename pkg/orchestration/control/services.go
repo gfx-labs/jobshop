@@ -6,7 +6,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/conversation/service"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/browse"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
@@ -48,10 +47,6 @@ func (l *lazy[T]) get(create func() *T) *T {
 
 func (c *Controller) activitySvc() *activity.Service {
 	return c.tracker().Activity
-}
-
-func (c *Controller) browseService() *browse.Service {
-	return c.tracker().Browse
 }
 
 func (c *Controller) queue() *queue.Service {

@@ -12,7 +12,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/browse"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
@@ -73,7 +72,6 @@ type Service struct {
 	d        Dependencies
 	clients  apiClients
 	Activity *activity.Service
-	Browse   *browse.Service
 	Linear   *linearsvc.Service
 	Threads  *threads.Engine
 	Triggers *triggers.Engine
@@ -91,7 +89,6 @@ func New(d Dependencies) *Service {
 	s := &Service{d: d}
 	h := engineHost{s}
 	s.Activity = activity.New(activityHost{h}, h.Log(), d.Root.Dir)
-	s.Browse = browse.New(browseHost{trackerClients{h}}, h.Log())
 	s.Linear = linearsvc.New(linearHost{h})
 	s.Threads = threads.New(threadsHost{h})
 	s.Triggers = triggers.New(d.Host)

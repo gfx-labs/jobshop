@@ -150,7 +150,6 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/control", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control/controltest", Target: "stay", Family: "orchestration", Child: "-", Harness: true},
 		{Pkg: "./pkg/orchestration/activity", Target: "stay", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/browse", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ingest/queue", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ingest", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/linearsvc", Target: "stay", Family: "orchestration", Child: "-"},
