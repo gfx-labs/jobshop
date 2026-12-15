@@ -52,7 +52,8 @@ func (s storeAttentionSource) Subsystems(context.Context) ([]rpc.AttentionItem, 
 }
 
 func (s storeAttentionSource) Stale(context.Context) ([]rpc.AttentionItem, error) { return nil, nil }
-func (s storeAttentionSource) Health() attention.Health                           { return attention.Health{} }
+
+func (s storeAttentionSource) Health() attention.Health { return attention.Health{} }
 
 func newStatusService(t *testing.T) (*controlapi.Service, store.Store, *clock.Fake) {
 	t.Helper()
