@@ -196,8 +196,10 @@ func TestDispatchRacingDispatchers(t *testing.T) {
 	for _, err := range errs {
 		require.NoError(t, err)
 	}
+	assert.Len(t, messagesTo(t, c, sess.ID), 1, "racing dispatchers must not split a thread's batch")
+	counts := deliveredCounts(t, c, sess.ID, bodies)
 	for _, b := range bodies {
-		assert.Equal(t, 1, deliveredCounts(t, c, sess.ID, bodies)[b], b)
+		assert.Equal(t, 1, counts[b], b)
 	}
 	for _, st := range inboxStates(t, c) {
 		assert.Equal(t, domain.InboxDispatched, st)

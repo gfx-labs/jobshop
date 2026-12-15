@@ -229,11 +229,7 @@ type Controller struct {
 	events *eventstream.Hub
 	// subSource reads GitHub threads; nil means gh (tests set a fake).
 	subSource threads.Source
-	// dispatchMu serializes inbox dispatch passes (#442): the pump and
-	// poll-triggered passes, so a thread's news is never delivered out
-	// of order.
-	dispatchMu sync.Mutex
-	waits      workflow.WaitPump
+	waits     workflow.WaitPump
 	// activitySrc reads GitHub and Linear activity; nil means live APIs
 	// (tests set a fake).
 	activitySrc activity.Source

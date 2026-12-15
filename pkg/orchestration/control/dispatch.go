@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -15,82 +14,34 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Ingest dispatch (#442, docs/notes/442-ingest-dispatch.md). Pollers only
-// write the inbox; admission (#348) moves rows to admitted, denied or
-// held; this stage lease-claims admitted rows and hands each to its
-// consumer using the admitted payload, then marks it dispatched. Denied
-// and held rows are never claimed here. Consumers:
-//   - subscription poller comments (poll:github:..., poll:linear:...):
-//     the thread's owner, through linearAnswers and deliverThread;
-//   - activity poller items (poll:activity:...): the activity feed and
-//     revert learnings;
-//   - webhook rows: hook events and event triggers.
-
+// The queue coordinates admission and dispatch (#442). The controller
+// holds the leases, writes delivery keys and acknowledges delivered rows.
 const (
 	dispatchHolder = "dispatch"
 	dispatchLease  = 5 * time.Minute
-	dispatchBatch  = 100
 	// dispatchKeyOp is the write key op that makes a comment delivery
 	// happen once per delivery id, even if a lease expires mid-hand-off.
 	dispatchKeyOp = "inbox.dispatch"
 )
 
-// ingestPass releases answered holds, admits every pending row, then
-// dispatches every admitted row. Pollers call it after writing so their
-// finds are delivered in the same pass; the admission pump runs it too.
 func (c *Controller) ingestPass(ctx context.Context) {
-	if err := c.releaseAnswered(ctx); err != nil && ctx.Err() == nil {
-		c.log.ErrorContext(ctx, "admission release", "err", err)
-	}
-	// With ingest.workers external, `jobshop ingest work` admits (#443).
-	for range admitBudget(c.config().Ingest.External()) {
-		ok, err := c.admitNext(ctx)
-		if err != nil && ctx.Err() == nil {
-			c.log.ErrorContext(ctx, "admission", "err", err)
-		}
-		if !ok || err != nil {
-			break
-		}
-	}
-	if c.config().Ingest.ExternalDispatch() {
-		return // `jobshop ingest work --dispatch` dispatches (#633)
-	}
-	if _, err := c.dispatchAll(ctx, dispatchHolder); err != nil && ctx.Err() == nil {
-		c.log.ErrorContext(ctx, "dispatch", "err", err)
-	}
+	c.queue().IngestPass(ctx, queue.Pass{
+		Config: c.config, ReleaseAnswered: c.releaseAnswered, AdmitNext: c.admitNext,
+		Dispatch: func(ctx context.Context) (int, error) { return c.dispatchAll(ctx, dispatchHolder) },
+	})
 }
 
-// dispatchNext claims up to dispatchBatch admitted rows and hands them
-// off. It returns how many it claimed.
-func (c *Controller) dispatchNext(ctx context.Context, holder string) (int, error) {
-	c.dispatchMu.Lock()
-	defer c.dispatchMu.Unlock()
-	var batch queue.Batch
-	claimed := 0
-	for range dispatchBatch {
-		it, err := ingest.InboxClaim(ctx, c.store, []string{domain.InboxAdmitted}, holder, dispatchLease)
-		if errors.Is(err, domain.ErrNotFound) {
-			break
-		}
-		if err != nil {
-			return claimed, err
-		}
-		claimed++
-		batch.Add(it)
-	}
-	if claimed == 0 {
-		return 0, nil
-	}
-	if err := c.enqueueHookEvents(ctx, batch.Webhooks); err != nil {
-		return 0, err
-	}
-	c.done(ctx, holder, batch.Webhooks)
-	// Webhook rows may fire event triggers (JOB-62); in the background,
-	// under the tick lock.
-	c.triggerEngine().Events(batch.Webhooks)
-	c.dispatchActivity(ctx, holder, batch.Activity)
-	c.dispatchComments(ctx, holder, batch.Comments)
-	return claimed, nil
+func (c *Controller) dispatchAll(ctx context.Context, holder string) (int, error) {
+	return c.queue().DispatchAll(ctx, holder, queue.Dispatch{
+		Claim: func(ctx context.Context, holder string) (domain.InboxItem, error) {
+			return ingest.InboxClaim(ctx, c.store, []string{domain.InboxAdmitted}, holder, dispatchLease)
+		},
+		EnqueueHooks: c.enqueueHookEvents,
+		Done:         c.done,
+		Events:       func(rows []domain.InboxItem) { c.triggerEngine().Events(rows) },
+		Activity:     c.dispatchActivity,
+		Comments:     c.dispatchComments,
+	})
 }
 
 // done marks rows dispatched. A lost lease is logged: the row is then
@@ -106,9 +57,6 @@ func (c *Controller) done(ctx context.Context, holder string, rows []domain.Inbo
 // dispatchComments delivers admitted poller comments, grouped by thread
 // so a thread's news arrives as one message, as the poller used to send.
 func (c *Controller) dispatchComments(ctx context.Context, holder string, rows []domain.InboxItem) {
-	if len(rows) == 0 {
-		return
-	}
 	cfg := c.config()
 	if cfg.Subscriptions == nil {
 		c.done(ctx, holder, rows)
@@ -148,23 +96,10 @@ func (c *Controller) dispatchComments(ctx context.Context, holder string, rows [
 
 // dispatchActivity adds admitted activity items to the feed and checks
 // merges for reverts.
-func (c *Controller) dispatchActivity(ctx context.Context, holder string, rows []domain.InboxItem) {
-	if len(rows) == 0 {
-		return
-	}
+func (c *Controller) dispatchActivity(ctx context.Context, rows []domain.InboxItem) {
 	if c.config().Activity != nil {
 		c.activitySvc().Admit(ctx, queue.AdmittedActivity(rows))
 	}
-	c.done(ctx, holder, rows)
-}
-
-// admitBudget is how many items one pass admits in process: none when
-// external workers admit.
-func admitBudget(external bool) int {
-	if external {
-		return 0
-	}
-	return 1000
 }
 
 // ingestDispatchMethod dispatches admitted rows for `jobshop ingest work
@@ -185,18 +120,4 @@ func (c *Controller) ingestDispatchMethod(ctx context.Context, sc scope, p rpc.I
 		return nil, err
 	}
 	return rpc.IngestDispatchResult{Dispatched: n}, nil
-}
-
-// dispatchAll runs dispatchNext as holder until nothing admitted is
-// left, bounded, returning how many rows it claimed.
-func (c *Controller) dispatchAll(ctx context.Context, holder string) (int, error) {
-	total := 0
-	for range 100 {
-		n, err := c.dispatchNext(ctx, holder)
-		total += n
-		if n == 0 || err != nil {
-			return total, err
-		}
-	}
-	return total, nil
 }
