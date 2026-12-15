@@ -16,10 +16,10 @@ func TestPassWakeCoalesces(t *testing.T) {
 	t.Parallel()
 	c, _, _ := offTickController(t, offTickCommandYAML, io.Discard)
 	// The pass holds tickMu; the serve loop is inside it, not receiving.
-	unlock := c.lockTick(t.Context(), "tick")
+	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
 	applied := hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}}
 	for range 5 {
-		hookHost{c}.HookApplied(t.Context(), applied)
+		c.hooks().HookApplied(t.Context(), applied)
 	}
 	c.wakePass()
 	unlock()
@@ -35,10 +35,10 @@ func TestPassWakeCoalesces(t *testing.T) {
 func TestPassWakeOnlyForNewSteps(t *testing.T) {
 	t.Parallel()
 	c, _, _ := offTickController(t, offTickCommandYAML, io.Discard)
-	hookHost{c}.HookApplied(t.Context(), hooks.Invocation{})
-	hookHost{c}.HookApplied(t.Context(), hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{}})
+	c.hooks().HookApplied(t.Context(), hooks.Invocation{})
+	c.hooks().HookApplied(t.Context(), hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{}})
 	assert.Empty(t, c.offWake)
-	hookHost{c}.HookApplied(t.Context(), hooks.Invocation{Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}})
+	c.hooks().HookApplied(t.Context(), hooks.Invocation{Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}})
 	assert.Len(t, c.offWake, 1)
 }
 

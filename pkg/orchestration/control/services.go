@@ -4,13 +4,18 @@ import (
 	"context"
 	"sync"
 
+	"github.com/gfx-labs/jobshop/pkg/conversation/service"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/browse"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/tracker"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
@@ -18,17 +23,17 @@ import (
 
 // Each service starts independently on first use, even without Run.
 type services struct {
-	activity   lazy[activity.Service]
-	browse     lazy[browse.Service]
-	hookEngine lazy[hooks.Engine]
-	ingestQ    lazy[queue.Service]
-	compress   lazy[compress.Sweeper]
-	ship       lazy[ship.Shipper]
-	linSvc     lazy[linearsvc.Service]
-	slotClient lazy[slotprovider.Client]
-	threadsEng lazy[threads.Engine]
-	trig       lazy[triggers.Engine]
-	hookDrain  lazy[hooks.Worker]
+	chats    lazy[service.Service]
+	hooks    lazy[hooksvc.Service]
+	apiHost  lazy[controlapi.Host]
+	apiClose lazy[controlapi.CloseHost]
+	tracker  lazy[tracker.Service]
+	ingestQ  lazy[queue.Service]
+	compress lazy[compress.Sweeper]
+	ship     lazy[ship.Shipper]
+	off      lazy[offpass.Calls]
+	pools    lazy[poolservice.Service]
+	tickets  lazy[ticketservice.Service]
 }
 
 type lazy[T any] struct {
@@ -42,15 +47,11 @@ func (l *lazy[T]) get(create func() *T) *T {
 }
 
 func (c *Controller) activitySvc() *activity.Service {
-	return c.services.activity.get(func() *activity.Service { return activity.New(activityHost{c}, c.log, c.root.Dir) })
+	return c.tracker().Activity
 }
 
 func (c *Controller) browseService() *browse.Service {
-	return c.services.browse.get(func() *browse.Service { return browse.New(browseHost{trackerClients{c}}, c.log) })
-}
-
-func (c *Controller) hooks() *hooks.Engine {
-	return c.services.hookEngine.get(func() *hooks.Engine { return hooks.New(c.store, hookHost{c}, c.root.Dir, c.now, c.log) })
+	return c.tracker().Browse
 }
 
 func (c *Controller) queue() *queue.Service {
@@ -66,29 +67,33 @@ func (c *Controller) shipper() *ship.Shipper {
 }
 
 func (c *Controller) linearSvc() *linearsvc.Service {
-	return c.services.linSvc.get(func() *linearsvc.Service { return linearsvc.New(linearHost{engineHost{c}}) })
+	return c.tracker().Linear
 }
 
-func (c *Controller) slots() *slotprovider.Client {
-	return c.services.slotClient.get(func() *slotprovider.Client { return slotprovider.New(slotHost{c}, c.log) })
+func (c *Controller) offCalls() *offpass.Calls {
+	return c.services.off.get(func() *offpass.Calls {
+		calls := &offpass.Calls{
+			Context: func() context.Context { return c.ctx },
+			Now:     c.now,
+			Wake:    c.wakePass,
+			Log:     c.log,
+			Metrics: c.metrics,
+		}
+		if c.backgroundChecks {
+			calls.Start = c.wg.Go
+		}
+		return calls
+	})
+}
+
+func (c *Controller) poolService() *poolservice.Service {
+	return c.services.pools.get(func() *poolservice.Service { return newPoolService(c) })
 }
 
 func (c *Controller) threadEngine() *threads.Engine {
-	return c.services.threadsEng.get(func() *threads.Engine { return threads.New(threadsHost{engineHost{c}}) })
+	return c.tracker().Threads
 }
 
 func (c *Controller) triggerEngine() *triggers.Engine {
-	return c.services.trig.get(func() *triggers.Engine { return triggers.New(triggerHost{engineHost{c}}) })
-}
-
-func (c *Controller) hookWorker() *hooks.Worker {
-	return c.services.hookDrain.get(func() *hooks.Worker {
-		return &hooks.Worker{
-			Go:      func(f func()) { c.wg.Go(f) },
-			Context: func() context.Context { return c.ctx },
-			Enqueue: c.enqueueRunHooks,
-			Process: func(ctx context.Context) (bool, error) { return c.hooks().Process(ctx) },
-			Log:     c.log,
-		}
-	})
+	return c.tracker().Triggers
 }

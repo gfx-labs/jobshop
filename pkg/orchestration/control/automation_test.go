@@ -156,6 +156,16 @@ def handle(event, args):
     return [start_run(workflow="dynamic", key=event.payload["key"], inputs={"task":event.payload["task"]})]
 `
 
+// A graph change is visible before the worker marks its journal entry done.
+func appliedHookRecords(c *controltest.Controller, run string) []store.Record {
+	var records []store.Record
+	c.PassUntil(func() bool {
+		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run}, &records)
+		return !slices.ContainsFunc(records, func(r store.Record) bool { return r.State == "planned" })
+	}, "applied hook plan did not leave the planned state")
+	return records
+}
+
 func TestHookWorkflowRoutesValidatedOutputAndSurvivesRestart(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, routingHooks)
@@ -202,8 +212,7 @@ func TestHookWorkflowRoutesValidatedOutputAndSurvivesRestart(t *testing.T) {
 	assert.Equal(t, "small", rf.Automation.Output["selected"])
 	require.Contains(t, string(run.Run.Fields), "9007199254740993", "structured data must remain exact through restart and finish actions")
 	assert.Len(t, rf.Automation.Applied, 3)
-	var audit []store.Record
-	c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID}, &audit)
+	audit := appliedHookRecords(c, run.Run.ID)
 	require.Len(t, audit, 3)
 	for _, record := range audit {
 		assert.Equal(t, "done", record.State)
@@ -270,9 +279,8 @@ def handle(event, args):
 	testutil.WriteText(t, filepath.Join(root.Dir, "retry.md"), "HTTP returned {{.ok}}")
 	c.Call(rpc.MethodRunResume, rpc.RunResumeParams{ID: run.Run.ID}, nil)
 	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "resumed hook did not create step")
+	records := appliedHookRecords(c, run.Run.ID)
 	assert.EqualValues(t, 1, requests.Load())
-	var records []store.Record
-	c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: run.Run.ID}, &records)
 	require.Len(t, records, 1)
 	assert.Equal(t, "done", records[0].State)
 	var audit rpc.AutomationResult

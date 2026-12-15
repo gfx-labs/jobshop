@@ -413,7 +413,7 @@ identities:
 	}))
 	t.Cleanup(srv.Close)
 	c.minter, c.linearURL = identity.NewMinter(), srv.URL
-	host := hookHost{c}
+	host := c.hooks()
 
 	ops, err := host.LinearClient(t.Context(), "OPS")
 	require.NoError(t, err)
@@ -449,9 +449,9 @@ identities:
 	id := cfg.Identities["ops"]
 	id.APIURL = fake.URL
 	cfg.Identities["ops"] = id
-	lc := *c.live.Load()
-	lc.cfg = &cfg
-	c.live.Store(&lc)
+	lc, err := newLiveConfig(&cfg, c.root)
+	require.NoError(t, err)
+	c.live.Store(lc)
 	moved, err := host.LinearClient(t.Context(), "OPS")
 	require.NoError(t, err)
 	assert.NotSame(t, ops, moved, "a changed endpoint replaces the cached client")

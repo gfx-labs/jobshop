@@ -48,19 +48,19 @@ func TestBrowseRunLinks(t *testing.T) {
 	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "implement 255", Fields: json.RawMessage(`{"workflow":"pr-work","state":"running"}`), Meta: json.RawMessage(`{"github":{"repo":"gfx-labs/jobshop","issue":255},"linear":{"issue":"JOB-163"}}`)})
 	mkTicket(t, c, store.NewTicket{Kind: domain.KindStep, Title: "step", Fields: json.RawMessage(`{"step":"implement","run":"` + run.ID + `"}`), ParentID: run.ID, Meta: json.RawMessage(`{"github":{"repo":"gfx-labs/jobshop","pr":"260"}}`)})
 
-	gh := c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#255", Kind: "issue"}, nil)
+	gh := c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#255", Kind: "issue"}, nil)
 	require.Len(t, gh, 1)
 	assert.Equal(t, rpc.BrowseLinked{Kind: "run", Ref: run.ID, Title: "implement 255", State: "running", Relation: "run"}, gh[0])
-	pr := c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#260", Kind: "pr"}, nil)
+	pr := c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#260", Kind: "pr"}, nil)
 	require.Len(t, pr, 1)
 	assert.Equal(t, run.ID, pr[0].Ref, "a step's link is its run")
-	lin := c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseLinear, Ref: "JOB-163"}, nil)
+	lin := c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseLinear, Ref: "JOB-163"}, nil)
 	require.Len(t, lin, 1)
 	assert.Equal(t, run.ID, lin[0].Ref)
 
-	assert.Empty(t, c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#9"}, nil), "no invented links")
-	assert.Empty(t, c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseLinear, Ref: "JOB-9"}, nil))
-	assert.Empty(t, c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "not-a-ref"}, nil))
+	assert.Empty(t, c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#9"}, nil), "no invented links")
+	assert.Empty(t, c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseLinear, Ref: "JOB-9"}, nil))
+	assert.Empty(t, c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "not-a-ref"}, nil))
 }
 
 // Runs started by triggers and callbacks carry no meta.github: they link by
@@ -81,15 +81,15 @@ func TestBrowseRunLinksWithoutMeta(t *testing.T) {
 		return out
 	}
 	pr := rpc.BrowseItem{Provider: rpc.BrowseGitHub, Ref: "gfx-labs/jobshop#75", Kind: "pr"}
-	assert.ElementsMatch(t, []string{ship.ID + " run", review.ID + " run"}, ids(c.browseRuns(ctx, pr, nil)), "pr var and title link, not #750")
+	assert.ElementsMatch(t, []string{ship.ID + " run", review.ID + " run"}, ids(c.tracker().BrowseRuns(ctx, pr, nil)), "pr var and title link, not #750")
 
 	// The PR mentions JOB-77: that issue's run is listed once, after its own.
-	withIssue := c.browseRuns(ctx, pr, []rpc.BrowseLinked{{Kind: "issue", Ref: "JOB-77", Relation: "mentions"}})
+	withIssue := c.tracker().BrowseRuns(ctx, pr, []rpc.BrowseLinked{{Kind: "issue", Ref: "JOB-77", Relation: "mentions"}})
 	require.Len(t, withIssue, 3)
 	assert.Equal(t, rpc.BrowseLinked{Kind: "run", Ref: implement.ID, Title: implement.Title, State: "done", Relation: "via JOB-77"}, withIssue[2])
 
 	// The Linear issue has the PR attached: the PR's runs follow its own.
-	issue := c.browseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseLinear, Ref: "JOB-77"}, []rpc.BrowseLinked{
+	issue := c.tracker().BrowseRuns(ctx, rpc.BrowseItem{Provider: rpc.BrowseLinear, Ref: "JOB-77"}, []rpc.BrowseLinked{
 		{Kind: "pr", Ref: "gfx-labs/jobshop#75", Relation: "attached"},
 		{Kind: "issue", Ref: "JOB-1", Relation: "blocks"},
 	})
@@ -103,11 +103,11 @@ func TestBrowseRevisionFollowsActivity(t *testing.T) {
 	c, _, _ := activityController(t)
 	svc := c.browseService()
 	before := svc.Revision()
-	c.browseChanged(nil)
+	c.tracker().BrowseChanged(nil)
 	assert.Equal(t, before, svc.Revision())
 
 	at := time.Unix(1700000000, 0)
-	c.browseChanged([]rpc.ActivityItem{
+	c.tracker().BrowseChanged([]rpc.ActivityItem{
 		ghItem("gfx-labs/jobshop", "1", "pr", "a", "gfx-labs/jobshop#1", at),
 		ghItem("gfx-labs/jobshop", "2", "pr", "a", "gfx-labs/jobshop#2", at),
 		{Source: rpc.ActivityLinear, Repo: "JOB", Kind: "comment", At: at},

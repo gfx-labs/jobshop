@@ -133,10 +133,19 @@ func owners() []Owner {
 		// conversation
 		{Pkg: "./pkg/conversation", Target: "stay (managed chat rules, escalation chat policy, message envelope, attachments)", Family: "conversation", Child: "JOB-171"},
 		{Pkg: "./pkg/conversation/stream", Target: "conversation/stream", Family: "conversation", Child: "-"},
+		{Pkg: "./pkg/conversation/service", Target: "conversation/service", Family: "conversation", Child: "-"},
 		{Pkg: "./pkg/conversation/attention", Target: "stay (attention projection and item choices, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 		{Pkg: "./pkg/conversation/question", Target: "stay (question ticket content, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 
 		// orchestration
+		{Pkg: "./pkg/orchestration/controlapi", Target: "orchestration/controlapi", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/hooksvc", Target: "orchestration/hooksvc", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/poolservice", Target: "orchestration/poolservice", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/runservice", Target: "orchestration/runservice", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/runtime", Target: "orchestration/runtime", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/sessionmanager", Target: "orchestration/sessionmanager", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/ticketservice", Target: "orchestration/ticketservice", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/tracker", Target: "orchestration/tracker", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control/controltest", Target: "stay", Family: "orchestration", Child: "-", Harness: true},
 		{Pkg: "./pkg/orchestration/activity", Target: "stay", Family: "orchestration", Child: "-"},
@@ -144,6 +153,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/ingest/queue", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ingest", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/linearsvc", Target: "stay", Family: "orchestration", Child: "-"},
+		{Pkg: "./pkg/orchestration/offpass", Target: "orchestration/offpass", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/scaleplan", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/slotprovider", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/status", Target: "stay", Family: "orchestration", Child: "-"},

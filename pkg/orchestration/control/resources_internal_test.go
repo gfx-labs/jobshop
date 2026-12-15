@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/gfx-labs/acphost/pkg/userns"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -72,19 +75,13 @@ pools:
   plain: {agent: fake, dir: %[1]q}
 `
 
-// createSlotSession does what newSession does for the slot (pick under
-// slotMu, store it on the row) without starting a runner.
+// Create an external session so the real slot allocation runs without an agent.
 func createSlotSession(t *testing.T, c *Controller, pool string) (domain.Ticket, error) {
 	t.Helper()
-	c.slotMu.Lock()
-	defer c.slotMu.Unlock()
-	slot, err := c.sessionSlot(t.Context(), c.config(), pool)
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	fields, err := json.Marshal(domain.SessionFields{Agent: "fake", Slot: slot})
-	require.NoError(t, err)
-	return store.Create(t.Context(), c.store, "test", store.NewTicket{Project: "js", Kind: domain.KindSession, Title: "s", Pool: pool, Fields: fields})
+	m := *c.sessions()
+	m.Tracer = noop.NewTracerProvider().Tracer("test")
+	m.OpenSession = func(domain.Ticket) error { return nil }
+	return m.NewSession(t.Context(), c.config(), "test", "js", pool, "external", "", "s", "", "")
 }
 
 func slotOf(t *testing.T, tk domain.Ticket) int {
@@ -104,9 +101,11 @@ func TestSlotAllocation(t *testing.T) {
 
 	assert.Equal(t, 2, c.slotCapacity(ctx, c.config(), "dev"))
 	assert.Equal(t, -1, c.slotCapacity(ctx, c.config(), "plain"), "no per_session: no limit")
-	s, err := c.sessionSlot(ctx, c.config(), "plain")
+	plain, err := createSlotSession(t, c, "plain")
 	require.NoError(t, err)
-	assert.Nil(t, s)
+	s, err := domain.DecodeFields[domain.SessionFields](plain)
+	require.NoError(t, err)
+	assert.Nil(t, s.Slot)
 
 	a, err := createSlotSession(t, c, "dev")
 	require.NoError(t, err)
@@ -117,7 +116,7 @@ func TestSlotAllocation(t *testing.T) {
 	assert.Equal(t, 0, c.slotCapacity(ctx, c.config(), "dev"), "full range: scale up gets no starts")
 
 	_, err = createSlotSession(t, c, "dev")
-	require.ErrorIs(t, err, errSlotsFull)
+	require.ErrorIs(t, err, sessionmanager.ErrSlotsFull)
 
 	// Ending the slot-0 session frees slot 0, the lowest free.
 	mustClose(t, c, "test", a.ID, "done")
@@ -160,7 +159,7 @@ func TestSlotRestart(t *testing.T) {
 	a, err := createSlotSession(t, c, "dev")
 	require.NoError(t, err)
 
-	c2 := &Controller{root: c.root, live: c.live, store: c.store, opt: c.opt, log: c.log}
+	c2 := &Controller{super: newSupervisor(), root: c.root, live: c.live, store: c.store, opt: c.opt, log: c.log}
 	got, err := c2.store.Get(t.Context(), a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 0, slotOf(t, got), "slot read back from the row")

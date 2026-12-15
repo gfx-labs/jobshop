@@ -1,14 +1,14 @@
 // Package queue owns the ingest queue's coordination, split out of
 // pkg/orchestration/control (JOB-141): the open spool and its drain loop, the inbox
 // change notifier and the `ingest.next` long poll, the admission
-// pump's scheduling, external worker heartbeats, the admission hook
+// pump's scheduling, dispatch batches, external worker heartbeats, the admission hook
 // runner and the external worker loop. Inbox and spool mechanics stay
 // in pkg/orchestration/ingest.
 //
 // The controller keeps every persisted decision: the authorized claim
 // and admit RPCs, committing an admission (Settle's state, the hold
-// ticket, the human's answer), dispatch of admitted rows and the scan
-// and attention signals. It reaches this package through Host.
+// ticket, the human's answer), dispatch leases and writes, and the scan
+// and attention signals.
 // See docs/notes/JOB-141-ingest-queue.md.
 package queue
 
@@ -72,7 +72,8 @@ type Service struct {
 	sp   *ingest.Spool
 	wake chan struct{}
 
-	inbox *ingest.Notifier
+	inbox      *ingest.Notifier
+	dispatchMu sync.Mutex // one batch at a time across pump, pollers and workers
 
 	wmu     sync.Mutex
 	workers map[string]*rpc.IngestWorker

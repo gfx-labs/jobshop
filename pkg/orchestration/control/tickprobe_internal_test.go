@@ -85,7 +85,7 @@ func TestSlowTickNamesTrigger(t *testing.T) {
 	c.ticks.Step("run_triggers", 3200*time.Millisecond)
 	c.ticks.Step("sweep", 100*time.Millisecond)
 	c.testTriggerPass(t)
-	c.endTick(t.Context(), sp, tickprobe.Snapshot{}, 4*time.Second)
+	c.tracing().EndTick(t.Context(), sp, tickprobe.Snapshot{}, 4*time.Second)
 	out := log.String()
 	assert.Contains(t, out, "slowest_trigger=molasses")
 	assert.Contains(t, out, "slowest_trigger_seconds=3")
@@ -95,7 +95,7 @@ func TestSlowTickNamesTrigger(t *testing.T) {
 	c.ticks.Begin()
 	c.ticks.Step("run_triggers", 100*time.Millisecond)
 	c.ticks.Step("sweep", 3*time.Second)
-	c.endTick(t.Context(), sp, tickprobe.Snapshot{}, 4*time.Second)
+	c.tracing().EndTick(t.Context(), sp, tickprobe.Snapshot{}, 4*time.Second)
 	next := log.String()[seen:]
 	assert.Contains(t, next, "slow tick")
 	assert.NotContains(t, next, "slowest_trigger")

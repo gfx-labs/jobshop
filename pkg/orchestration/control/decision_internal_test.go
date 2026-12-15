@@ -224,23 +224,6 @@ func TestWaitLabel(t *testing.T) {
 	require.Error(t, (&domain.Wait{Reason: "x", Conds: []domain.WaitCond{{Type: domain.WaitLabel, Repo: "acme/app"}}}).Validate(), "issue and label required")
 }
 
-// TestSendWakesRunner: a message for a session ends its runner's idle
-// wait at once instead of at the next poll (#603).
-func TestSendWakesRunner(t *testing.T) {
-	t.Parallel()
-	c, _, _ := subController(t)
-	sess := mkSession(t, c)
-	r := &runner{restartWake: make(chan struct{}, 1)}
-	c.super.runners[sess.ID] = r
-	_, err := c.sessionSend(t.Context(), scope{admin: true, actor: "desk:alice"}, rpc.SessionSendParams{ID: sess.ID, Text: "hi"})
-	require.NoError(t, err)
-	select {
-	case <-r.restartWake:
-	default:
-		t.Fatal("runner not woken")
-	}
-}
-
 // propLinear is a fake Linear holding a proposal JOB-1 with sub-issues
 // JOB-2 (Backlog), JOB-3 (Done) and JOB-4 (Backlog). Issue ids equal keys.
 type propLinear struct {

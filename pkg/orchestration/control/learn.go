@@ -120,14 +120,6 @@ func (c *Controller) record(ctx context.Context, kind string, t domain.Ticket, s
 	}
 }
 
-func clip(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > n {
-		return s[:n] + "..."
-	}
-	return s
-}
-
 // recordStepFailure records a failed close or a release that counts as a
 // step failure. reason is the release reason or the worker's last failed
 // report note.

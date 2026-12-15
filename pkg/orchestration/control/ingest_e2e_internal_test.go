@@ -156,7 +156,7 @@ func (e *e2eEnv) drain(t *testing.T) ingest.DrainResult {
 	t.Helper()
 	res, err := e.c.queue().DrainOnce(t.Context())
 	require.NoError(t, err)
-	e.c.ingestPass(t.Context())
+	e.c.tickets().IngestPass(t.Context())
 	return res
 }
 

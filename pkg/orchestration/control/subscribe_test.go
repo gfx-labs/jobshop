@@ -442,3 +442,7 @@ func writeRSAKey(t *testing.T) string {
 	testutil.WriteFile(t, p, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600)
 	return p
 }
+
+func (c *Controller) pollSubscriptions(ctx context.Context, src threads.Source) {
+	c.tracker().PollSubscriptions(ctx, src)
+}

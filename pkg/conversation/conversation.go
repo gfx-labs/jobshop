@@ -11,11 +11,8 @@
 // and which attention chats to end. It reads tickets through store.Store
 // or from values the caller passes, and it never writes.
 //
-// The controller keeps every write and everything that needs a live
-// session: starting, resuming and stopping runners, sending messages,
-// closing the ticket an escalation chat answers for, the revision-checked
-// session and meta updates, the supervisor pass and the grants. Those
-// paths are listed in docs/notes/JOB-147-attention-chat.md.
+// The controller runs pkg/conversation/service to apply these rules and
+// write tickets. It supplies live session operations and grant checks.
 package conversation
 
 import (
