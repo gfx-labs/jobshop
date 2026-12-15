@@ -25,5 +25,5 @@ type automationShowCmd struct {
 }
 
 func (c automationShowCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodAutomationShow, rpc.IDParams{ID: c.ID}, nil)
+	return g.call(rpc.MethodAutomationShow, rpc.IDParams(c), nil)
 }

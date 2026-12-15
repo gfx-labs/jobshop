@@ -43,8 +43,5 @@ func (c *Config) checkA2AGateway(g Gateway) error {
 
 // PollDuration is Poll parsed, or 30s.
 func (g Gateway) PollDuration() time.Duration {
-	if d, err := time.ParseDuration(g.Poll); err == nil && d > 0 {
-		return d
-	}
-	return 30 * time.Second
+	return Duration(g.Poll, 30*time.Second)
 }
