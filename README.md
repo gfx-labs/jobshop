@@ -113,10 +113,11 @@ The rest is in [docs/running.md](docs/running.md).
 | [docs/isolation.md](docs/isolation.md) | Sandbox, sockets, credentials, hooks, limits |
 | [docs/ingest.md](docs/ingest.md) | Webhooks and generic ingest |
 | [docs/nixos.md](docs/nixos.md) | NixOS module |
+| [docs/home-manager.md](docs/home-manager.md) | Home Manager module |
 | [docs/desk-plugins.md](docs/desk-plugins.md) | Desk API client and migration from plugins |
 | [docs/plan.md](docs/plan.md) | Design archive up to 2026-11-05 (frozen); later decisions are on [#569](https://github.com/gfx-labs/jobshop/issues/569) |
-| [docs/layout.md](docs/layout.md) | Packages, dependencies, build and deployment |
-| [docs/data-model.md](docs/data-model.md) | Tables and queries |
+| [docs/layout.md](docs/layout.md) | Request flow, package ownership and build checks |
+| [docs/data-model.md](docs/data-model.md) | Ticket model and illustrative SQL |
 | [docs/notes/](docs/notes/) | Behavior as built, one note per change |
 | [docs/verify/](docs/verify/) | Runbook checks against a live host |
 | [`target` issues](https://github.com/gfx-labs/jobshop/issues?q=is%3Aopen+label%3Atarget) | Progress |

@@ -1,6 +1,9 @@
 # Jobshop: ticket data model
 
-Companion to `plan.md` (sections 3 and 6).
+The SQL below illustrates the original design, not the live schema.
+For current queries and migrations, see [SQLite](../pkg/storage/store/sqlite)
+and [Postgres](../pkg/storage/store/postgres). Shared ticket types live in
+[domain](../pkg/domain).
 
 ## Model
 
@@ -22,8 +25,7 @@ City beads, with these differences (decided 2026-11-01):
   lease, fence, parent, revision). Kind-specific engine data lives in
   `fields` (typed per kind in Go); pack data lives in `meta`.
 
-SQL below targets SQLite (`modernc.org/sqlite`) and is written to port to
-Postgres (notes inline). Timestamps are integer unix milliseconds.
+Examples use SQLite syntax and Unix timestamps in milliseconds.
 
 ## Tables
 
