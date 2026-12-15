@@ -2,13 +2,13 @@ package control
 
 import (
 	"context"
-	"maps"
 	"math"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -109,11 +109,8 @@ func (s attentionSource) Health() attention.Health {
 		Quarantined: maps.Clone(c.sched.poolQuarantined), PausedFor: poolPause,
 	}
 
-	now := c.now()
-	for p, until := range c.sched.poolPausedUntil {
-		if now.Before(until) {
-			h.Paused = append(h.Paused, attention.Pause{Pool: p, Until: until, Why: c.sched.poolPauseWhy(p)})
-		}
+	for pool, pause := range health.Paused {
+		h.Paused = append(h.Paused, attention.Pause{Pool: pool, Until: pause.Until, Why: pause.Why})
 	}
 	h.Outages = c.outages.Health()
 	return h

@@ -282,7 +282,7 @@ func openProfileController(t *testing.T, dbPath, cfgPath, sessionsDir string) *C
 	t.Cleanup(func() { _ = st.Close() })
 	c := &Controller{
 		root: root, live: live, store: st, log: slog.New(slog.DiscardHandler),
-		super: newSupervisor(), sched: newScheduler(),
+		super: newSupervisor(),
 	}
 	c.ctx = ctx
 	return c

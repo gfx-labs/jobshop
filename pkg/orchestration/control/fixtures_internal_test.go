@@ -43,7 +43,7 @@ func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *
 		ctx:    t.Context(),
 		log:    slog.New(slog.DiscardHandler),
 		events: events,
-		super:  newSupervisor(), sched: newScheduler(),
+		super:  newSupervisor(),
 	}
 	installConfig(t, c, cfg)
 	if clk != nil {

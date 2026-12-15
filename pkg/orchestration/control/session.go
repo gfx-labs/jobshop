@@ -606,7 +606,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 		// Taken before anything below reads the store (messages, then the
 		// claim): work committed after it closes this channel, so the wait
 		// at the end of the loop ends at once (JOB-197).
-		wake := r.c.sched.readyChan(r.pool)
+		wake := r.c.sched.ReadyChan(r.pool)
 		if r.wantsRestart() {
 			return r.restart(nc)
 		}
@@ -644,7 +644,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 		if r.currentEnvStale() {
 			return r.refresh(nc)
 		}
-		if r.c.sched.poolDrained(r.pool) && r.idle() {
+		if r.c.sched.Drained(r.pool) && r.idle() {
 			return sessionrun.End{Resolution: resolutionDrained}
 		}
 		// A cordoned session (#281) finishes what it holds and claims

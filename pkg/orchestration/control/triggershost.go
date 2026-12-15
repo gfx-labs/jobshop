@@ -154,17 +154,13 @@ func (h triggerHost) Script(ctx context.Context, cfg *config.Config, name, entry
 // max_runs does not carry over from the last one.
 func (c *Controller) signalPoolQuarantined(cfg *config.Config) []triggers.Finding {
 	var out []triggers.Finding
-	c.sched.mu.Lock()
-	defer c.sched.mu.Unlock()
+	health := c.sched.Health(c.now())
 	for _, p := range slices.Sorted(maps.Keys(cfg.Pools)) {
-		if c.now().Before(c.sched.poolPausedUntil[p]) {
-			until := c.sched.poolPausedUntil[p]
-			_, permanent := c.sched.poolQuarantined[p]
-			why := c.sched.poolPauseWhy(p)
-			if permanent {
+		if pause, ok := health.Paused[p]; ok {
+			if _, permanent := health.Quarantined[p]; permanent {
 				continue // already escalated as "Pool <p> quarantined" (#146)
 			}
-			out = append(out, triggers.Finding{Signal: config.SignalPoolQuarantined, Subject: p + "@" + until.UTC().Format("20060102T150405Z"), Detail: "pool " + p + ": sessions crash-looping, paused until " + until.UTC().Format(time.RFC3339) + ": " + why})
+			out = append(out, triggers.Finding{Signal: config.SignalPoolQuarantined, Subject: p + "@" + pause.Until.UTC().Format("20060102T150405Z"), Detail: "pool " + p + ": sessions crash-looping, paused until " + pause.Until.UTC().Format(time.RFC3339) + ": " + pause.Why})
 		}
 	}
 	return out

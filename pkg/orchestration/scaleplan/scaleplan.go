@@ -1,7 +1,6 @@
 // Package scaleplan decides how many sessions a pool wants and which to
-// cordon, lift or start (#281), split out of pkg/orchestration/control by the JOB-155
-// audit. It is pure: values in, a plan out. The controller reads the
-// sessions, holds the history under its lock and applies the plan.
+// cordon, lift or start (#281). Scheduler owns the state across passes.
+// The controller reads sessions, persists overrides and applies the plan.
 package scaleplan
 
 import (

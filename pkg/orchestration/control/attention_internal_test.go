@@ -18,6 +18,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -66,7 +67,8 @@ func TestAttention(t *testing.T) {
 	clk.advance(time.Minute)
 	prop := mkTicket(t, c, store.NewTicket{Title: "Proposed target: x (#9)", Labels: []string{proposedLabel}})
 	clk.advance(time.Minute)
-	c.sched.poolQuarantined = map[string]string{"dev": "spawn: no such dir", "plan": "spawn: bad agent"}
+	c.sched.Quarantine("dev", "spawn: no such dir")
+	c.sched.Quarantine("plan", "spawn: bad agent")
 	poolEsc := mkTicket(t, c, store.NewTicket{
 		Title: "Pool dev quarantined", Labels: []string{needsHumanLabel},
 		Meta: json.RawMessage(`{"pool":{"name":"dev","quarantine":"spawn: no such dir"}}`),
@@ -290,7 +292,6 @@ func escController(t *testing.T, dir string) *Controller {
 	delete(cfg.Agents, "chatagent")
 	clk := newScanClock(time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC))
 	c := fixtureController(t, root, cfg, clk, nil)
-	c.sched.poolQuarantined = map[string]string{}
 	ctx, cancel := context.WithCancel(t.Context())
 	c.ctx = ctx
 	c.tracer = noop.NewTracerProvider().Tracer("test")
@@ -456,7 +457,7 @@ func TestEscalationChatPool(t *testing.T) {
 	t.Parallel()
 	c := escController(t, escDir(t))
 	c.quarantinePool(t.Context(), "dev", "spawn: repo /x: no such file")
-	esc := mustList(t, c, store.Filter{MetaPack: poolMetaPack, MetaKey: "name", MetaValue: "dev"})
+	esc := mustList(t, c, store.Filter{MetaPack: scaleplan.PoolMetaPack, MetaKey: "name", MetaValue: "dev"})
 	require.Len(t, esc, 1)
 	got := mustGet(t, c, esc[0].ID)
 	e, ok := escalationMeta(got)

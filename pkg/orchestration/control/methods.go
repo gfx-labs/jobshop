@@ -817,7 +817,7 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 		red := c.redactor(sessionEnv(dir))
 		info.ToolTarget, info.ToolIntent = red.Text(info.ToolTarget), red.Text(info.ToolIntent)
 	}
-	info.Drained = r != nil && c.sched.poolDrained(r.pool)
+	info.Drained = r != nil && c.sched.Drained(r.pool)
 	if !info.Alive {
 		info.AgentPid = 0
 		if ex, ok := host.ReadExit(dir); ok {

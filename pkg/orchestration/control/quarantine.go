@@ -20,12 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
-const (
-	poolCrashes  = scaleplan.PoolCrashLimit
-	poolPause    = scaleplan.PoolPause
-	poolMetaPack = scaleplan.PoolMetaPack
-)
-
 // crashRelease checks each released ticket for repeated session crashes.
 func (c *Controller) crashRelease(ctx context.Context, sessionID string) {
 	held, err := c.store.List(ctx, store.Filter{Holder: sessionID, Status: domain.StatusInProgress})
@@ -79,18 +73,14 @@ func (c *Controller) maybeQuarantine(ctx context.Context, id string) {
 // pause keeps the last reason and the pool's failed preflight checks
 // (JOB-27), so attention and the finding detail name the error.
 func (c *Controller) poolCrashed(pool, reason string) {
-	if pool == "" || !c.sched.recordCrash(pool, c.now()) {
+	if pool == "" || !c.sched.RecordCrash(pool, c.now()) {
 		return
 	}
 	why := cmp.Or(strings.TrimSpace(reason), "sessions crash-looping")
 	if hint := c.preflightHint(pool); hint != "" {
 		why += "\nisolation preflight:\n" + hint
 	}
-	c.sched.mu.Lock()
-
-	c.sched.poolPauseReason[pool] = why
-	until := c.sched.poolPausedUntil[pool]
-	c.sched.mu.Unlock()
+	until := c.sched.SetPauseReason(pool, why)
 	c.log.Warn("pool quarantined: sessions crash-looping", "pool", pool, "until", until, "err", why)
 }
 
@@ -122,28 +112,6 @@ func (c *Controller) preflightHint(pool string) string {
 	return failed.String()
 }
 
-// recordCrash logs a crash and reports whether it paused the pool.
-func (c *scheduler) recordCrash(pool string, now time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	recent, pause := scaleplan.PoolCrash(c.poolCrashLog[pool], now)
-	c.poolCrashLog[pool] = recent
-	if pause {
-		c.poolPausedUntil[pool] = now.Add(poolPause)
-	}
-	return pause
-}
-
-// poolPaused reports whether the supervisor should start no sessions for pool.
-func (c *scheduler) poolPaused(pool string, now time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.poolQuarantined[pool]; ok {
-		return true
-	}
-	return now.Before(c.poolPausedUntil[pool])
-}
-
 // quarantinePool pauses pool until reload or unquarantine after a
 // permanent spawn error (#146), and files one open escalation per pool.
 // Retrying would hit the same bad path every time.
@@ -151,7 +119,7 @@ func (c *Controller) quarantinePool(ctx context.Context, pool, reason string) {
 	if pool == "" {
 		return
 	}
-	if !c.sched.setQuarantine(pool, reason) {
+	if !c.sched.Quarantine(pool, reason) {
 		c.log.WarnContext(ctx, "pool quarantined: permanent spawn error", "pool", pool, "err", reason)
 	}
 	c.ensurePoolEscalation(ctx, pool, reason)
@@ -161,7 +129,7 @@ func (c *Controller) quarantinePool(ctx context.Context, pool, reason string) {
 // open one for the pool exists.
 func (c *Controller) ensurePoolEscalation(ctx context.Context, pool, reason string) {
 	for _, st := range []domain.Status{domain.StatusOpen, domain.StatusInProgress} {
-		seen, err := c.store.List(ctx, store.Filter{MetaPack: poolMetaPack, MetaKey: "name", MetaValue: pool, Status: st, Limit: 1})
+		seen, err := c.store.List(ctx, store.Filter{MetaPack: scaleplan.PoolMetaPack, MetaKey: "name", MetaValue: pool, Status: st, Limit: 1})
 		if err != nil || len(seen) > 0 {
 			return
 		}
@@ -191,7 +159,7 @@ func (c *Controller) poolUnquarantine(ctx context.Context, sc scope, p rpc.PoolP
 	if _, ok := c.config().Pools[p.Pool]; !ok {
 		return nil, fmt.Errorf("%w: unknown pool %q", domain.ErrInvalid, p.Pool)
 	}
-	c.sched.unquarantineExcept(p.Pool, nil)
+	c.sched.Unquarantine(p.Pool)
 	c.outages.Clear(p.Pool)
 	c.log.InfoContext(ctx, "pool unquarantined", "pool", p.Pool)
 	return c.poolStatus(), nil
@@ -199,15 +167,10 @@ func (c *Controller) poolUnquarantine(ctx context.Context, sc scope, p rpc.PoolP
 
 // poolStatus lists pools that are quarantined or paused.
 func (c *Controller) poolStatus() rpc.PoolStatusResult {
-	c.sched.mu.Lock()
-	defer c.sched.mu.Unlock()
-	res := rpc.PoolStatusResult{Quarantined: maps.Clone(c.sched.poolQuarantined), Paused: map[string]time.Time{}}
-
-	now := c.now()
-	for p, until := range c.sched.poolPausedUntil {
-		if now.Before(until) {
-			res.Paused[p] = until
-		}
+	health := c.sched.Health(c.now())
+	res := rpc.PoolStatusResult{Quarantined: health.Quarantined, Paused: map[string]time.Time{}}
+	for pool, pause := range health.Paused {
+		res.Paused[pool] = pause.Until
 	}
 	res.Outages = c.outages.Status()
 	return res

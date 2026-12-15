@@ -47,15 +47,15 @@ func (c *Controller) noteChange(h store.HistoryEntry, t *domain.Ticket) {
 		case h.Op == "close":
 			// Closing a blocker readies its dependents, closing a holder
 			// frees its resource slots: either can be in another pool.
-			c.sched.wakeAllPools()
+			c.sched.WakeAllPools()
 		case slices.Contains(readyOps, h.Op) && t.Status == domain.StatusOpen && t.Pool != "":
-			c.sched.wakePool(t.Pool)
+			c.sched.WakePool(t.Pool)
 		}
 		// Work pre-assigned to a session is claimed by that session whatever
 		// the ticket's pool.
 		if t.Holder != "" && t.Status == domain.StatusOpen {
 			if r := c.super.lookup(t.Holder); r != nil {
-				c.sched.wakePool(r.pool)
+				c.sched.WakePool(r.pool)
 			}
 		}
 	}
@@ -71,14 +71,14 @@ func (c *Controller) wakeMessage(t *domain.Ticket) {
 		return
 	}
 	if pool, ok := strings.CutPrefix(f.To, "pool:"); ok && pool != "" {
-		c.sched.wakePool(pool)
+		c.sched.WakePool(pool)
 		return
 	}
 	if r := c.super.lookup(f.To); r != nil {
-		c.sched.wakePool(r.pool)
+		c.sched.WakePool(r.pool)
 		return
 	}
-	c.sched.wakeAllPools()
+	c.sched.WakeAllPools()
 }
 
 // heldSet is the holders of every in-progress ticket, in one query: a

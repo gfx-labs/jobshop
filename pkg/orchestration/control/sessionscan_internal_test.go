@@ -377,7 +377,7 @@ func runScanTiming(t *testing.T, dbPath, sessionsDir string, runs int, out io.Wr
 	ts := &timedStore{Store: st}
 	c := &Controller{
 		root: config.Root{Dir: rootDir}, store: ts, log: slog.New(slog.DiscardHandler),
-		super: newSupervisor(), sched: newScheduler(),
+		super: newSupervisor(),
 	}
 	c.ctx = ctx
 

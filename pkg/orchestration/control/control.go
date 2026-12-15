@@ -154,7 +154,7 @@ type Controller struct {
 	cancel         context.CancelFunc
 	configWatch    configwatch.State
 	super          supervisor
-	sched          scheduler
+	sched          scaleplan.Scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
 	outages outage.Tracker
@@ -343,9 +343,9 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 
 	c := &Controller{
 		root: root, live: live, store: st, opt: opt, log: log, metrics: m, incidents: incidents,
-		tracer: opt.Tracer,
-		probe:  probe,
-		super:  newSupervisor(), sched: newScheduler(),
+		tracer:        opt.Tracer,
+		probe:         probe,
+		super:         newSupervisor(),
 		minter:        identity.NewMinter(),
 		events:        ev,
 		configSwapped: make(chan struct{}, 1),

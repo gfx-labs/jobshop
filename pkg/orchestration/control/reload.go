@@ -132,7 +132,7 @@ func (c *Controller) applyReload(ctx context.Context, by string, files []string,
 			preflightTook := time.Since(preflight)
 			already := map[string]bool{}
 			for pool, reason := range failed {
-				already[pool] = c.sched.setQuarantine(pool, reason)
+				already[pool] = c.sched.Quarantine(pool, reason)
 			}
 			c.hooks().Remember(lc.runtime)
 			old := c.live.Swap(lc).cfg
@@ -144,7 +144,7 @@ func (c *Controller) applyReload(ctx context.Context, by string, files []string,
 				c.minter.Forget()
 			}
 			// The fix for a permanent spawn error is a config change.
-			if cleared := c.sched.unquarantineExcept("", failed); len(cleared) > 0 {
+			if cleared := c.sched.ClearExcept(failed); len(cleared) > 0 {
 				c.log.InfoContext(ctx, "config reload: pools unquarantined", "pools", cleared)
 			}
 			for _, pool := range slices.Sorted(maps.Keys(failed)) {
