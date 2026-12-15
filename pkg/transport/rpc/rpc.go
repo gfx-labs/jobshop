@@ -32,90 +32,90 @@ import (
 )
 
 // Method names.
-const (
-	MethodTicketCreate     = "ticket.create"
-	MethodTicketShow       = "ticket.show"
-	MethodTicketTrace      = "ticket.trace"
-	MethodTicketGraph      = "ticket.graph"
-	MethodTicketTimeline   = "ticket.timeline"
-	MethodTicketList       = "ticket.list"
-	MethodTicketUpdate     = "ticket.update"
-	MethodTicketClose      = "ticket.close"
-	MethodTicketReopen     = "ticket.reopen"
-	MethodTicketUpsert     = "ticket.upsert"
-	MethodReady            = "ticket.ready"
-	MethodCommentAdd       = "comment.add"
-	MethodEdgeAdd          = "edge.add"
-	MethodEdgeRemove       = "edge.remove"
-	MethodLabelAdd         = "label.add"
-	MethodLabelRemove      = "label.remove"
-	MethodClaim            = "claim"
-	MethodHeartbeat        = "heartbeat"
-	MethodRelease          = "release"
-	MethodHandoff          = "handoff"
-	MethodSessionNew       = "session.new"
-	MethodSessionList      = "session.list"
-	MethodSessionReap      = "session.reap"
-	MethodSessionRestart   = "session.restart"
-	MethodSessionPrompt    = "session.prompt"
-	MethodSessionSandbox   = "session.sandbox"
-	MethodSessionSend      = "session.send"
-	MethodSessionSubscribe = "session.subscribe"
-	MethodWhoami           = "whoami"
-	MethodShutdown         = "controller.shutdown"
-	MethodDrain            = "controller.drain"
-	MethodReload           = "config.reload"
-	MethodTriggerList      = "trigger.list"
-	MethodConfigShow       = "config.show"
-	MethodRunStart         = "run.start"
-	MethodAutomationList   = "automation.list"
-	MethodAutomationShow   = "automation.show"
-	MethodRunShow          = "run.show"
-	MethodRunList          = "run.list"
-	MethodRunCancel        = "run.cancel"
-	MethodRunResume        = "run.resume"
-	MethodBatchStart       = "batch.start"
-	MethodBatchShow        = "batch.show"
-	MethodBatchList        = "batch.list"
-	MethodPoolList         = "pool.list"
-	MethodPoolScale        = "pool.scale"
-	MethodPoolShow         = "pool.show"
-	MethodSessionCordon    = "session.cordon"
-	MethodSessionConfig    = "session.config"
-	MethodSessionRename    = "session.rename"
-	MethodSessionClose     = "session.close"
-	MethodPoolUnquarantine = "pool.unquarantine"
-	MethodReportIncidents  = "report.incidents"
-	MethodGuard            = "guard"
-	MethodSecretScan       = "secret.scan"
-	MethodVersion          = "version"
-	MethodRecall           = "recall"
-	MethodLinearIntake     = "linear.intake"
-	MethodLinearTeams      = "linear.teams"
-	MethodAttention        = "attention"
-	MethodIdentityList     = "identity.list"
-	MethodIdentityCheck    = "identity.check"
-	MethodIdentityToken    = "identity.token"
-	MethodIngestDrain      = "ingest.drain"
-	MethodSubscribe        = "subscribe"
-	MethodReport           = "report"
-	MethodQuestionAnswer   = "question.answer"
-	MethodActivityList     = "activity.list"
-	MethodActivityRecord   = "activity.record"
-	MethodBrowseScope      = "browse.scope"
-	MethodBrowseList       = "browse.list"
-	MethodBrowseShow       = "browse.show"
-	MethodBrowseCatalog    = "browse.catalog"
-	MethodLearnAdd         = "learn.add"
-	MethodLearnList        = "learn.list"
-	MethodLearnUpdate      = "learn.update"
-	MethodLearnExpire      = "learn.expire"
-	MethodLearnEvaluate    = "learn.evaluate"
-	MethodLearnEdits       = "learn.edits"
-	MethodMemoryWrite      = "memory.write"
-	MethodMemoryShow       = "memory.show"
-	MethodWriteKeyClaim    = "writekey.claim"
-	MethodWriteKeyFinish   = "writekey.finish"
+var (
+	MethodTicketCreate     = register("ticket.create", CreateParams{}, domain.Ticket{})
+	MethodTicketShow       = register("ticket.show", IDParams{}, ShowResult{})
+	MethodTicketTrace      = register("ticket.trace", TraceParams{}, TraceNode{})
+	MethodTicketGraph      = register("ticket.graph", GraphParams{}, GraphResult{})
+	MethodTicketTimeline   = register("ticket.timeline", GraphParams{}, TimelineResult{})
+	MethodTicketList       = register("ticket.list", ListParams{}, []domain.Ticket{})
+	MethodTicketUpdate     = register("ticket.update", UpdateParams{}, domain.Ticket{})
+	MethodTicketClose      = register("ticket.close", CloseParams{}, domain.Ticket{})
+	MethodTicketReopen     = register("ticket.reopen", IDParams{}, domain.Ticket{})
+	MethodTicketUpsert     = register("ticket.upsert", UpsertParams{}, UpsertResult{})
+	MethodReady            = register("ticket.ready", ReadyParams{}, []domain.Ticket{})
+	MethodCommentAdd       = register("comment.add", CommentParams{}, domain.Comment{})
+	MethodEdgeAdd          = register("edge.add", EdgeParams{}, nil)
+	MethodEdgeRemove       = register("edge.remove", EdgeParams{}, nil)
+	MethodLabelAdd         = register("label.add", LabelParams{}, nil)
+	MethodLabelRemove      = register("label.remove", LabelParams{}, nil)
+	MethodClaim            = register("claim", ClaimParams{}, ClaimResult{})
+	MethodHeartbeat        = register("heartbeat", IDParams{}, store.Claim{})
+	MethodRelease          = register("release", ReleaseParams{}, domain.Ticket{})
+	MethodHandoff          = register("handoff", HandoffParams{}, domain.Ticket{})
+	MethodSessionNew       = register("session.new", SessionNewParams{}, SessionNewResult{})
+	MethodSessionList      = register("session.list", SessionListParams{}, []SessionInfo{})
+	MethodSessionReap      = register("session.reap", SessionReapParams{}, SessionReapResult{})
+	MethodSessionRestart   = register("session.restart", SessionRestartParams{}, SessionRestartResult{})
+	MethodSessionPrompt    = register("session.prompt", SessionPromptParams{}, SessionPromptResult{})
+	MethodSessionSandbox   = register("session.sandbox", SessionSandboxParams{}, SessionSandboxResult{})
+	MethodSessionSend      = register("session.send", SessionSendParams{}, SessionSendResult{})
+	MethodSessionSubscribe = register("session.subscribe", SessionSubscribeParams{}, SessionSubscribeResult{})
+	MethodWhoami           = register("whoami", empty{}, Whoami{})
+	MethodShutdown         = register("controller.shutdown", ShutdownParams{}, nil)
+	MethodDrain            = register("controller.drain", DrainParams{}, DrainResult{})
+	MethodReload           = register("config.reload", empty{}, ReloadResult{})
+	MethodTriggerList      = register("trigger.list", empty{}, []TriggerInfo{})
+	MethodConfigShow       = register("config.show", empty{}, ConfigShowResult{})
+	MethodRunStart         = register("run.start", RunStartParams{}, RunResult{})
+	MethodAutomationList   = register("automation.list", AutomationListParams{}, []store.Record{})
+	MethodAutomationShow   = register("automation.show", IDParams{}, AutomationResult{})
+	MethodRunShow          = register("run.show", IDParams{}, RunResult{})
+	MethodRunList          = register("run.list", RunListParams{}, []domain.Ticket{})
+	MethodRunCancel        = register("run.cancel", RunCancelParams{}, RunResult{})
+	MethodRunResume        = register("run.resume", RunResumeParams{}, RunResult{})
+	MethodBatchStart       = register("batch.start", BatchStartParams{}, BatchResult{})
+	MethodBatchShow        = register("batch.show", IDParams{}, BatchResult{})
+	MethodBatchList        = register("batch.list", BatchListParams{}, []domain.Ticket{})
+	MethodPoolList         = register("pool.list", PoolListParams{}, PoolStatusResult{})
+	MethodPoolScale        = register("pool.scale", PoolScaleParams{}, PoolStatusResult{})
+	MethodPoolShow         = register("pool.show", PoolShowParams{}, PoolShowResult{})
+	MethodSessionCordon    = register("session.cordon", SessionCordonParams{}, SessionInfo{})
+	MethodSessionConfig    = register("session.config", SessionConfigParams{}, SessionInfo{})
+	MethodSessionRename    = register("session.rename", SessionRenameParams{}, SessionInfo{})
+	MethodSessionClose     = register("session.close", SessionCloseParams{}, SessionCloseResult{})
+	MethodPoolUnquarantine = register("pool.unquarantine", PoolParams{}, PoolStatusResult{})
+	MethodReportIncidents  = register("report.incidents", IncidentsParams{}, IncidentsResult{})
+	MethodGuard            = register("guard", GuardParams{}, GuardResult{})
+	MethodSecretScan       = register("secret.scan", SecretScanParams{}, SecretScanResult{})
+	MethodVersion          = register("version", empty{}, VersionResult{})
+	MethodRecall           = register("recall", RecallParams{}, []store.RecallHit{})
+	MethodLinearIntake     = register("linear.intake", LinearIntakeParams{}, LinearIntakeResult{})
+	MethodLinearTeams      = register("linear.teams", empty{}, LinearTeamsResult{})
+	MethodAttention        = register("attention", empty{}, AttentionResult{})
+	MethodIdentityList     = register("identity.list", empty{}, []IdentityInfo{})
+	MethodIdentityCheck    = register("identity.check", IdentityParams{}, IdentityCheckResult{})
+	MethodIdentityToken    = register("identity.token", IdentityParams{}, IdentityTokenResult{})
+	MethodIngestDrain      = register("ingest.drain", IngestDrainParams{}, IngestDrainResult{})
+	MethodSubscribe        = register("subscribe", SubscribeParams{}, domain.Ticket{})
+	MethodReport           = register("report", ReportParams{}, ReportResult{})
+	MethodQuestionAnswer   = register("question.answer", AnswerParams{}, AnswerResult{})
+	MethodActivityList     = register("activity.list", ActivityListParams{}, ActivityListResult{})
+	MethodActivityRecord   = register("activity.record", ActivityRecordParams{}, nil)
+	MethodBrowseScope      = register("browse.scope", empty{}, BrowseScopeResult{})
+	MethodBrowseList       = register("browse.list", BrowseListParams{}, BrowseListResult{})
+	MethodBrowseShow       = register("browse.show", BrowseShowParams{}, BrowseDetail{})
+	MethodBrowseCatalog    = register("browse.catalog", BrowseCatalogParams{}, BrowseCatalogResult{})
+	MethodLearnAdd         = register("learn.add", LearnParams{}, domain.Learning{})
+	MethodLearnList        = register("learn.list", LearnListParams{}, []domain.Learning{})
+	MethodLearnUpdate      = register("learn.update", LearnUpdateParams{}, []domain.Learning{})
+	MethodLearnExpire      = register("learn.expire", LearnExpireParams{}, LearnExpireResult{})
+	MethodLearnEvaluate    = register("learn.evaluate", LearnEvaluateParams{}, []domain.MemoryEdit{})
+	MethodLearnEdits       = register("learn.edits", LearnEditsParams{}, []domain.MemoryEdit{})
+	MethodMemoryWrite      = register("memory.write", MemoryWriteParams{}, domain.MemoryEdit{})
+	MethodMemoryShow       = register("memory.show", MemoryShowParams{}, MemoryShowResult{})
+	MethodWriteKeyClaim    = register("writekey.claim", WriteKeyParams{}, store.WriteKey{})
+	MethodWriteKeyFinish   = register("writekey.finish", WriteKeyParams{}, store.WriteKey{})
 )
 
 // IngestDrainParams is ingest.drain. Spool, if set, drains that spool
@@ -135,19 +135,19 @@ type IngestDrainResult struct {
 // Ingest worker methods (#443): an external `jobshop ingest work`
 // process claims pending inbox items, runs the admission hooks itself
 // and reports the outcome. Each call is also the worker's heartbeat.
-const (
-	MethodIngestClaim   = "ingest.claim"
-	MethodIngestAdmit   = "ingest.admit"
-	MethodIngestWorkers = "ingest.workers"
+var (
+	MethodIngestClaim   = register("ingest.claim", IngestClaimParams{}, IngestClaimResult{})
+	MethodIngestAdmit   = register("ingest.admit", IngestAdmitParams{}, domain.InboxItem{})
+	MethodIngestWorkers = register("ingest.workers", empty{}, IngestWorkersResult{})
 	// MethodIngestDispatch dispatches admitted items as the calling
 	// worker (#633). Params IngestClaimParams.
-	MethodIngestDispatch = "ingest.dispatch"
+	MethodIngestDispatch = register("ingest.dispatch", IngestClaimParams{}, IngestDispatchResult{})
 	// MethodIngestNext is the inbox long poll (#679): it returns when the
 	// inbox changed since After, or after TimeoutMS.
-	MethodIngestNext = "ingest.next"
+	MethodIngestNext = register("ingest.next", IngestNextParams{}, IngestNextResult{})
 	// MethodIngestNotify is a receiver's "I spooled something" (#679):
 	// the controller drains now instead of on its timer.
-	MethodIngestNotify = "ingest.notify"
+	MethodIngestNotify = register("ingest.notify", empty{}, nil)
 )
 
 // IngestNextParams is ingest.next. After is the Seq the caller last saw
@@ -1680,7 +1680,7 @@ func (c *Client) Subscribe(ctx context.Context, p SessionSubscribeParams, fn fun
 }
 
 // MethodEventsSubscribe streams store change events (#147).
-const MethodEventsSubscribe = "events.subscribe"
+var MethodEventsSubscribe = register("events.subscribe", EventsSubscribeParams{}, EventsSubscribeResult{})
 
 // NotifyEvent is the notification events.subscribe sends.
 const NotifyEvent = "events.event"
@@ -1855,11 +1855,11 @@ type AttentionItem struct {
 }
 
 // Desk controller methods keep mutations independent of the browser.
-const (
-	MethodAttentionAnswer = "attention.answer"
-	MethodChatManage      = "chat.manage"
-	MethodDeskCommand     = "desk.command"
-	MethodSystemStatus    = "system.status"
+var (
+	MethodAttentionAnswer = register("attention.answer", AttentionAnswerParams{}, AttentionChatResult{})
+	MethodChatManage      = register("chat.manage", ChatManageParams{}, SessionInfo{})
+	MethodDeskCommand     = register("desk.command", DeskCommandParams{}, Event{})
+	MethodSystemStatus    = register("system.status", empty{}, SystemStatus{})
 )
 
 // SystemStatus reports completed supervisor pass timings.
@@ -1917,7 +1917,7 @@ type AttentionResult struct {
 // MethodAttentionChat is the chat that resolves an attention item (#606):
 // the escalation chat, a chat pre-started when the item arrived, or one
 // started now. Desk, gateways and digests share it.
-const MethodAttentionChat = "attention.chat"
+var MethodAttentionChat = register("attention.chat", AttentionChatParams{}, AttentionChatResult{})
 
 // AttentionChatParams names the item. Title and Why fill the context
 // prompt when the chat is started by this call.
@@ -2199,10 +2199,10 @@ type WriteKeyParams struct {
 }
 
 // Waits (#381).
-const (
-	MethodWaitAdd   = "wait.add"
-	MethodWaitList  = "wait.list"
-	MethodWaitClear = "wait.clear"
+var (
+	MethodWaitAdd   = register("wait.add", WaitAddParams{}, domain.Ticket{})
+	MethodWaitList  = register("wait.list", WaitListParams{}, []WaitItem{})
+	MethodWaitClear = register("wait.clear", WaitClearParams{}, domain.Ticket{})
 	// AttentionWait is a wait past its timeout.
 	AttentionWait = "wait"
 )
@@ -2243,11 +2243,11 @@ type WaitClearParams struct {
 // Decisions (#603): a planner proposal (a ticket labeled proposed with
 // meta.github naming the proposal issue) is approved, rejected or
 // dismissed through one method, shared by Desk, gateways and sessions.
-const (
-	MethodDecisionResolve = "decision.resolve"
+var (
+	MethodDecisionResolve = register("decision.resolve", DecisionResolveParams{}, DecisionResolveResult{})
 	// MethodTicketUndefer clears a ticket's defer_until. Sessions need
 	// the pool admin grant ticket-undefer.
-	MethodTicketUndefer = "ticket.undefer"
+	MethodTicketUndefer = register("ticket.undefer", IDParams{}, domain.Ticket{})
 
 	DecisionApprove = "approve"
 	DecisionReject  = "reject"
@@ -2271,11 +2271,11 @@ type DecisionResolveResult struct {
 
 // Resource slot methods (#407): a resource provider adds, removes and
 // fails its slots; list shows slots and occupancy.
-const (
-	MethodResourceAdd       = "resource.add"
-	MethodResourceRemove    = "resource.remove"
-	MethodResourceUnhealthy = "resource.unhealthy"
-	MethodResourceList      = "resource.list"
+var (
+	MethodResourceAdd       = register("resource.add", SlotParams{}, domain.Slot{})
+	MethodResourceRemove    = register("resource.remove", SlotParams{}, domain.Slot{})
+	MethodResourceUnhealthy = register("resource.unhealthy", SlotParams{}, SlotResult{})
+	MethodResourceList      = register("resource.list", empty{}, ResourceListResult{})
 )
 
 // SlotParams names one slot of a provider resource.
@@ -2299,11 +2299,11 @@ type ResourceListResult struct {
 }
 
 // Artifact methods (#508): deliverables a human reads and acks in Desk.
-const (
-	MethodArtifactDeliver = "artifact.deliver"
-	MethodArtifactList    = "artifact.list"
-	MethodArtifactShow    = "artifact.show"
-	MethodArtifactAck     = "artifact.ack"
+var (
+	MethodArtifactDeliver = register("artifact.deliver", ArtifactDeliverParams{}, Artifact{})
+	MethodArtifactList    = register("artifact.list", ArtifactListParams{}, []Artifact{})
+	MethodArtifactShow    = register("artifact.show", IDParams{}, ArtifactShowResult{})
+	MethodArtifactAck     = register("artifact.ack", ArtifactAckParams{}, Artifact{})
 )
 
 // ArtifactDeliverParams is artifact.deliver. Files are absolute paths
@@ -2364,11 +2364,11 @@ type ArtifactAckParams struct {
 }
 
 // MethodSessionJournal reads a session's ACP journal (#529).
-const MethodSessionJournal = "session.journal"
+var MethodSessionJournal = register("session.journal", SessionJournalParams{}, SessionJournalResult{})
 
 // MethodSessionCancel cancels a session's running turn without sending
 // anything (Desk's Stop, #535). Queued messages are delivered after it.
-const MethodSessionCancel = "session.cancel"
+var MethodSessionCancel = register("session.cancel", IDParams{}, SessionCancelResult{})
 
 // SessionCancelResult says whether a turn was running to cancel.
 type SessionCancelResult struct {
@@ -2404,7 +2404,7 @@ type SessionJournalResult struct {
 }
 
 // MethodDeskExec runs a desk_commands entry for a Desk plugin (#542).
-const MethodDeskExec = "desk.exec"
+var MethodDeskExec = register("desk.exec", DeskExecParams{}, DeskExecResult{})
 
 // DeskExecParams names the command and its input, passed on stdin.
 // Ticket, if set, gets a desk_exec history row with the actor.
@@ -2422,9 +2422,9 @@ type DeskExecResult struct {
 }
 
 // Journal search on VictoriaLogs (#530).
-const (
-	MethodJournalSearch   = "journal.search"
-	MethodJournalBackfill = "journal.backfill"
+var (
+	MethodJournalSearch   = register("journal.search", JournalSearchParams{}, JournalSearchResult{})
+	MethodJournalBackfill = register("journal.backfill", JournalBackfillParams{}, JournalBackfillResult{})
 )
 
 // JournalSearchParams is a LogsQL query over shipped journal rows.
