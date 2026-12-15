@@ -40,6 +40,7 @@ type Pruner struct {
 	Log                    *slog.Logger
 }
 
+// Prune removes expired session data.
 func (p Pruner) Prune(ctx context.Context, ids []string, cutoff time.Time) {
 	n := 0
 	for _, id := range ids {

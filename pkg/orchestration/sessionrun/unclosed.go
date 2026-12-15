@@ -43,6 +43,7 @@ func (u *Unclosed) Check(ctx context.Context, list ListTickets, id string, now f
 // Released counts only successful releases, never lost claim races.
 func (u *Unclosed) Released() { u.releases++ }
 
+// CheckStuck detects repeated turns without ticket closure.
 func (u *Unclosed) CheckStuck(stop string, said func() string) error {
 	if u.releases < 2 {
 		return nil

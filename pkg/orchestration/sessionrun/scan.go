@@ -64,41 +64,44 @@ func (s Scan) attrs() []attribute.KeyValue {
 	}
 }
 
+// BeginScan starts timing a session directory scan.
 func BeginScan(now func() time.Time, hook func(string)) *Scan {
 	return &Scan{now: now, hook: hook, last: now()}
 }
 
 // Mark adds the elapsed time to the current substep.
-func (tm *Scan) Mark(d *time.Duration, name string) {
-	if tm.hook != nil {
-		tm.hook(name)
+func (s *Scan) Mark(d *time.Duration, name string) {
+	if s.hook != nil {
+		s.hook(name)
 	}
-	now := tm.now()
-	*d += now.Sub(tm.last)
-	tm.last = now
+	now := s.now()
+	*d += now.Sub(s.last)
+	s.last = now
 }
 
-func (tm *Scan) Directory(id string, took time.Duration) {
-	tm.Dirs++
-	if took > tm.SlowestDir {
-		tm.SlowestDir, tm.SlowestDirID = took, id
+// Directory records one directory and tracks the slowest lookup.
+func (s *Scan) Directory(id string, took time.Duration) {
+	s.Dirs++
+	if took > s.SlowestDir {
+		s.SlowestDir, s.SlowestDirID = took, id
 	}
 }
 
-func (tm *Scan) Report(ctx context.Context, log *slog.Logger, threshold time.Duration) {
-	trace.SpanFromContext(ctx).SetAttributes(tm.attrs()...)
-	if tm.total() < threshold {
+// Report annotates the scan span and logs slow scans.
+func (s *Scan) Report(ctx context.Context, log *slog.Logger, threshold time.Duration) {
+	trace.SpanFromContext(ctx).SetAttributes(s.attrs()...)
+	if s.total() < threshold {
 		return
 	}
-	args := []any{"seconds", fmt.Sprintf("%.3f", tm.total().Seconds())}
-	for _, kv := range tm.attrs() {
+	args := []any{"seconds", fmt.Sprintf("%.3f", s.total().Seconds())}
+	for _, kv := range s.attrs() {
 		args = append(args, strings.TrimPrefix(string(kv.Key), "jobshop.scan."), kv.Value.String())
 	}
 	log.WarnContext(ctx, "slow scan_sessions", args...)
 }
 
 // FillEnded skips live orphans and reports whether backfill is complete.
-func (tm *Scan) FillEnded(ctx context.Context, orphans []string, closed []store.ClosedSession, save func(context.Context, string)) bool {
+func (s *Scan) FillEnded(ctx context.Context, orphans []string, closed []store.ClosedSession, save func(context.Context, string)) bool {
 	n := 0
 	for _, cs := range closed {
 		if cs.Ended || slices.Contains(orphans, cs.ID) {
@@ -108,11 +111,11 @@ func (tm *Scan) FillEnded(ctx context.Context, orphans []string, closed []store.
 			return false
 		}
 		n++
-		tm.Filled++
-		start := tm.now()
+		s.Filled++
+		start := s.now()
 		save(ctx, cs.ID)
-		if took := tm.now().Sub(start); took > tm.SlowestEnded {
-			tm.SlowestEnded, tm.SlowestEndedID = took, cs.ID
+		if took := s.now().Sub(start); took > s.SlowestEnded {
+			s.SlowestEnded, s.SlowestEndedID = took, cs.ID
 		}
 	}
 	return true
