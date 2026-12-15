@@ -100,13 +100,12 @@ func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error)
 
 func (s attentionSource) Health() attention.Health {
 	c := s.c
-	c.sched.mu.Lock()
-	defer c.sched.mu.Unlock()
+	health := c.sched.Health(c.now())
 	configHealth := c.configWatch.Health()
 	h := attention.Health{
 		Started: c.started, ConfigErr: configHealth.ConfigErr, ConfigErrAt: configHealth.ConfigErrAt,
 		WatchErr: configHealth.WatchErr, WatchErrAt: configHealth.WatchErrAt,
-		Quarantined: maps.Clone(c.sched.poolQuarantined), PausedFor: poolPause,
+		Quarantined: health.Quarantined, PausedFor: scaleplan.PoolPause,
 	}
 
 	for pool, pause := range health.Paused {

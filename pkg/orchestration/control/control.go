@@ -16,7 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/configwatch"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
 
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
@@ -343,12 +347,11 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 
 	c := &Controller{
 		root: root, live: live, store: st, opt: opt, log: log, metrics: m, incidents: incidents,
-		tracer:        opt.Tracer,
-		probe:         probe,
-		super:         newSupervisor(),
-		minter:        identity.NewMinter(),
-		events:        ev,
-		configSwapped: make(chan struct{}, 1),
+		tracer: opt.Tracer,
+		probe:  probe,
+		super:  newSupervisor(),
+		minter: identity.NewMinter(),
+		events: ev,
 	}
 	c.hooks().Remember(lc.runtime)
 	// The stream starts at the current end of history; older rows are

@@ -59,7 +59,6 @@ packs: p: ppack.#Pack
 	c.root.Dir = dir
 	c.metrics = testMetrics(t)
 	require.NoError(t, c.reload())
-	c.sched.poolQuarantined = map[string]string{}
 	res := make(chan watchResult, 4)
 	watcher := c.configWatch.Watch(c.log, c.clk(), c.config)
 	c.wg.Go(func() {
@@ -201,7 +200,6 @@ func TestConfigWatchCUEPackages(t *testing.T) {
 func TestReloadPublishesStateForDesk(t *testing.T) {
 	c, _, dir := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  a: {command: x}\n# %[1]s\n")
 	c.metrics = testMetrics(t)
-	c.sched.poolQuarantined = map[string]string{}
 	c.events = eventstream.New(8)
 	changes, _, stop := c.events.Watch()
 	defer stop()
