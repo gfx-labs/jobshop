@@ -13,6 +13,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -27,7 +29,7 @@ func writeSingleUseConfig(t *testing.T, root config.Root, c singleUse) {
 	}
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n%spools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: %d\n    max_tickets: %d\n    min_sessions: %d\n    idle_timeout: 1m\n    dir: %q\n",
 		os.Args[0], limits, c.sessions, c.tickets, c.minSessions, root.Dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 }
 
 func sessionFields(t *testing.T, tk domain.Ticket) domain.SessionFields {
@@ -55,7 +57,7 @@ func newHarness(t *testing.T, c singleUse) *harness {
 
 func (h *harness) file(name string, body []byte) {
 	h.t.Helper()
-	require.NoError(h.t, os.WriteFile(filepath.Join(h.root.Dir, name), body, 0o600))
+	testutil.WriteFile(h.t, filepath.Join(h.root.Dir, name), body, 0o600)
 }
 
 func (h *harness) exists(name string) bool {
@@ -65,24 +67,17 @@ func (h *harness) exists(name string) bool {
 
 func (h *harness) create(title string) domain.Ticket {
 	h.t.Helper()
-	var tk domain.Ticket
-	require.NoError(h.t, h.admin.Call(h.t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: title, Pool: "dev"}, &tk))
-	return tk
+	return createTicket(h.t, h.admin, rpc.CreateParams{Title: title, Pool: "dev"})
 }
 
 func (h *harness) show(id string) domain.Ticket {
 	h.t.Helper()
-	var got rpc.ShowResult
-	require.NoError(h.t, h.admin.Call(h.t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &got))
-	return got.Ticket
+	return getTicket(h.t, h.admin, id).Ticket
 }
 
 func (h *harness) sessions(status domain.Status) []domain.Ticket {
 	h.t.Helper()
-	var out []domain.Ticket
-	require.NoError(h.t, h.admin.Call(h.t.Context(), rpc.MethodTicketList,
-		rpc.ListParams{Kind: domain.KindSession, Status: status}, &out))
-	return out
+	return listTickets(h.t, h.admin, rpc.ListParams{Kind: domain.KindSession, Status: status})
 }
 
 func (h *harness) until(cond func() bool, msg string) {
@@ -369,8 +364,7 @@ func TestMaxTicketsWarmReplaced(t *testing.T) {
 
 func sessionInfo(t *testing.T, c *rpc.Client, id string) rpc.SessionInfo {
 	t.Helper()
-	var res []rpc.SessionInfo
-	require.NoError(t, c.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &res))
+	res := listSessions(t, c, rpc.SessionListParams{})
 	for _, s := range res {
 		if s.ID == id {
 			return s

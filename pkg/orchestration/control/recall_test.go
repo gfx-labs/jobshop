@@ -1,18 +1,13 @@
 package control_test
 
 import (
-	"context"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -21,18 +16,9 @@ import (
 // recall call, and sessions only see their own project.
 func TestRecall(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName),
-		[]byte("default_project: js\nprojects:\n  js: {}\n  other: {}\n"), 0o600))
-	root := config.Root{Dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-
-	admin := dial(t, root.AdminSocket())
+	root := controltest.NewRoot(t, "default_project: js\nprojects:\n  js: {}\n  other: {}\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
 	var a, b domain.Ticket
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "a", Pool: "dev"}, &a))
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Project: "other", Title: "b", Pool: "dev"}, &b))
@@ -48,8 +34,7 @@ func TestRecall(t *testing.T) {
 	require.NoError(t, admin.Call(ctx, rpc.MethodRecall, rpc.RecallParams{Query: "vendorHash", Kind: store.RecallLearning}, &hits))
 	assert.Len(t, hits, 2)
 
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", Project: "js"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", Project: "js"})
 	s := dial(t, sess.Socket)
 	require.NoError(t, s.Call(ctx, rpc.MethodRecall, rpc.RecallParams{Query: "vendorHash"}, &hits))
 	require.Len(t, hits, 2, "own comment and the global learning")

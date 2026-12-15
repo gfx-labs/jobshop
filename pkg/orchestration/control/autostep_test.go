@@ -21,8 +21,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -70,13 +72,11 @@ func (s *autoServer) snapshot() ([]string, []string) {
 // and http steps, pointing http steps at url.
 func autoRoot(t *testing.T, url string) config.Root {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "js") // short path for the unix socket
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -160,9 +160,9 @@ func autoRoot(t *testing.T, url string) config.Root {
 		}
 	}
 }
-`), 0o600))
+`)
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "gopk"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "gopk.cue"), []byte(`packs: gopk: {
+	testutil.WriteText(t, filepath.Join(dir, "gopk.cue"), `packs: gopk: {
 	path:   "gopk"
 	prefix: ""
 	vars: {}
@@ -185,7 +185,7 @@ func autoRoot(t *testing.T, url string) config.Root {
 		}
 	}
 }
-`), 0o600))
+`)
 	cfg := fmt.Sprintf(`pack: pack.cue
 projects:
   js: {}
@@ -195,7 +195,7 @@ agents:
 pools:
   dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
 `, os.Args[0], dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	return root
 }
 
@@ -294,8 +294,7 @@ func TestAutoStepsMixedRun(t *testing.T) {
 	closeStep(t, admin, res.Steps[2].ID, "done")
 	passUntilWall(t, root, func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
 
-	var orphans []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Orphaned: true}, &orphans))
+	orphans := listTickets(t, admin, rpc.ListParams{Orphaned: true})
 	assert.Empty(t, orphans, "command and http steps are not orphans")
 }
 
@@ -344,9 +343,7 @@ func TestAutoStepFailureEscalates(t *testing.T) {
 	admin, _ := startAuto(t, root, clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)))
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "failing", Vars: map[string]string{"issue": "1"}})
 	devTickets := func() []domain.Ticket {
-		var esc []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Pool: "dev"}, &esc))
-		return esc
+		return listTickets(t, admin, rpc.ListParams{Pool: "dev"})
 	}
 	// The run goes needs-human before the escalation ticket is written:
 	// wait for both.
@@ -356,8 +353,7 @@ func TestAutoStepFailureEscalates(t *testing.T) {
 	s := showRun(t, admin, r.Run.ID).Steps[0]
 	assert.Equal(t, "failed", s.Resolution)
 	assert.Equal(t, 2, stepFields(t, s).Failures)
-	var sr rpc.ShowResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: s.ID}, &sr))
+	sr := getTicket(t, admin, s.ID)
 	var notes []string
 	for _, c := range sr.Comments {
 		notes = append(notes, c.Body)
@@ -392,7 +388,7 @@ func TestAutoStepRestart(t *testing.T) {
 			passUntilWall(t, root, func() bool { return len(keyLines(t, root)) == 1 }, "first attempt started")
 			stop()
 
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+			writeMarker(t, root, "go")
 			admin, _ = startAuto(t, root, clk)
 			passUntilWall(t, root, func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
 			keys := keyLines(t, root)
@@ -439,9 +435,7 @@ func TestAutoStepHTTPRestart(t *testing.T) {
 // the bubblewrap sandbox to the pool.
 func worktreeRoot(t *testing.T, sandbox bool) (config.Root, string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "js") // short path for the unix socket
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	repo := filepath.Join(dir, "repo")
 	require.NoError(t, os.MkdirAll(repo, 0o750))
@@ -454,7 +448,7 @@ func worktreeRoot(t *testing.T, sandbox bool) (config.Root, string) {
 	}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -480,7 +474,7 @@ func worktreeRoot(t *testing.T, sandbox bool) (config.Root, string) {
 		}
 	}
 }
-`), 0o600))
+`)
 	sb := ""
 	if sandbox {
 		sb = ", sandbox: {backend: bubblewrap, ro: " + testSystemRO + "}"
@@ -494,7 +488,7 @@ agents:
 pools:
   dev: {project: js, agent: fake, max_sessions: 0, repo: %q%s}
 `, os.Args[0], repo, sb)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	return root, repo
 }
 

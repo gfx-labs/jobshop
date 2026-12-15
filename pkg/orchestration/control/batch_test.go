@@ -183,8 +183,7 @@ func TestBatchStateNeedsHuman(t *testing.T) {
 	assert.Equal(t, domain.BatchNeedsHuman, batchState(t, s))
 	assert.Equal(t, domain.StatusOpen, s.Batch.Status)
 
-	var esc []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Project: "js", Label: "needs-human"}, &esc))
+	esc := listTickets(t, admin, rpc.ListParams{Project: "js", Label: "needs-human"})
 	require.Len(t, esc, 1, "one escalation, for the run only")
 	assert.Equal(t, "Escalate run "+a.Run.ID, esc[0].Title)
 

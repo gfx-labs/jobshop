@@ -1,7 +1,6 @@
 package control_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,6 +16,7 @@ import (
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,8 +45,8 @@ func TestScriptStepSandboxWorktree(t *testing.T) {
 	bwrapWorks(t)
 	t.Parallel()
 	root, repo := worktreeRoot(t, true)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pk", "hooks.star"), []byte(scriptStepHooks), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	testutil.WriteText(t, filepath.Join(root.Dir, "pk", "hooks.star"), scriptStepHooks)
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -59,10 +59,10 @@ func TestScriptStepSandboxWorktree(t *testing.T) {
 		}
 	}
 }
-`), 0o600))
+`)
 	cfg, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(root.Config(), append(cfg, []byte("automation: {shell: true}\n")...), 0o600))
+	testutil.WriteFile(t, root.Config(), append(cfg, []byte("automation: {shell: true}\n")...), 0o600)
 
 	admin, _ := startAuto(t, root, clock.NewFake(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)))
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "scripted", Vars: map[string]string{"issue": "42"}})
@@ -127,12 +127,11 @@ def completed(run, step):
         return [start_step(id="finish", type="command", pool="dev", needs_resources=["emu"], run="printf 'outcome: done\\n'", needs=["gate"])]
     return [finish_run(outcome=step.outcome)]
 `)
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"task": "accepted input"}}, &started)
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"task": "accepted input"}})
 	var first domain.StepFields
 	c.PassUntil(func() bool {
-		run := hookRun(t, c, started.Run.ID)
+		run := showRun(t, c.Admin, started.Run.ID)
 		if len(run.Steps) != 1 {
 			return false
 		}
@@ -154,9 +153,9 @@ def completed(run, step):
 	clock.Advance(3 * time.Minute)
 	c = controltest.Start(t, root, control.Options{Clock: clock})
 	c.PassUntil(func() bool {
-		return hookRun(t, c, started.Run.ID).Run.Status == domain.StatusClosed
+		return showRun(t, c.Admin, started.Run.ID).Run.Status == domain.StatusClosed
 	}, "persisted command did not resume and finish the dynamic workflow")
-	run := hookRun(t, c, started.Run.ID)
+	run := showRun(t, c.Admin, started.Run.ID)
 	require.Len(t, run.Steps, 2)
 	assert.Equal(t, "done", run.Run.Resolution)
 	for _, ticket := range run.Steps {
@@ -184,20 +183,19 @@ def completed(run, step):
 def handle(event, args):
     return []
 `, mode))
-			c := controltest.Start(t, root, control.Options{})
-			var started rpc.RunResult
-			c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &started)
+			c := controltest.StartWith(t, root)
+			started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
 			c.PassUntil(func() bool { return len(keyLines(t, root)) == 1 }, "command did not start")
 			clock := c.Clock
 			c.Stop()
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+			writeMarker(t, root, "go")
 			c = controltest.Start(t, root, control.Options{Clock: clock})
 			c.PassUntil(func() bool {
-				return hookRun(t, c, started.Run.ID).Run.Status == domain.StatusClosed
+				return showRun(t, c.Admin, started.Run.ID).Run.Status == domain.StatusClosed
 			}, "interrupted command did not resume")
 			keys := keyLines(t, root)
 			require.Len(t, keys, 2)
-			step := hookRun(t, c, started.Run.ID).Steps[0]
+			step := showRun(t, c.Admin, started.Run.ID).Steps[0]
 			sf, err := domain.DecodeFields[domain.StepFields](step)
 			require.NoError(t, err)
 			if mode == "retry" {
@@ -216,12 +214,12 @@ def handle(event, args):
 func TestDynamicCommandSandboxWorktree(t *testing.T) {
 	bwrapWorks(t)
 	root, repo := worktreeRoot(t, true)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pk", "hooks.star"), []byte(`def begin(run):
+	testutil.WriteText(t, filepath.Join(root.Dir, "pk", "hooks.star"), `def begin(run):
     return start_step(id="check", type="command", pool="dev", worktree=True, retries=0, run=["sh", "-c", "echo owned > note; pwd; test ! -e ../../../jobshop.db || echo db-visible; printf 'outcome: pass\\n'"])
 def completed(run, step):
     return finish_run(outcome=step.outcome)
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), []byte(`packs: pk: {
+`)
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -233,14 +231,13 @@ def completed(run, step):
 		}
 	}
 }
-`), 0o600))
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &started)
+`)
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
 	c.PassUntil(func() bool {
-		return hookRun(t, c, started.Run.ID).Run.Status == domain.StatusClosed
+		return showRun(t, c.Admin, started.Run.ID).Run.Status == domain.StatusClosed
 	}, "sandboxed callback command did not finish")
-	run := hookRun(t, c, started.Run.ID)
+	run := showRun(t, c.Admin, started.Run.ID)
 	require.Len(t, run.Steps, 1)
 	sf, err := domain.DecodeFields[domain.StepFields](run.Steps[0])
 	require.NoError(t, err)
@@ -263,11 +260,10 @@ def completed(run, step):
 def handle(event, args):
     return []
 `)
-	c := controltest.Start(t, root, control.Options{})
-	var started rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &started)
-	c.PassUntil(func() bool { return len(hookRun(t, c, started.Run.ID).Steps) == 2 }, "command plan not accepted")
-	steps := hookRun(t, c, started.Run.ID).Steps
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, started.Run.ID).Steps) == 2 }, "command plan not accepted")
+	steps := showRun(t, c.Admin, started.Run.ID).Steps
 	var command, approval domain.Ticket
 	for _, step := range steps {
 		f, err := domain.DecodeFields[domain.StepFields](step)
@@ -279,8 +275,7 @@ def handle(event, args):
 		}
 	}
 	require.NotEmpty(t, command.ID)
-	var session rpc.SessionNewResult
-	c.Call(rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "external", Pool: "dev"}, &session)
+	session := newSession(t, c.Admin, rpc.SessionNewParams{Agent: "external", Pool: "dev"})
 	client := c.Dial(session.Socket)
 	for _, mutate := range []func(*domain.StepFields){
 		func(f *domain.StepFields) { f.CommandSpec.Argv = []string{"false"} },
@@ -330,19 +325,11 @@ desk_commands:
 // records a history row with the actor on the named ticket (#542).
 func TestDeskExec(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), fmt.Append(nil, deskExecYAML), 0o600))
-	root := config.Root{Dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-	admin := dial(t, root.AdminSocket())
+	root := controltest.NewRoot(t, deskExecYAML)
+	admin := startAdmin(t, root)
+	ctx := t.Context()
 
-	var tk domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t"}, &tk))
+	tk := createTicket(t, admin, rpc.CreateParams{Title: "t"})
 
 	var res rpc.DeskExecResult
 	require.NoError(t, admin.Call(ctx, rpc.MethodDeskExec, rpc.DeskExecParams{Name: "echo", Input: []byte(`{"a":1}`), Ticket: tk.ID}, &res))
@@ -352,15 +339,14 @@ func TestDeskExec(t *testing.T) {
 	require.NoError(t, admin.Call(ctx, rpc.MethodDeskExec, rpc.DeskExecParams{Name: "text"}, &res))
 	assert.Equal(t, "hello\n", res.Text)
 
-	err = admin.Call(ctx, rpc.MethodDeskExec, rpc.DeskExecParams{Name: "fail", Ticket: tk.ID}, nil)
+	err := admin.Call(ctx, rpc.MethodDeskExec, rpc.DeskExecParams{Name: "fail", Ticket: tk.ID}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exited 3: broken")
 
 	err = admin.Call(ctx, rpc.MethodDeskExec, rpc.DeskExecParams{Name: "nope"}, nil)
 	require.ErrorIs(t, err, domain.ErrNotFound)
 
-	var show rpc.ShowResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: tk.ID}, &show))
+	show := getTicket(t, admin, tk.ID)
 	var execs []store.HistoryEntry
 	for _, h := range show.History {
 		if h.Op == "desk_exec" {

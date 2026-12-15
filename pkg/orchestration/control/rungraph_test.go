@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -111,7 +112,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 		Conds: []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success"}},
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "park"), park, 0o600))
+	testutil.WriteFile(t, filepath.Join(root.Dir, "park"), park, 0o600)
 	x := createTicket(t, admin, rpc.CreateParams{Title: "x", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		got := show(x.ID).Ticket
@@ -125,7 +126,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 	require.NotEmpty(t, a, "the wait names the parking session")
 
 	// A claims Y and stays mid-turn on it.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	y := createTicket(t, admin, rpc.CreateParams{Title: "y", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
@@ -146,7 +147,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 	}, "an idle session claims X while A is busy on Y")
 	assert.Equal(t, domain.StatusInProgress, show(y.ID).Ticket.Status, "A still on Y")
 
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	waitClosed(t, root, admin, x.ID)
 	waitClosed(t, root, admin, y.ID)
 }

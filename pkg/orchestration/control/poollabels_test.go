@@ -9,6 +9,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +24,7 @@ func TestPoolListLabels(t *testing.T) {
 		"  dev: {project: js, agent: fake, max_sessions: 1, dir: %q, labels: [review, sonnet]}\n"+
 		"  plan: {project: js, agent: fake, max_sessions: 1, dir: %q, labels: [review]}\n"+
 		"  bare: {project: js, agent: fake, max_sessions: 1, dir: %q}\n", os.Args[0], root.Dir, root.Dir, root.Dir)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -82,7 +84,7 @@ pools:
     labels: ["tier:iso"]
     sandbox: {profiles: [host, egress-deny], ro: [/extra]}
 `, os.Args[0], root.Dir)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -120,18 +122,15 @@ func TestSpawnQuarantine(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
 	missing := filepath.Join(root.Dir, "no-such-repo")
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n", os.Args[0], missing)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	list := func(p rpc.ListParams) []domain.Ticket {
-		var out []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, p, &out))
-		return out
+		return listTickets(t, admin, p)
 	}
 	status := func() rpc.PoolStatusResult {
-		var st rpc.PoolStatusResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
+		st := poolStatus(t, admin)
 		return st
 	}
 
@@ -155,8 +154,7 @@ func TestSpawnQuarantine(t *testing.T) {
 	assert.Len(t, list(rpc.ListParams{Label: "needs-human"}), 1, "escalation deduped per pool")
 
 	// Reload clears it; the fixed config starts a session that does work.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName),
-		fmt.Appendf(nil, "projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n", os.Args[0], root.Dir), 0o600))
+	testutil.WriteFile(t, root.Config(), fmt.Appendf(nil, "projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n", os.Args[0], root.Dir), 0o600)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	assert.Empty(t, status().Quarantined)
 	passEventually(t, root.Dir, func() bool {
@@ -173,7 +171,7 @@ func TestSpawnQuarantine(t *testing.T) {
 func TestSpawnQuarantineAgentMissing(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: no-such-agent-146\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n", root.Dir)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())

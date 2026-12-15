@@ -13,6 +13,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,7 +95,7 @@ workflows:
     steps:
       - {id: implement, pool: dev, retries: 3, prompt: "do it", title: "Implement #{{.issue}}"}
 `, os.Args[0], root.Dir, srv.URL, root.Dir, root.Dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	return root, start
 }
 
@@ -119,13 +121,12 @@ func TestHostOutagePausesPool(t *testing.T) {
 	var rate atomic.Int32
 	rate.Store(http.StatusUnauthorized)
 	root, start := outageRoot(t, &rate)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "mint"), nil, 0o600))
+	writeMarker(t, root, "mint")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	status := func() rpc.PoolStatusResult {
-		var st rpc.PoolStatusResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
+		st := poolStatus(t, admin)
 		return st
 	}
 
@@ -149,8 +150,7 @@ func TestHostOutagePausesPool(t *testing.T) {
 		assert.Equal(t, domain.StatusOpen, got.Ticket.Status, "paused steps stay open")
 		assert.Zero(t, failures(t, got.Ticket), "the host's failure is no attempt")
 	}
-	var esc []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Label: "needs-human"}, &esc))
+	esc := listTickets(t, admin, rpc.ListParams{Label: "needs-human"})
 	assert.Empty(t, esc, "no escalation")
 	items := attentionOf(t, admin, rpc.AttentionOutage)
 	require.Len(t, items, 1, "one attention item for two steps")
@@ -160,7 +160,7 @@ func TestHostOutagePausesPool(t *testing.T) {
 
 	// The provider recovers but the API still refuses the token: the
 	// probe fails and the pause holds.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "token"), []byte("ghp_x\n"), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "token"), "ghp_x\n")
 	advance(t, root.Dir, 2*time.Minute)
 	passEventually(t, root.Dir, func() bool { return strings.Contains(status().Outages["dev"].Reason, "401") }, "probe sees the 401")
 	pass(t, root.Dir, 3)
@@ -194,9 +194,9 @@ func TestStepFailureWithoutOutage(t *testing.T) {
 	var rate atomic.Int32
 	rate.Store(http.StatusOK)
 	root, start := outageRoot(t, &rate)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "token"), []byte("ghp_x\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "mint"), nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "failclose"), nil, 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "token"), "ghp_x\n")
+	writeMarker(t, root, "mint")
+	writeMarker(t, root, "failclose")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -210,7 +210,6 @@ func TestStepFailureWithoutOutage(t *testing.T) {
 	assert.Equal(t, "failed", got.Ticket.Resolution)
 	assert.Equal(t, 3, failures(t, got.Ticket))
 	passEventually(t, root.Dir, func() bool { return len(escalations(t, admin, r.Run.ID)) == 1 }, "the run escalates")
-	var st rpc.PoolStatusResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
+	st := poolStatus(t, admin)
 	assert.Empty(t, st.Outages, "its own failure is no host outage")
 }

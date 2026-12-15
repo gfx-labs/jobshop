@@ -14,8 +14,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -36,21 +36,20 @@ def handle(event, args):
 // deploy replaces the callback source and reloads, as a pack deploy does.
 func deploy(t *testing.T, c *controltest.Controller, root config.Root, source string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(source), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "hooks.star"), source)
 	c.Call(rpc.MethodReload, struct{}{}, nil)
 }
 
 func runFieldsOf(t *testing.T, c *controltest.Controller, id string) domain.RunFields {
 	t.Helper()
-	f, err := domain.DecodeFields[domain.RunFields](hookRun(t, c, id).Run)
+	f, err := domain.DecodeFields[domain.RunFields](showRun(t, c.Admin, id).Run)
 	require.NoError(t, err)
 	return f
 }
 
 func commentsOf(t *testing.T, c *controltest.Controller, id string) []string {
 	t.Helper()
-	var shown rpc.ShowResult
-	c.Call(rpc.MethodTicketShow, rpc.IDParams{ID: id}, &shown)
+	shown := getTicket(t, c.Admin, id)
 	var out []string
 	for _, cm := range shown.Comments {
 		out = append(out, cm.Body)
@@ -72,10 +71,9 @@ func countContaining(bodies []string, sub string) int {
 // first step.
 func startOpenRun(t *testing.T, c *controltest.Controller) (runID string, first domain.Ticket) {
 	t.Helper()
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic"}, &run)
-	c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) >= 1 }, "first step not created")
-	return run.Run.ID, hookRun(t, c, run.Run.ID).Steps[0]
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) >= 1 }, "first step not created")
+	return run.Run.ID, showRun(t, c.Admin, run.Run.ID).Steps[0]
 }
 
 // By default an open run follows a deploy: the next step completes under the
@@ -83,21 +81,21 @@ func startOpenRun(t *testing.T, c *controltest.Controller) (runID string, first 
 func TestUnpinnedRunFollowsLiveCallbacks(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, unpinnedV1)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	id, first := startOpenRun(t, c)
 	before := runFieldsOf(t, c, id).Automation.Digest
 
 	deploy(t, c, root, strings.ReplaceAll(unpinnedV1, "second v1", "second v2"))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 2 }, "run did not continue under the new callbacks")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "run did not continue under the new callbacks")
 
-	steps := hookRun(t, c, id).Steps
+	steps := showRun(t, c.Admin, id).Steps
 	assert.Equal(t, "second v2", steps[1].Body, "the new code made the second step")
 	assert.Equal(t, domain.RunRunning, runFieldsOf(t, c, id).State)
 	assert.NotEqual(t, before, runFieldsOf(t, c, id).Automation.Digest, "the run moved to the live manifest")
 
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: steps[1].ID}, nil)
-	c.PassUntil(func() bool { return hookRun(t, c, id).Run.Status == domain.StatusClosed }, "run did not finish")
+	c.PassUntil(func() bool { return showRun(t, c.Admin, id).Run.Status == domain.StatusClosed }, "run did not finish")
 	assert.Equal(t, 1, countContaining(commentsOf(t, c, id), "Repinned to the live callback manifest"), "one comment for the move")
 }
 
@@ -116,15 +114,15 @@ def handle(event, args):
     return []
 `
 	root := hookTestRoot(t, script)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	id, first := startOpenRun(t, c)
 	deploy(t, c, root, strings.ReplaceAll(script, "next v1", "next v2"))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 2 }, "second step not created")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "second step not created")
 	deploy(t, c, root, strings.ReplaceAll(script, "next v1", "next v3"))
-	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: hookRun(t, c, id).Steps[1].ID}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 3 }, "third step not created")
-	assert.Equal(t, "next v3", hookRun(t, c, id).Steps[2].Body)
+	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: showRun(t, c.Admin, id).Steps[1].ID}, nil)
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 3 }, "third step not created")
+	assert.Equal(t, "next v3", showRun(t, c.Admin, id).Steps[2].Body)
 	assert.Equal(t, 2, countContaining(commentsOf(t, c, id), "Repinned to the live callback manifest"))
 }
 
@@ -147,13 +145,13 @@ def handle(event, args):
     return []
 `
 	root := hookTestRoot(t, script)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	id, gate := startOpenRun(t, c)
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 2 }, "script step not created")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "script step not created")
 
 	deploy(t, c, root, strings.ReplaceAll(script, `"v1"`, `"v2"`))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: gate.ID}, nil)
-	c.PassUntil(func() bool { return hookRun(t, c, id).Run.Status == domain.StatusClosed }, "script step did not run under the new code")
+	c.PassUntil(func() bool { return showRun(t, c.Admin, id).Run.Status == domain.StatusClosed }, "script step did not run under the new code")
 
 	f := runFieldsOf(t, c, id)
 	assert.Equal(t, domain.RunDone, f.State)
@@ -167,7 +165,7 @@ def handle(event, args):
 func TestUnpinnedIncompatibleEditFailsInCallback(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, unpinnedV1)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	id, first := startOpenRun(t, c)
 
 	broken := strings.Replace(unpinnedV1, `    if step.id == "a":`, `    fail("unknown step " + step.id)
@@ -178,11 +176,11 @@ func TestUnpinnedIncompatibleEditFailsInCallback(t *testing.T) {
 	comments := commentsOf(t, c, id)
 	assert.Equal(t, 1, countContaining(comments, "unknown step a"), "the callback's error is on the run: %v", comments)
 	assert.Zero(t, countContaining(comments, "manifest changed"), "not a pin failure: %v", comments)
-	assert.Len(t, hookRun(t, c, id).Steps, 1)
+	assert.Len(t, showRun(t, c.Admin, id).Steps, 1)
 
 	deploy(t, c, root, unpinnedV1)
 	c.Call(rpc.MethodRunResume, rpc.RunResumeParams{ID: id}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 2 }, "plain resume did not continue the fixed run")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "plain resume did not continue the fixed run")
 	assert.Equal(t, domain.RunRunning, runFieldsOf(t, c, id).State)
 }
 
@@ -207,15 +205,14 @@ def handle(event, args):
 	root := hookTestRoot(t, script)
 	data, err := os.ReadFile(root.Config())
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600))
-	c := controltest.Start(t, root, control.Options{})
-	var run rpc.RunResult
-	c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}}, &run)
+	testutil.WriteFile(t, root.Config(), append(data, []byte("automation: {http: true}\n")...), 0o600)
+	c := controltest.StartWith(t, root)
+	run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL}})
 	c.PassUntil(func() bool { return runFieldsOf(t, c, run.Run.ID).State == domain.RunNeedsHuman }, "missing prompt did not stop the hook")
 
 	// The edit asks a different URL, so the recorded call does not match.
 	deploy(t, c, root, strings.Replace(script, `http.get(run.inputs["url"])`, `http.get(run.inputs["url"] + "/changed")`, 1))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "retry.md"), []byte("HTTP returned {{.ok}}"), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "retry.md"), "HTTP returned {{.ok}}")
 	c.Call(rpc.MethodRunResume, rpc.RunResumeParams{ID: run.Run.ID}, nil)
 	// replayHookCall refuses the recorded call (its input digest differs);
 	// the capability layer reports that as a failed recorded-result lookup.
@@ -223,7 +220,7 @@ def handle(event, args):
 		return countContaining(commentsOf(t, c, run.Run.ID), "recorded-result lookup failed") == 1
 	}, "changed calls did not fail with the reuse error")
 	assert.Equal(t, domain.RunNeedsHuman, runFieldsOf(t, c, run.Run.ID).State)
-	assert.Empty(t, hookRun(t, c, run.Run.ID).Steps)
+	assert.Empty(t, showRun(t, c.Admin, run.Run.ID).Steps)
 	assert.EqualValues(t, 1, requests.Load(), "the changed call was not sent")
 }
 
@@ -233,7 +230,7 @@ func TestPinnedRunStopsOnDeploy(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, unpinnedV1)
 	pinCallbacks(t, root)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	id, first := startOpenRun(t, c)
 
 	deploy(t, c, root, strings.ReplaceAll(unpinnedV1, "second v1", "second v2"))
@@ -247,8 +244,8 @@ func TestPinnedRunStopsOnDeploy(t *testing.T) {
 	assert.Equal(t, domain.RunNeedsHuman, runFieldsOf(t, c, id).State)
 
 	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: id, Repin: true}, nil))
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 2 }, "repinned run did not continue")
-	assert.Equal(t, "second v2", hookRun(t, c, id).Steps[1].Body)
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "repinned run did not continue")
+	assert.Equal(t, "second v2", showRun(t, c.Admin, id).Steps[1].Body)
 }
 
 // A run stranded by a changed manifest before the option existed (here: a
@@ -258,7 +255,7 @@ func TestStrandedRunResumesWithoutRepin(t *testing.T) {
 	t.Parallel()
 	root := hookTestRoot(t, unpinnedV1)
 	pinCallbacks(t, root)
-	c := controltest.Start(t, root, control.Options{})
+	c := controltest.StartWith(t, root)
 	id, first := startOpenRun(t, c)
 	deploy(t, c, root, strings.ReplaceAll(unpinnedV1, "second v1", "second v2"))
 	c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
@@ -268,12 +265,12 @@ func TestStrandedRunResumesWithoutRepin(t *testing.T) {
 	path := filepath.Join(root.Dir, "pack.cue")
 	pack, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(pack), "    pin_callbacks: true\n", "", 1)), 0o600))
+	testutil.WriteText(t, path, strings.Replace(string(pack), "    pin_callbacks: true\n", "", 1))
 	c.Call(rpc.MethodReload, struct{}{}, nil)
 	c.Call(rpc.MethodRunResume, rpc.RunResumeParams{ID: id}, nil)
-	c.PassUntil(func() bool { return len(hookRun(t, c, id).Steps) == 2 }, "stranded run did not continue")
+	c.PassUntil(func() bool { return len(showRun(t, c.Admin, id).Steps) == 2 }, "stranded run did not continue")
 	assert.Equal(t, domain.RunRunning, runFieldsOf(t, c, id).State)
-	assert.Equal(t, "second v2", hookRun(t, c, id).Steps[1].Body)
+	assert.Equal(t, "second v2", showRun(t, c.Admin, id).Steps[1].Body)
 }
 
 // An unpinned run uses the live host grants and reference scope after a
@@ -305,7 +302,7 @@ def handle(event, args):
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Contains(t, string(data), from)
-		require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), from, to, 1)), 0o600))
+		testutil.WriteText(t, path, strings.Replace(string(data), from, to, 1))
 	}
 	for name, tc := range map[string]struct {
 		next    string
@@ -318,7 +315,7 @@ def handle(event, args):
 			edit(t, root, "pack.cue", "pools: {\n", "pools: {\n"+strings.ReplaceAll(pool("later"), "$ROOT", root.Dir))
 			data, err := os.ReadFile(root.Config())
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(root.Config(), append(data, []byte(grant)...), 0o600))
+			testutil.WriteFile(t, root.Config(), append(data, []byte(grant)...), 0o600)
 		}},
 		"pool removed": {next: "spare", granted: true, before: pool("spare"), change: func(t *testing.T, root config.Root) {
 			edit(t, root, "pack.cue", strings.ReplaceAll(pool("spare"), "$ROOT", root.Dir), "")
@@ -334,21 +331,20 @@ def handle(event, args):
 			if tc.granted {
 				data, err := os.ReadFile(root.Config())
 				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(root.Config(), append(data, []byte(grant)...), 0o600))
+				testutil.WriteFile(t, root.Config(), append(data, []byte(grant)...), 0o600)
 			}
-			c := controltest.Start(t, root, control.Options{})
-			var run rpc.RunResult
-			c.Call(rpc.MethodRunStart, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL, "next": tc.next}}, &run)
-			c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 1 }, "first step not created")
-			first := hookRun(t, c, run.Run.ID).Steps[0]
+			c := controltest.StartWith(t, root)
+			run := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Inputs: map[string]any{"url": server.URL, "next": tc.next}})
+			c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 1 }, "first step not created")
+			first := showRun(t, c.Admin, run.Run.ID).Steps[0]
 			startScope := runFieldsOf(t, c, run.Run.ID).Automation.Scope
 
 			tc.change(t, root)
 			c.Call(rpc.MethodReload, struct{}{}, nil)
 			c.Call(rpc.MethodTicketClose, rpc.CloseParams{ID: first.ID}, nil)
 			if tc.failure == "" {
-				c.PassUntil(func() bool { return len(hookRun(t, c, run.Run.ID).Steps) == 2 }, "run did not use the widened authority")
-				got := hookRun(t, c, run.Run.ID).Steps[1]
+				c.PassUntil(func() bool { return len(showRun(t, c.Admin, run.Run.ID).Steps) == 2 }, "run did not use the widened authority")
+				got := showRun(t, c.Admin, run.Run.ID).Steps[1]
 				assert.Equal(t, "later", got.Pool)
 				assert.Contains(t, runFieldsOf(t, c, run.Run.ID).Automation.Scope.Pools, "later", "the recorded scope moved")
 				assert.NotContains(t, startScope.Pools, "later")
@@ -358,7 +354,7 @@ def handle(event, args):
 			comments := commentsOf(t, c, run.Run.ID)
 			assert.Equal(t, 1, countContaining(comments, tc.failure), "%v", comments)
 			assert.Zero(t, countContaining(comments, "manifest changed"), "%v", comments)
-			assert.Len(t, hookRun(t, c, run.Run.ID).Steps, 1)
+			assert.Len(t, showRun(t, c.Admin, run.Run.ID).Steps, 1)
 			if strings.Contains(name, "pool") {
 				assert.NotContains(t, runFieldsOf(t, c, run.Run.ID).Automation.Scope.Pools, "spare", "the recorded scope narrowed")
 			}

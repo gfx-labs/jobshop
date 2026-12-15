@@ -3,7 +3,6 @@ package control_test
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -25,7 +25,7 @@ func TestPoolInterrupt(t *testing.T) {
 	require.NoError(t, err)
 	// The dev pool is the config's last block.
 	setMode := func(mode string) {
-		require.NoError(t, os.WriteFile(root.Config(), append(append([]byte{}, cfg...), "    interrupt: "+mode+"\n"...), 0o600))
+		testutil.WriteFile(t, root.Config(), append(append([]byte{}, cfg...), "    interrupt: "+mode+"\n"...), 0o600)
 	}
 	setMode(config.InterruptQueue)
 	stop := start()
@@ -41,14 +41,10 @@ func TestPoolInterrupt(t *testing.T) {
 	}
 
 	// A blocked turn keeps running with an interrupt message waiting.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	work := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "turn started")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	waitTurnStarted(t, root)
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	sess := sessions[0].ID
 	urgent, err := send(sess)
@@ -62,7 +58,7 @@ func TestPoolInterrupt(t *testing.T) {
 	assert.Equal(t, domain.StatusInProgress, show(work.ID).Status)
 
 	// The turn finishes the ticket, then the message is delivered.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool {
 		return show(work.ID).Status == domain.StatusClosed && show(urgent.ID).Status == domain.StatusClosed
 	}, "ticket closed, then message delivered")

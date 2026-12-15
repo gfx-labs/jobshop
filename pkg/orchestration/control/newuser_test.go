@@ -13,6 +13,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/cli"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -57,13 +58,13 @@ func TestNewUserPath(t *testing.T) {
 	require.NoError(t, os.Remove(root.Config()))
 	require.Equal(t, 0, cli.Main([]string{"init", root.Dir}, nil))
 	require.NoError(t, os.MkdirAll(filepath.Join(root.Dir, "cue.mod"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "cue.mod", "module.cue"), []byte(blocks[0]), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "cue.mod", "module.cue"), blocks[0])
 
 	// 2. The guide's pack in <root>/packs/main.
 	pack := filepath.Join(root.Dir, "packs", "main")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.CUEFileName), []byte(blocks[1]), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "work.md"), []byte(blocks[2]), 0o600))
+	testutil.WriteText(t, filepath.Join(pack, packpkg.CUEFileName), blocks[1])
+	testutil.WriteText(t, filepath.Join(pack, "prompts", "work.md"), blocks[2])
 
 	// The guide's pool works a checkout at origin/main.
 	repo := filepath.Join(root.Dir, "widget")
@@ -82,7 +83,7 @@ func TestNewUserPath(t *testing.T) {
 		`args: ["acp"]`, `args: ["fake-agent"]`,
 		`checkout: "/srv/widget"`, fmt.Sprintf("checkout: %q", repo),
 	).Replace(blocks[3])
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), []byte(packConfig), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), packConfig)
 	_, err := config.LoadFile(root.Config())
 	require.NoError(t, err, "the guide's config loads")
 

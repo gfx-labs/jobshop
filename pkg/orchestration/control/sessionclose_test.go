@@ -1,7 +1,6 @@
 package control_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +9,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,17 +22,14 @@ import (
 // failure, keeps the journal readable and lets a new session take the work.
 func TestSessionClose(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	show := func(id string) rpc.ShowResult { return getTicket(t, admin, id) }
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "work", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "turn started")
+	waitTurnStarted(t, root)
 	sessID := show(task.ID).Ticket.Holder
 	require.NotEmpty(t, sessID)
 
@@ -70,7 +67,7 @@ func TestSessionClose(t *testing.T) {
 	assert.ErrorIs(t, admin.Call(t.Context(), rpc.MethodSessionClose, rpc.SessionCloseParams{ID: sessID}, nil), domain.ErrClosed)
 
 	// The slot is free: a new session takes the handed-back ticket.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(task.ID).Ticket.Status == domain.StatusClosed }, "a new session finishes the ticket")
 	assert.NotEqual(t, sessID, show(task.ID).Ticket.Holder)
 }
@@ -78,7 +75,7 @@ func TestSessionClose(t *testing.T) {
 // setPoolConfig rewrites the dev pool's model lines and reloads if asked.
 func setPoolConfig(t *testing.T, root config.Root, lines string) {
 	t.Helper()
-	path := filepath.Join(root.Dir, config.FileName)
+	path := root.Config()
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
 	s := string(b)
@@ -86,7 +83,7 @@ func setPoolConfig(t *testing.T, root config.Root, lines string) {
 		s = s[:i]
 	}
 	s += "    # model\n" + lines
-	require.NoError(t, os.WriteFile(path, []byte(s), 0o600))
+	testutil.WriteText(t, path, s)
 }
 
 func configSets(t *testing.T, root config.Root) string {
@@ -100,15 +97,14 @@ func configSets(t *testing.T, root config.Root) string {
 // during one, and `session config` overrides and resets one session.
 func TestSessionConfig(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "configopts"), nil, 0o600))
+	writeMarker(t, root, "configopts")
 	setPoolConfig(t, root, "    model: m1\n    config_options: {other_id: x}\n")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	info := func() rpc.SessionInfo {
-		var infos []rpc.SessionInfo
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+		infos := listSessions(t, admin, rpc.SessionListParams{})
 		require.Len(t, infos, 1)
 		return infos[0]
 	}
@@ -122,17 +118,14 @@ func TestSessionConfig(t *testing.T) {
 	sess, pid := in.ID, in.HostPid
 
 	// A reload during a turn waits for it to end.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	busy := createTicket(t, admin, rpc.CreateParams{Title: "busy", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
+	waitTurnStarted(t, root)
 	setPoolConfig(t, root, "    model: m2\n    effort: high\n")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	pass(t, root.Dir, 3)
 	assert.NotContains(t, configSets(t, root), "m2", "not applied mid-turn")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(busy.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	// Model and effort are applied one after the other; wait for both.
 	passEventually(t, root.Dir, func() bool { in := info(); return in.Model == "m2" && in.Effort == "high" }, "condition not met after supervisor passes")
@@ -162,8 +155,8 @@ func TestSessionConfig(t *testing.T) {
 // config_failed before any turn runs.
 func TestSessionConfigRejected(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "configopts"), nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "configreject"), []byte("bad-route"), 0o600))
+	writeMarker(t, root, "configopts")
+	testutil.WriteText(t, filepath.Join(root.Dir, "configreject"), "bad-route")
 	setPoolConfig(t, root, "    model: bad-route\n")
 	stop := start()
 	defer stop()
@@ -179,8 +172,7 @@ func TestSessionConfigRejected(t *testing.T) {
 	pass(t, root.Dir, 1)
 	var sess domain.Ticket
 	require.Eventually(t, func() bool {
-		var all []domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusClosed}, &all))
+		all := listTickets(t, admin, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusClosed})
 		if len(all) == 0 {
 			return false
 		}
@@ -201,24 +193,15 @@ func TestSessionConfigRejected(t *testing.T) {
 // a grant.
 func TestSessionRename(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("projects:\n  js: {}\n"), 0o600))
-	root := config.Root{Dir: dir}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-
-	admin := dial(t, root.AdminSocket())
+	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
+	admin := startAdmin(t, root)
+	ctx := t.Context()
 	var a, b rpc.SessionNewResult
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", DisplayName: "fix ci"}, &a))
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", Title: "dev jcode"}, &b))
 
 	list := func() map[string]string {
-		var infos []rpc.SessionInfo
-		require.NoError(t, admin.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+		infos := listSessions(t, admin, rpc.SessionListParams{})
 		out := map[string]string{}
 		for _, in := range infos {
 			out[in.ID] = in.DisplayName
@@ -248,19 +231,16 @@ func TestTurnRows(t *testing.T) {
 	root, start := poolRoot(t, "1m")
 	// The first turn blocks until "go", so the fake clock can move inside the
 	// claim: a claim with no length is not drawn.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "noclose"), nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "noclose")
+	writeMarker(t, root, "block")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "work", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "first turn started")
+	waitTurnStarted(t, root)
 	advance(t, root.Dir, time.Minute)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	var got rpc.ShowResult
 	ends := func() int {
 		n := 0

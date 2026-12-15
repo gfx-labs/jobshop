@@ -13,8 +13,10 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -29,18 +31,16 @@ func slotRoot(t *testing.T) config.Root {
 // slotRootWith is slotRoot with extra provider settings.
 func slotRootWith(t *testing.T, provider string) config.Root {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "js") // short path for the unix socket
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "prov.sh"), []byte(`echo "$1 $2 $JOBSHOP_RESOURCE" >> calls
+	testutil.WriteText(t, filepath.Join(dir, "prov.sh"), `echo "$1 $2 $JOBSHOP_RESOURCE" >> calls
 if [ "$1" = reset ] && [ -f failreset ]; then exit 1; fi
 if [ "$1" = health ] && [ -f "failhealth-$2" ]; then exit 1; fi
 exit 0
-`), 0o600))
+`)
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -70,7 +70,7 @@ exit 0
 		}
 	}
 }
-`), 0o600))
+`)
 	cfg := fmt.Sprintf(`pack: pack.cue
 resources:
   emu:
@@ -83,7 +83,7 @@ agents:
 pools:
   dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
 `, provider, os.Args[0], dir)
-	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	return root
 }
 
@@ -137,7 +137,7 @@ func TestProviderSlots(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(providerCalls(t, root), "reset e1 emu"), "reset once")
 
 	// A failed reset: the slot is gone.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "failreset"), nil, 0o600))
+	writeMarker(t, root, "failreset")
 	r2 := startRun(t, admin, rpc.RunStartParams{Workflow: "device", Vars: map[string]string{"issue": "2"}})
 	passUntilWall(t, root, func() bool {
 		return showRun(t, admin, r2.Run.ID).Steps[0].Status == domain.StatusClosed
@@ -168,7 +168,7 @@ func TestProviderSlotHealth(t *testing.T) {
 	for _, id := range []string{"e1", "e2"} {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceAdd, rpc.SlotParams{Resource: "emu", Slot: id}, nil))
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "failhealth-e1"), nil, 0o600))
+	writeMarker(t, root, "failhealth-e1")
 	pass(t, root.Dir, 2)
 	assert.NotContains(t, providerCalls(t, root), "health", "not idle long enough")
 

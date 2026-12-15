@@ -40,6 +40,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -92,18 +93,14 @@ func TestMain(m *testing.M) {
 // still closes the ticket.
 func TestControllerRestart(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 
 	admin := dial(t, root.AdminSocket())
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
+	waitTurnStarted(t, root)
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
@@ -116,12 +113,9 @@ func TestControllerRestart(t *testing.T) {
 	// The agent's JOBSHOP_SOCKET is served again by the new controller
 	// (#325), so it can still comment, close or release.
 	cli := dial(t, filepath.Join(sdir, "cli.sock"))
-	var mine domain.Ticket
-	require.NoError(t, cli.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: task.ID}, &struct {
-		Ticket *domain.Ticket `json:"ticket"`
-	}{&mine}))
+	mine := getTicket(t, cli, task.ID).Ticket
 	assert.Equal(t, task.ID, mine.ID)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 
 	admin = dial(t, root.AdminSocket())
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
@@ -142,8 +136,7 @@ func TestEnvRefresh(t *testing.T) {
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
@@ -160,7 +153,7 @@ func TestEnvRefresh(t *testing.T) {
 	stop = start()
 	defer stop()
 	// The respawned agent's tool shell keeps the session env (#780).
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "shellenv"), nil, 0o600))
+	writeMarker(t, root, "shellenv")
 	admin = dial(t, root.AdminSocket())
 	passEventually(t, root.Dir, func() bool {
 		pid2, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
@@ -193,7 +186,7 @@ func TestEnvRefresh(t *testing.T) {
 // undrain lets a new session take the waiting work.
 func TestDrain(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 	defer stop()
 
@@ -201,30 +194,25 @@ func TestDrain(t *testing.T) {
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	var first, second domain.Ticket
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &first))
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
+	waitTurnStarted(t, root)
 
 	var dr rpc.DrainResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodDrain, rpc.DrainParams{Pool: "dev"}, &dr))
 	assert.Equal(t, []string{"dev"}, dr.Drained)
-	var infos []rpc.SessionInfo
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+	infos := listSessions(t, admin, rpc.SessionListParams{})
 	require.Len(t, infos, 1)
 	assert.True(t, infos[0].Drained)
 	sessID := infos[0].ID
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &second))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 
 	passEventually(t, root.Dir, func() bool { return show(sessID).Status == domain.StatusClosed }, "drained session closes")
 	assert.Equal(t, "drained", show(sessID).Resolution)
 	assert.Equal(t, domain.StatusClosed, show(first.ID).Status, "running turn finished")
 	assert.Equal(t, domain.StatusOpen, show(second.ID).Status, "no new claim while drained")
 	pass(t, root.Dir, 3)
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	assert.Len(t, sessions, 1, "no new session while drained")
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodDrain, rpc.DrainParams{Undrain: true}, &dr))
@@ -237,7 +225,7 @@ func TestDrain(t *testing.T) {
 func TestQuarantine(t *testing.T) {
 	// In-process hosts: the agent still crashes as a process (#467).
 	root, start := poolRootOpt(t, "1m", control.Options{RestartDelay: 10 * time.Millisecond})
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "crash"), nil, 0o600))
+	writeMarker(t, root, "crash")
 	stop := start()
 	defer stop()
 
@@ -249,8 +237,7 @@ func TestQuarantine(t *testing.T) {
 	assert.Equal(t, domain.StatusOpen, got.Status)
 	assert.True(t, got.DeferUntil.After(time.Now().Add(50*time.Minute)), "deferred about an hour")
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 3)
 	for _, s := range sessions {
 		assert.Equal(t, "crashed", s.Resolution)
@@ -268,7 +255,7 @@ func TestQuarantine(t *testing.T) {
 // turns the session ends as stuck instead of claiming more work.
 func TestStuck(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "noclose"), nil, 0o600))
+	writeMarker(t, root, "noclose")
 	stop := start()
 	defer stop()
 
@@ -319,8 +306,7 @@ func TestMessages(t *testing.T) {
 	send := func(to, text string, interrupt bool) domain.Ticket {
 		f, err := json.Marshal(domain.MessageFields{To: to, Interrupt: interrupt})
 		require.NoError(t, err)
-		m := createTicket(t, admin, rpc.CreateParams{Kind: domain.KindMessage, Title: text, Fields: f})
-		return m
+		return createTicket(t, admin, rpc.CreateParams{Kind: domain.KindMessage, Title: text, Fields: f})
 	}
 
 	// Start a session with a first ticket, then queue a message to the pool.
@@ -348,14 +334,10 @@ func TestMessages(t *testing.T) {
 	}, "condition not met after supervisor passes")
 
 	// A blocked turn is cancelled by an interrupt message.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	second := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	waitTurnStarted(t, root)
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	urgent := send(sessions[0].ID, "stop that", true)
 	passEventually(t, root.Dir, func() bool { return show(urgent.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
@@ -367,7 +349,7 @@ func TestMessages(t *testing.T) {
 	}, "condition not met after supervisor passes")
 
 	// The reminder turn finishes the ticket once unblocked.
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(second.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 }
 
@@ -375,7 +357,7 @@ func TestMessages(t *testing.T) {
 // state and reports a locked session directory with no ticket as an orphan.
 func TestSessionList(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -394,13 +376,10 @@ func TestSessionList(t *testing.T) {
 	sleeper := exec.Command("sleep", "60")
 	require.NoError(t, sleeper.Start())
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	require.NoError(t, os.WriteFile(filepath.Join(odir, proc.SupervisorPidFile), strconv.AppendInt(nil, int64(sleeper.Process.Pid), 10), 0o600))
+	testutil.WriteFile(t, filepath.Join(odir, proc.SupervisorPidFile), strconv.AppendInt(nil, int64(sleeper.Process.Pid), 10), 0o600)
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
+	waitTurnStarted(t, root)
 
 	var list []rpc.SessionInfo
 	passEventually(t, root.Dir, func() bool {
@@ -433,18 +412,17 @@ func TestSessionList(t *testing.T) {
 	assert.ErrorIs(t, sess.Call(t.Context(), rpc.MethodReload, struct{}{}, nil), rpc.ErrForbidden)
 
 	// A pool admin grant lets the session list and reload, nothing else.
-	cfgPath := filepath.Join(root.Dir, config.FileName)
+	cfgPath := root.Config()
 	b, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(cfgPath, append(b, "    admin: [session-list, config-reload]\n"...), 0o600))
+	testutil.WriteFile(t, cfgPath, append(b, "    admin: [session-list, config-reload]\n"...), 0o600)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
-	var granted []rpc.SessionInfo
-	require.NoError(t, sess.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &granted))
+	granted := listSessions(t, sess, rpc.SessionListParams{})
 	assert.Len(t, granted, 2)
 	require.NoError(t, sess.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	assert.ErrorIs(t, sess.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: s.ID}, nil), rpc.ErrForbidden)
 
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 }
 
 // holdLock poses as a host for dir: takes its supervisor lock, writes its
@@ -516,8 +494,7 @@ func TestSessionReap(t *testing.T) {
 
 	// External sessions (agent not configured) get a directory but no host.
 	newSession := func() domain.Ticket {
-		var r rpc.SessionNewResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "ext"}, &r))
+		r := newSession(t, admin, rpc.SessionNewParams{Agent: "ext"})
 		return r.Ticket
 	}
 	open, closed := newSession(), newSession()
@@ -589,6 +566,19 @@ func TestSessionReap(t *testing.T) {
 	assert.ErrorIs(t, sess.Call(t.Context(), rpc.MethodSessionReap, rpc.SessionReapParams{DryRun: true}, nil), rpc.ErrForbidden)
 }
 
+func writeMarker(t *testing.T, root config.Root, name string) {
+	t.Helper()
+	testutil.WriteFile(t, filepath.Join(root.Dir, name), nil, 0o600)
+}
+
+func waitTurnStarted(t *testing.T, root config.Root) {
+	t.Helper()
+	passEventually(t, root.Dir, func() bool {
+		_, err := os.Stat(filepath.Join(root.Dir, "started"))
+		return err == nil
+	}, "agent did not start a turn")
+}
+
 // poolRoot writes a root with one fake-agent pool. start runs a controller
 // and returns a func that stops it (leaving sessions running). Hosts run
 // in-process (controltest.InProcHosts) unless the test uses poolRootReal.
@@ -615,11 +605,10 @@ func poolRootOpt(t *testing.T, idle string, opt control.Options) (config.Root, f
 	// ~1s per host spawn, so serial runs are mostly waiting.
 	t.Parallel()
 	t.Helper()
-	dir, err := os.MkdirTemp("", "js")
-	require.NoError(t, err)
+	dir := controltest.ShortDir(t)
 	root := config.Root{Dir: dir}
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: %s\n    dir: %q\n", os.Args[0], idle, dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(cfg), 0o600))
+	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfg)
 	// The controller reads time through its clock, so backoffs, restart
 	// delays and idle polls run on fake time that passEventually and
 	// advance step (JOB-73). A test that passes its own Clock keeps it.
@@ -692,7 +681,6 @@ func poolRootOpt(t *testing.T, idle string, opt control.Options) (config.Root, f
 			}
 			return true
 		}, dialWait, 20*time.Millisecond)
-		_ = os.RemoveAll(dir)
 	})
 	return root, start
 }
@@ -716,7 +704,7 @@ func TestPoolKeyedByRepo(t *testing.T) {
 	repoA, repoB := gitInit("a"), gitInit("b")
 	cwds := filepath.Join(root.Dir, "cwds")
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent, %q]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 2\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n    repos:\n      acme/b: {checkout: %q}\n", os.Args[0], cwds, repoA, repoB)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 
@@ -773,7 +761,7 @@ func TestSessionNewRepo(t *testing.T) {
 		}
 	}
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent, %q]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 2\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n    repos:\n      acme/b: {checkout: %q}\n  plain:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n", os.Args[0], cwds, repoA, repoB, repoA)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 
@@ -787,8 +775,7 @@ func TestSessionNewRepo(t *testing.T) {
 		require.ErrorContains(t, err, "no repos entry", name)
 	}
 
-	var sess rpc.SessionNewResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "fake", Pool: "dev", Repo: "ACME/B"}, &sess))
+	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "fake", Pool: "dev", Repo: "ACME/B"})
 	f, err := domain.DecodeFields[domain.SessionFields](sess.Ticket)
 	require.NoError(t, err)
 	assert.Equal(t, "acme/b", f.Repo, "the pool's spelling of the key")
@@ -825,7 +812,7 @@ func TestWorktreeDeleted(t *testing.T) {
 		require.NoError(t, err, string(out))
 	}
 	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n", os.Args[0], repo)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
+	controltest.WriteConfig(t, root, cfg)
 	stop := start()
 	defer stop()
 
@@ -834,8 +821,7 @@ func TestWorktreeDeleted(t *testing.T) {
 	first := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	work := filepath.Join(sdir, "work")
@@ -873,24 +859,18 @@ func TestPoolSession(t *testing.T) {
 	root, start := poolRoot(t, "300ms")
 	stop := start()
 	defer stop()
-	ctx := t.Context()
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 
 	show := func(id string) domain.Ticket {
-		var got domain.Ticket
-		require.NoError(t, admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: id}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
+		got := getTicket(t, admin, id).Ticket
 		return got
 	}
 	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	got := show(task.ID)
 	assert.Equal(t, "done", got.Resolution)
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	// Under load the first session can go idle and a new one spawn before
 	// this list runs (#455), so check the oldest: it ran the task.
 	require.NotEmpty(t, sessions)
@@ -1383,7 +1363,7 @@ func (a *agent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.
 // still closes without the session ending crashed.
 func TestAgentBusy(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "busy"), []byte("5"), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "busy"), "5")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -1393,8 +1373,7 @@ func TestAgentBusy(t *testing.T) {
 	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	assert.Equal(t, "done", show(task.ID).Resolution)
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	assert.Equal(t, domain.StatusOpen, sessions[0].Status, "session did not end crashed")
 }
@@ -1435,7 +1414,7 @@ func TestRateLimitBackoff(t *testing.T) {
 func testRateLimitBackoff(t *testing.T, failures string) {
 	backoffs := new(atomic.Int32)
 	root, start := poolRootOpt(t, "1m", control.Options{Hosts: realHosts{}, Log: slog.New(backoffLog{testLog(t).Handler(), backoffs})})
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "ratelimit"), []byte(failures), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "ratelimit"), failures)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -1445,8 +1424,7 @@ func testRateLimitBackoff(t *testing.T, failures string) {
 
 	hostPid := 0
 	passEventually(t, root.Dir, func() bool {
-		var list []rpc.SessionInfo
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &list))
+		list := listSessions(t, admin, rpc.SessionListParams{})
 		for _, s := range list {
 			// The retry may close the ticket between reading backoff and
 			// reading the claim; otherwise the claim must still be held.
@@ -1466,8 +1444,7 @@ func testRateLimitBackoff(t *testing.T, failures string) {
 	assert.Equal(t, int32(3), backoffs.Load(), "one backoff per 429")
 	assert.Equal(t, "done", show(task.ID).Resolution)
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1, "no extra sessions started")
 	assert.Equal(t, domain.StatusOpen, sessions[0].Status)
 	pid, err := os.ReadFile(filepath.Join(root.SessionDir(sessions[0].ID), proc.SupervisorPidFile))
@@ -1491,7 +1468,7 @@ func TestProviderUnreachableBackoff(t *testing.T) {
 func testProviderUnreachableBackoff(t *testing.T, failures string) {
 	backoffs := new(atomic.Int32)
 	root, start := poolRootOpt(t, "1m", control.Options{Hosts: realHosts{}, Log: slog.New(backoffLog{testLog(t).Handler(), backoffs})})
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "netfail"), []byte(failures), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "netfail"), failures)
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -1502,8 +1479,7 @@ func testProviderUnreachableBackoff(t *testing.T, failures string) {
 	assert.Equal(t, int32(4), backoffs.Load(), "one backoff per transport error")
 	assert.Equal(t, "done", show(task.ID).Resolution)
 
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1, "no restart")
 	assert.Equal(t, domain.StatusOpen, sessions[0].Status, "not crashed or quarantined")
 }
@@ -1513,12 +1489,11 @@ func testProviderUnreachableBackoff(t *testing.T, failures string) {
 func TestMetrics(t *testing.T) {
 	addr := make(chan string, 1)
 	root, start := poolRootOpt(t, "1m", control.Options{MetricsReady: func(a string) { addr <- a }})
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
 	_, err = f.WriteString("telemetry:\n  metrics_listen: 127.0.0.1:0\n")
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
-	ctx := t.Context()
 	defer start()()
 	var url string
 	select {
@@ -1529,8 +1504,7 @@ func TestMetrics(t *testing.T) {
 	}
 
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 
 	scrape := func() string {
 		res, err := http.Get(url) //nolint:noctx // test
@@ -1572,12 +1546,10 @@ func TestTraces(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
 	root, start := poolRootOpt(t, "1m", control.Options{Tracer: tp.Tracer("test")})
-	ctx := t.Context()
 	defer start()()
 
 	admin := dial(t, root.AdminSocket())
-	var task domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 
 	find := func(name string) (tracetest.SpanStub, bool) {
 		for _, s := range exp.GetSpans() {
@@ -1625,8 +1597,7 @@ func TestSessionRestartIdle(t *testing.T) {
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
 	sdir := root.SessionDir(id)
@@ -1648,11 +1619,11 @@ func TestSessionRestartIdle(t *testing.T) {
 	oldSpec, err := session.Read(sdir)
 	require.NoError(t, err)
 	require.NotContains(t, oldSpec.Env, "RESTART_MARK=1")
-	cfgPath := filepath.Join(root.Dir, config.FileName)
+	cfgPath := root.Config()
 	b, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
 	b = []byte(strings.Replace(string(b), "    args: [fake-agent]\n", "    args: [fake-agent]\n    env: {RESTART_MARK: \"1\"}\n", 1))
-	require.NoError(t, os.WriteFile(cfgPath, b, 0o600))
+	testutil.WriteFile(t, cfgPath, b, 0o600)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	passEventually(t, root.Dir, func() bool {
 		s, err := session.Read(sdir)
@@ -1679,8 +1650,7 @@ func TestSessionRestartIdle(t *testing.T) {
 	assert.Equal(t, domain.StatusInProgress, got.Status, "claim kept")
 	assert.Equal(t, id, got.Holder)
 	assert.Equal(t, domain.StatusOpen, show(id).Status)
-	var infos []rpc.SessionInfo
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+	infos := listSessions(t, admin, rpc.SessionListParams{})
 	require.Len(t, infos, 1)
 	assert.Zero(t, infos[0].Crashes, "not a crash")
 
@@ -1693,8 +1663,7 @@ func TestSessionRestartIdle(t *testing.T) {
 	// Unknown, closed and non-session ids are errors.
 	assert.ErrorIs(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: "js-nope"}, nil), domain.ErrNotFound)
 	assert.Error(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: next.ID}, nil))
-	var ext rpc.SessionNewResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "ext"}, &ext))
+	ext := newSession(t, admin, rpc.SessionNewParams{Agent: "ext"})
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: ext.Ticket.ID}, nil))
 	assert.Error(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: ext.Ticket.ID}, nil))
 	sess := dial(t, filepath.Join(sdir, "cli.sock"))
@@ -1705,7 +1674,7 @@ func TestSessionRestartIdle(t *testing.T) {
 // cancels it and the restarted host gets the still-claimed ticket again.
 func TestSessionRestartBusy(t *testing.T) {
 	root, start := poolRootReal(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -1719,8 +1688,7 @@ func TestSessionRestartBusy(t *testing.T) {
 	}
 	first := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
 	waitStarted()
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
 	sdir := root.SessionDir(id)
@@ -1731,7 +1699,7 @@ func TestSessionRestartBusy(t *testing.T) {
 	pass(t, root.Dir, 3)
 	assert.Equal(t, pid, hostPidOf(t, sdir), "busy host not restarted")
 	assert.Equal(t, domain.StatusInProgress, show(first.ID).Status)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	passEventually(t, root.Dir, func() bool {
 		p := hostPidOf(t, sdir)
@@ -1754,11 +1722,10 @@ func TestSessionRestartBusy(t *testing.T) {
 	assert.Equal(t, domain.StatusInProgress, got.Status, "claim kept")
 	assert.Equal(t, id, got.Holder)
 	waitStarted() // the new host is prompted with the held ticket
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(second.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	assert.Equal(t, domain.StatusOpen, show(id).Status)
-	var infos []rpc.SessionInfo
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+	infos := listSessions(t, admin, rpc.SessionListParams{})
 	require.Len(t, infos, 1)
 	assert.Zero(t, infos[0].Crashes)
 }
@@ -1799,14 +1766,13 @@ func TestLoadFallback(t *testing.T) {
 			show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 			first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
 			passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
-			var sessions []domain.Ticket
-			require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+			sessions := sessionTickets(t, admin)
 			require.Len(t, sessions, 1)
 			id := sessions[0].ID
 			sdir := root.SessionDir(id)
 			pid := hostPidOf(t, sdir)
 
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, marker), nil, 0o600))
+			writeMarker(t, root, marker)
 			if name == "nojournal" {
 				// The agent closes the ticket mid-turn and the journal is
 				// indexed when the turn ends (afterTurn): wait for the
@@ -1850,8 +1816,7 @@ func TestLoadFallback(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(string(b), note), "note once per respawn")
 			assert.NotContains(t, prompts[idx-1], host.SummaryEnd, "no extra turn for the summary")
 
-			var infos []rpc.SessionInfo
-			require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+			infos := listSessions(t, admin, rpc.SessionListParams{})
 			require.Len(t, infos, 1)
 			assert.Zero(t, infos[0].Crashes, "not crash-looping")
 			assert.Equal(t, domain.StatusOpen, show(id).Status)
@@ -1879,8 +1844,7 @@ func testUnknownSessionFallback(t *testing.T, forget string) {
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "first ticket not closed")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession}, &sessions))
+	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
 	sf := func() domain.SessionFields {
@@ -1891,7 +1855,7 @@ func testUnknownSessionFallback(t *testing.T, forget string) {
 	oldACP := sf().ACPSession
 	require.NotEmpty(t, oldACP)
 
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "forget"), []byte(forget), 0o600))
+	testutil.WriteText(t, filepath.Join(root.Dir, "forget"), forget)
 	second := createTicket(t, admin, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(second.ID).Status == domain.StatusClosed }, "second ticket not closed")
 
@@ -1917,8 +1881,7 @@ func testUnknownSessionFallback(t *testing.T, forget string) {
 	assert.Contains(t, before, "first-ticket-title", "summary covers the old turn")
 	assert.Contains(t, after, "You have claimed Jobshop ticket "+second.ID)
 
-	var infos []rpc.SessionInfo
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+	infos := listSessions(t, admin, rpc.SessionListParams{})
 	require.Len(t, infos, 1)
 	assert.Zero(t, infos[0].Crashes, "no restart counted")
 	assert.Equal(t, domain.StatusOpen, show(id).Status)
@@ -1928,7 +1891,7 @@ func testUnknownSessionFallback(t *testing.T, forget string) {
 // open sessions are listed: Run must return nil and clean up (#61).
 func TestCancelDuringStartup(t *testing.T) {
 	root, _ := poolRoot(t, "1m")
-	f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0)
+	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
 	_, err = f.WriteString("telemetry:\n  metrics_listen: 127.0.0.1:0\n")
 	require.NoError(t, err)
@@ -1954,12 +1917,12 @@ func TestSessionsEndedMetric(t *testing.T) {
 			addr := make(chan string, 1)
 			// In-process hosts: the agent still exits as a process (#467).
 			root, start := poolRootOpt(t, "1m", control.Options{MetricsReady: func(a string) { addr <- a }})
-			f, err := os.OpenFile(filepath.Join(root.Dir, config.FileName), os.O_APPEND|os.O_WRONLY, 0)
+			f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0)
 			require.NoError(t, err)
 			_, err = f.WriteString("telemetry:\n  metrics_listen: 127.0.0.1:0\n")
 			require.NoError(t, err)
 			require.NoError(t, f.Close())
-			require.NoError(t, os.WriteFile(filepath.Join(root.Dir, tc.marker), nil, 0o600))
+			writeMarker(t, root, tc.marker)
 			ctx := t.Context()
 			defer start()()
 			var url string
@@ -1996,8 +1959,7 @@ func TestRoutedBackPrompt(t *testing.T) {
 	defer stop()
 	ctx := t.Context()
 	admin := dial(t, root.AdminSocket())
-	var tk domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "routed-back", Pool: "refinery"}, &tk))
+	tk := createTicket(t, admin, rpc.CreateParams{Title: "routed-back", Pool: "refinery"})
 	finding := "Refinery: not merging. Rebase on master and keep section 6 last."
 	require.NoError(t, admin.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{ID: tk.ID, Body: finding}, nil))
 	dev := "dev"
@@ -2025,7 +1987,7 @@ func TestRoutedBackPrompt(t *testing.T) {
 // command exits, so the command is not killed with the session.
 func TestScaleDownWaitsForBackgroundJobs(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "bgjob"), nil, 0o600))
+	writeMarker(t, root, "bgjob")
 	stop := start()
 	defer stop()
 	admin := dial(t, root.AdminSocket())
@@ -2038,12 +2000,8 @@ func TestScaleDownWaitsForBackgroundJobs(t *testing.T) {
 			return false
 		}
 		pid, _ = strconv.Atoi(string(b))
-		var infos []rpc.SessionInfo
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
-		var got domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: task.ID}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
+		infos := listSessions(t, admin, rpc.SessionListParams{})
+		got := getTicket(t, admin, task.ID).Ticket
 		if len(infos) == 1 {
 			sessID = infos[0].ID
 		}
@@ -2053,15 +2011,11 @@ func TestScaleDownWaitsForBackgroundJobs(t *testing.T) {
 	zero := 0
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolScale, rpc.PoolScaleParams{Pool: "dev", Target: &zero}, nil))
 	state := func() domain.Ticket {
-		var got domain.Ticket
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: sessID}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
+		got := getTicket(t, admin, sessID).Ticket
 		return got
 	}
 	passEventually(t, root.Dir, func() bool {
-		var infos []rpc.SessionInfo
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &infos))
+		infos := listSessions(t, admin, rpc.SessionListParams{})
 		return len(infos) == 1 && infos[0].Cordon == domain.CordonScale
 	}, "session cordoned")
 	pass(t, root.Dir, 3)
@@ -2078,23 +2032,17 @@ func TestScaleDownWaitsForBackgroundJobs(t *testing.T) {
 // The target survives a controller restart, and auto takes the work.
 func TestScaleDownCordon(t *testing.T) {
 	root, start := poolRoot(t, "1m")
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "block"), nil, 0o600))
+	writeMarker(t, root, "block")
 	stop := start()
 
 	admin := dial(t, root.AdminSocket())
 	show := func(c *rpc.Client, id string) domain.Ticket {
-		var got domain.Ticket
-		require.NoError(t, c.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
+		got := getTicket(t, c, id).Ticket
 		return got
 	}
 	var first, second domain.Ticket
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &first))
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "condition not met after supervisor passes")
+	waitTurnStarted(t, root)
 
 	zero := 0
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolScale, rpc.PoolScaleParams{Pool: "dev", Target: &zero}, nil))
@@ -2108,7 +2056,7 @@ func TestScaleDownCordon(t *testing.T) {
 	assert.Equal(t, domain.StatusInProgress, show(admin, first.ID).Status, "working session is not stopped")
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &second))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "go"), nil, 0o600))
+	writeMarker(t, root, "go")
 	passEventually(t, root.Dir, func() bool { return show(admin, sessID).Status == domain.StatusClosed }, "scaled session closes")
 	assert.Equal(t, "scaled_down", show(admin, sessID).Resolution)
 	assert.Equal(t, domain.StatusClosed, show(admin, first.ID).Status, "running turn finished")
@@ -2118,8 +2066,7 @@ func TestScaleDownCordon(t *testing.T) {
 	stop = start()
 	defer func() { stop() }()
 	admin = dial(t, root.AdminSocket())
-	var ps rpc.PoolStatusResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &ps))
+	ps := poolStatus(t, admin)
 	require.Len(t, ps.Pools, 1)
 	require.NotNil(t, ps.Pools[0].Target, "target survives restart")
 	assert.Equal(t, 0, *ps.Pools[0].Target)
@@ -2138,26 +2085,19 @@ func TestIdleSessionWakesOnNewTicket(t *testing.T) {
 	root, start := poolRootOpt(t, "1m", control.Options{Poll: time.Hour})
 	stop := start()
 	defer stop()
-	ctx := t.Context()
 	admin := dial(t, root.AdminSocket())
 	show := func(id string) domain.Ticket {
-		var got domain.Ticket
-		require.NoError(t, admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: id}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got}))
+		got := getTicket(t, admin, id).Ticket
 		return got
 	}
 
 	// The first ticket starts the session, which then goes idle.
-	var first domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "first", Pool: "dev"}, &first))
+	first := createTicket(t, admin, rpc.CreateParams{Title: "first", Pool: "dev"})
 	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "first ticket not worked")
 
-	var second domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "second", Pool: "dev"}, &second))
+	second := createTicket(t, admin, rpc.CreateParams{Title: "second", Pool: "dev"})
 	require.Eventually(t, func() bool { return show(second.ID).Status == domain.StatusClosed },
 		dialWait, 10*time.Millisecond, "idle session did not claim the new ticket from the wake")
-	var sessions []domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusOpen}, &sessions))
+	sessions := listTickets(t, admin, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusOpen})
 	assert.Len(t, sessions, 1, "the same session took both")
 }
