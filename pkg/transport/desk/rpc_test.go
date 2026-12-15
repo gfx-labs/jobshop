@@ -17,13 +17,9 @@ func postRaw(t *testing.T, h http.Handler, path, body string) *httptest.Response
 	return postJSON(h, path, body, nil)
 }
 
-func showWith(desk map[string]any) rpc.ConfigShowResult {
-	return rpc.ConfigShowResult{Config: map[string]any{"desk": desk}}
-}
-
 func TestRPCCall(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodConfigShow: showWith(map[string]any{"rpc": map[string]any{"deny": []string{"learn.*"}}}),
+		rpc.MethodDeskConfig: (map[string]any{"rpc": map[string]any{"deny": []string{"learn.*"}}}),
 		rpc.MethodTicketShow: map[string]any{"ticket": map[string]any{"id": "js-1"}},
 	}}
 	h := New(Config{}, ctl, nil).Handler()
@@ -32,6 +28,8 @@ func TestRPCCall(t *testing.T) {
 	assert.JSONEq(t, `{"ticket":{"id":"js-1"}}`, w.Body.String())
 	assert.Contains(t, ctl.calls[len(ctl.calls)-1], `ticket.show {"id":"js-1"}`)
 	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/claim", `{}`).Code)
+	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/desk.config", `{}`).Code)
+	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/desk.work", `{}`).Code)
 	assert.Equal(t, http.StatusForbidden, postRaw(t, h, "/api/rpc/learn.add", `{}`).Code)
 	assert.Equal(t, http.StatusBadRequest, postRaw(t, h, "/api/rpc/ticket.show", `[1]`).Code)
 	req := httptest.NewRequest(http.MethodPost, "/api/rpc/ticket.show", strings.NewReader(`{}`))
@@ -50,7 +48,7 @@ func TestRPCCall(t *testing.T) {
 }
 
 func TestRPCActorIsProxyUser(t *testing.T) {
-	ctl := &fakeCtl{results: map[string]any{rpc.MethodConfigShow: showWith(nil)}}
+	ctl := &fakeCtl{results: map[string]any{rpc.MethodDeskConfig: map[string]any{}}}
 	h := New(Config{UserHeader: "X-User", TrustedProxies: mustProxies(t, "192.0.2.1")}, ctl, nil).Handler()
 	req := httptest.NewRequest(http.MethodPost, "/api/rpc/ticket.list", strings.NewReader(`{}`))
 	req.Host = "127.0.0.1:7480"

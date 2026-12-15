@@ -36,6 +36,9 @@ var rpcOffByDefault = []string{rpc.MethodIdentityToken, rpc.MethodShutdown}
 // off-by-default methods need an allow glob; with allow globs set, only
 // matching methods.
 func rpcAllowed(m string, p config.DeskRPC) bool {
+	if m == rpc.MethodDeskConfig || m == rpc.MethodDeskWork {
+		return false
+	}
 	if _, ok := rpc.Specs[m]; !ok || slices.Contains(rpcSessionOnly, m) {
 		return false
 	}
@@ -138,21 +141,9 @@ func (s *Server) rpcCall(r *http.Request) (any, error) {
 }
 
 func (s *Server) deskConfig(r *http.Request) (config.Desk, error) {
-	var show rpc.ConfigShowResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodConfigShow, struct{}{}, &show); err != nil {
-		return config.Desk{}, err
-	}
 	var d config.Desk
-	if raw, ok := show.Config["desk"]; ok {
-		b, err := json.Marshal(raw)
-		if err != nil {
-			return d, err
-		}
-		if err := json.Unmarshal(b, &d); err != nil {
-			return d, err
-		}
-	}
-	return d, nil
+	err := s.ctl.Call(r.Context(), rpc.MethodDeskConfig, struct{}{}, &d)
+	return d, err
 }
 
 // rpcErrCode is the error code in an /api/rpc error body.
