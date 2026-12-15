@@ -367,7 +367,7 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 		counted := t
 		counted.Resolution = domain.ResolutionRequestChanges
 		c.countClose(ctx, counted)
-		c.checkRun(ctx, cfg, t.ParentID)
+		c.reconcileParents(ctx, cfg, t.ParentID)
 		return t, nil
 	}
 	if strings.TrimSpace(p.Comment) != "" {
@@ -433,9 +433,9 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 		c.recordStepFailure(ctx, t, "closed failed", failedReason(t))
 	}
 	if t.Kind == domain.KindStep && t.ParentID != "" {
-		c.checkRun(ctx, cfg, t.ParentID)
+		c.reconcileParents(ctx, cfg, t.ParentID)
 		// The steps after this one may be ready now (JOB-193). Not in
-		// checkRun: sweepRuns calls that every pass.
+		// reconcileParents: sweepRuns calls that every pass.
 		if domain.StepFinished(t) {
 			c.wakePass()
 		}
@@ -601,8 +601,8 @@ func (c *Controller) claim(ctx context.Context, sc scope, p rpc.ClaimParams) (an
 	}
 	c.metrics.Claims.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.Ticket.Pool)))
 	if r.Ticket.Kind == domain.KindStep && r.Ticket.ParentID != "" {
-		c.noteExistingPRs(ctx, r.Ticket, true)  // JOB-219
-		c.runBatchEvent(ctx, r.Ticket.ParentID) // a batch is running once a member step is claimed
+		c.noteExistingPRs(ctx, r.Ticket, true) // JOB-219
+		c.runChanged(ctx, r.Ticket.ParentID)   // a batch is running once a member step is claimed
 	}
 	return r, nil
 }

@@ -175,7 +175,7 @@ func (h hookHost) HookApplied(ctx context.Context, in hooks.Invocation) {
 	if run, err := c.store.Get(ctx, in.Run); err == nil && run.Status == domain.StatusClosed {
 		c.removeRunDir(run.ID)
 	}
-	c.runBatchEvent(ctx, in.Run)
+	c.runChanged(ctx, in.Run)
 }
 
 // GitHubClient serves the github built-in: the shared client of the GitHub

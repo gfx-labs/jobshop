@@ -269,13 +269,13 @@ func (c *Controller) batchResult(ctx context.Context, b domain.Ticket) (rpc.Batc
 	return res, nil
 }
 
-// deriveBatch sets the batch fields.state from its member runs, the way
+// reconcileBatch sets the batch fields.state from its member runs, the way
 // runs derive theirs from steps (#170): failed if a member run closed
 // without done (cancelled), done when every member is done, needs_human if
 // any member needs a human, running once any member step was claimed.
 // A batch that reaches done or failed is closed with that resolution. It
 // files no escalation of its own: needs_human points at the member run.
-func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
+func (c *Controller) reconcileBatch(ctx context.Context, batchID string) {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
 	b, err := c.store.Get(ctx, batchID)
@@ -312,29 +312,15 @@ func (c *Controller) deriveBatch(ctx context.Context, batchID string) {
 	c.log.InfoContext(ctx, "batch state", "batch", batchID, "key", f.Key, "state", state)
 }
 
-// runBatchEvent derives the state of the batch a run belongs to, if any.
-func (c *Controller) runBatchEvent(ctx context.Context, runID string) {
-	if run, err := c.store.Get(ctx, runID); err == nil {
-		c.runBatchOf(ctx, run)
-	}
-}
-
-// runBatchOf is runBatchEvent for a run already read.
-func (c *Controller) runBatchOf(ctx context.Context, run domain.Ticket) {
-	if run.ParentID != "" {
-		c.deriveBatch(ctx, run.ParentID)
-	}
-}
-
 // sweepBatches re-derives every open batch each tick, catching changes
-// made by paths that do not call runBatchEvent.
+// made by paths that do not call runChanged.
 func (c *Controller) sweepBatches(ctx context.Context) {
 	bs, err := c.store.List(ctx, store.Filter{Kind: domain.KindBatch, Status: domain.StatusOpen})
 	if err != nil {
 		return
 	}
 	for _, b := range bs {
-		c.deriveBatch(ctx, b.ID)
+		c.reconcileBatch(ctx, b.ID)
 	}
 }
 

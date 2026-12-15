@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
-
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -31,66 +29,6 @@ const runMetaPack = domain.MetaRun
 // escalationComments is how many recent comments per step the escalation
 // ticket body carries.
 const escalationComments = 3
-
-// stepEvent runs after a call that may have counted a step failure.
-func (c *Controller) stepEvent(ctx context.Context, cfg *config.Config, step domain.Ticket) {
-	if step.Kind != domain.KindStep || step.ParentID == "" {
-		return
-	}
-	c.checkRun(ctx, cfg, step.ParentID)
-}
-
-// stepEvents is stepEvent for ticket ids (release-all and lease sweep).
-func (c *Controller) stepEvents(ctx context.Context, cfg *config.Config, ids []string) {
-	for _, id := range ids {
-		if t, err := c.store.Get(ctx, id); err == nil {
-			c.stepEvent(ctx, cfg, t)
-		}
-	}
-}
-
-// checkRun escalates a running run with an exhausted step, then completes
-// it when every step closed done.
-func (c *Controller) checkRun(ctx context.Context, cfg *config.Config, runID string) {
-	c.runBatchOf(ctx, c.checkRunState(ctx, cfg, runID))
-	c.kickHooks()
-}
-
-// checkRunState is checkRun without the batch event and hook kick (the
-// tick does those once after sweeping every run). It reads the run and its
-// steps once and returns the run (zero when unreadable). escalateRun and
-// completeRun re-read under runMu before writing, so they run only when
-// this snapshot says there is work. A stale snapshot is safe: the writers
-// decide on fresh reads, and a missed change is caught by the next event
-// or tick.
-func (c *Controller) checkRunState(ctx context.Context, cfg *config.Config, runID string) domain.Ticket {
-	// Gated steps are decided first: a skip may finish the run.
-	steps := c.gateSteps(ctx, runID)
-	run, err := c.store.Get(ctx, runID)
-	if err != nil {
-		return domain.Ticket{}
-	}
-	if steps == nil {
-		if steps, err = store.Children(ctx, c.store, runID); err != nil {
-			return run
-		}
-	}
-	c.escalateFailedSteps(ctx, cfg, steps)
-	if run.Kind != domain.KindRun || run.Status == domain.StatusClosed {
-		return run
-	}
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	if err != nil {
-		return run
-	}
-	switch workflow.RunDecision(f, steps) {
-	case domain.RunNeedsHuman:
-		c.escalateRun(ctx, cfg, runID)
-	case domain.RunDone:
-		c.completeRun(ctx, runID)
-	}
-	return run
-}
 
 // escalateRun sets needs_human and files the escalation ticket when a step
 // of a running run is exhausted. It reports whether the run needs a human.

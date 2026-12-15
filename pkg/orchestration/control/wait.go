@@ -274,6 +274,11 @@ func (c *Controller) resumeHolder(ctx context.Context, id string) (holder, busy 
 
 // pollWaits runs one pass over every waiting ticket.
 func (c *Controller) pollWaits(ctx context.Context, src workflow.Source, ths threads.Source) {
+	c.reconcileWaits(ctx, src, ths, nil)
+}
+
+// A nil filter is the periodic full pass. Targeted wakes use the same snapshots.
+func (c *Controller) reconcileWaits(ctx context.Context, src workflow.Source, ths threads.Source, subjects map[string]bool) {
 	c.waitMu.Lock()
 	defer c.waitMu.Unlock()
 	ts, err := c.waiting(ctx, "")
@@ -287,6 +292,9 @@ func (c *Controller) pollWaits(ctx context.Context, src workflow.Source, ths thr
 	// than the snapshots it is applied to (JOB-144).
 	pass := c.newWaitPass(src, ths)
 	for _, t := range ts {
+		if subjects != nil && !workflow.Names(waitOf(t), subjects) {
+			continue
+		}
 		if err := c.evalWait(ctx, pass, t); err != nil && ctx.Err() == nil {
 			c.log.WarnContext(ctx, "waits: evaluate", "ticket", t.ID, "err", err)
 		}

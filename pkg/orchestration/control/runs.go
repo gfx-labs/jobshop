@@ -349,7 +349,7 @@ func (c *Controller) buildRun(cfg *config.Config, plan runPlan, p rpc.RunStartPa
 			ID: id, Project: project, Title: title, Body: body, Pool: pool, Meta: meta,
 		}
 		if s.When != nil {
-			// Held until checkRun decides: open it, or close it skipped.
+			// Held until reconcileParents decides: open it, or close it skipped.
 			stepF.When = &domain.StepWhen{Step: s.When.Step, Outcome: s.When.Outcome}
 			nt.DeferUntil = workflow.GateHold()
 		}
@@ -595,7 +595,7 @@ func (c *Controller) setRunState(ctx context.Context, actor string, t domain.Tic
 func (c *Controller) runCancel(ctx context.Context, sc scope, p rpc.RunCancelParams) (any, error) {
 	res, err := c.cancelRun(ctx, sc, p)
 	if err == nil {
-		c.runBatchEvent(ctx, p.ID)
+		c.runChanged(ctx, p.ID)
 	}
 	return res, err
 }
@@ -649,7 +649,7 @@ func (c *Controller) currentRunResult(ctx context.Context, id string) (any, erro
 func (c *Controller) runResume(ctx context.Context, sc scope, p rpc.RunResumeParams) (any, error) {
 	res, err := c.resumeRun(ctx, sc, p)
 	if err == nil {
-		c.runBatchEvent(ctx, p.ID)
+		c.runChanged(ctx, p.ID)
 		c.kickHooks()
 	}
 	return res, err
@@ -816,7 +816,7 @@ func (c *Controller) completeRun(ctx context.Context, runID string) {
 // sweepRuns completes or escalates running runs and repairs escalations
 // for needs_human runs, then sets the needs_human gauge. The tick kicks
 // the hooks after it and sweeps batches after that, so each run's own
-// batch event and kick (checkRun) would only repeat them.
+// batch event and kick (reconcileParents) would only repeat them.
 func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
 	if c.metricsServing {
 		defer c.recordRunGauges(ctx, cfg)
@@ -856,7 +856,7 @@ func (c *Controller) checkRunBatch(ctx context.Context, cfg *config.Config, runs
 	}
 	for _, r := range runs {
 		if err != nil || workflow.RunNeedsCheck(r, byRun[r.ID]) {
-			c.checkRunState(ctx, cfg, r.ID)
+			c.reconcileRun(ctx, cfg, r.ID)
 		}
 	}
 }

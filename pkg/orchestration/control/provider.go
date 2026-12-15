@@ -74,15 +74,12 @@ func (c *Controller) resetSlots(ctx context.Context, cfg *config.Config) {
 		}
 		p := r.Provider
 		key := "slot\x00" + sl.Pool + "\x00" + sl.ID
-		v, done := c.offTake(key)
+		call := slotprovider.Call{Op: "reset", Resource: sl.Pool, Slot: sl.ID, Env: sl.Env}
+		v, done := c.providerResult(key, p.TimeoutDuration(), func(ctx context.Context) any {
+			return c.slots().Call(ctx, p, call)
+		})
 		if !done {
-			call := slotprovider.Call{Op: "reset", Resource: sl.Pool, Slot: sl.ID, Env: sl.Env}
-			c.offGo(key, "provider", p.TimeoutDuration(), true, func(ctx context.Context) any {
-				return c.slots().Call(ctx, p, call)
-			})
-			if v, done = c.offTake(key); !done {
-				continue // recorded by a later pass
-			}
+			continue
 		}
 		if ctx.Err() != nil {
 			return
@@ -95,6 +92,16 @@ func (c *Controller) resetSlots(ctx context.Context, cfg *config.Config) {
 			c.log.ErrorContext(ctx, "record slot reset", "resource", sl.Pool, "slot", sl.ID, "err", serr)
 		}
 	}
+}
+
+// providerResult also picks up inline results on this pass. A running call
+// keeps its key until a later pass consumes its result.
+func (c *Controller) providerResult(key string, timeout time.Duration, call func(context.Context) any) (any, bool) {
+	if v, ok := c.offTake(key); ok {
+		return v, true
+	}
+	c.offGo(key, "provider", timeout, true, call)
+	return c.offTake(key)
 }
 
 // healthResult is a finished health check and the slot state it ran on.
@@ -120,16 +127,13 @@ func (c *Controller) checkSlots(ctx context.Context, cfg *config.Config) {
 	for _, sl := range sp.HealthDue(cfg, rep.Slots) {
 		p := cfg.Resources[sl.Pool].Provider
 		key := "health\x00" + sl.Pool + "\x00" + sl.ID
-		v, done := c.offTake(key)
+		call := slotprovider.Call{Op: "health", Resource: sl.Pool, Slot: sl.ID, Env: sl.Env}
+		at := sl.UpdatedAt
+		v, done := c.providerResult(key, p.TimeoutDuration(), func(ctx context.Context) any {
+			return healthResult{err: sp.Call(ctx, p, call), at: at}
+		})
 		if !done {
-			call := slotprovider.Call{Op: "health", Resource: sl.Pool, Slot: sl.ID, Env: sl.Env}
-			at := sl.UpdatedAt
-			c.offGo(key, "provider", p.TimeoutDuration(), true, func(ctx context.Context) any {
-				return healthResult{err: sp.Call(ctx, p, call), at: at}
-			})
-			if v, done = c.offTake(key); !done {
-				continue // recorded by a later pass
-			}
+			continue
 		}
 		if ctx.Err() != nil {
 			return

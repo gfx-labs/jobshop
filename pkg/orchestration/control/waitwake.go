@@ -65,24 +65,7 @@ func (c *Controller) pollWaitsOn(ctx context.Context, src workflow.Source, ths t
 	if len(subjects) == 0 {
 		return
 	}
-	c.waitMu.Lock()
-	defer c.waitMu.Unlock()
-	ts, err := c.waiting(ctx, "")
-	if err != nil {
-		if ctx.Err() == nil {
-			c.log.WarnContext(ctx, "waits: list", "err", err)
-		}
-		return
-	}
-	pass := c.newWaitPass(src, ths)
-	for _, t := range ts {
-		if !workflow.Names(waitOf(t), subjects) {
-			continue
-		}
-		if err := c.evalWait(ctx, pass, t); err != nil && ctx.Err() == nil {
-			c.log.WarnContext(ctx, "waits: evaluate", "ticket", t.ID, "err", err)
-		}
-	}
+	c.reconcileWaits(ctx, src, ths, subjects)
 }
 
 // untilNextTime is how long until the earliest unmet time condition or
