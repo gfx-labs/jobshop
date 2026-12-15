@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -31,9 +33,7 @@ const (
 )
 
 // parkedSession is a suspended single-use session waiting for a ticket.
-type parkedSession struct {
-	ID string
-}
+type parkedSession = scaleplan.Parked
 
 // countedSessions is how many of open take a slot: a suspended session
 // takes none, whatever suspended it (JOB-189).

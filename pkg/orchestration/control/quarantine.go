@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -25,8 +27,7 @@ const (
 	quarantineLabel    = "quarantined"
 	quarantineCrashes  = 3
 	quarantineFor      = time.Hour
-	poolCrashes        = 3
-	poolCrashWindow    = 10 * time.Minute
+	poolCrashes        = scaleplan.PoolCrashLimit
 	poolPause          = 15 * time.Minute
 )
 
@@ -96,7 +97,7 @@ func (c *Controller) maybeQuarantine(ctx context.Context, id string) {
 }
 
 // poolCrashed records a crashed session of pool, ended by reason, and
-// pauses the pool when poolCrashes happened within poolCrashWindow. The
+// pauses the pool when the crash limit is reached. The
 // pause keeps the last reason and the pool's failed preflight checks
 // (JOB-27), so attention and the finding detail name the error.
 func (c *Controller) poolCrashed(pool, reason string) {
@@ -150,24 +151,17 @@ func (c *Controller) poolPauseWhy(pool string) string {
 	return cmp.Or(c.poolPauseReason[pool], "sessions crash-looping")
 }
 
-// Runner restarts and pool failures use separate sliding windows and limits.
-func recordCrash(times []time.Time, now time.Time, window time.Duration) []time.Time {
-	recent := slices.DeleteFunc(times, func(t time.Time) bool { return now.Sub(t) >= window })
-	return append(recent, now)
-}
-
 // poolCrashLocked logs a crash and reports whether it paused the pool.
 func (c *Controller) poolCrashLocked(pool string) bool {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.poolCrashLog[pool] = recordCrash(c.poolCrashLog[pool], now, poolCrashWindow)
-	if len(c.poolCrashLog[pool]) < poolCrashes {
-		return false
+	recent, pause := scaleplan.PoolCrash(c.poolCrashLog[pool], now)
+	c.poolCrashLog[pool] = recent
+	if pause {
+		c.poolPausedUntil[pool] = now.Add(poolPause)
 	}
-	c.poolPausedUntil[pool] = now.Add(poolPause)
-	c.poolCrashLog[pool] = nil
-	return true
+	return pause
 }
 
 // poolPaused reports whether the supervisor should start no sessions for pool.

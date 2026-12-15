@@ -21,6 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+
 	acp "github.com/coder/acp-go-sdk"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -46,8 +48,6 @@ const (
 	defaultChatIdle   = time.Hour
 	defaultTurn       = 2 * time.Hour
 	hostLease         = 30 * time.Minute
-	crashWindow       = 10 * time.Minute
-	maxCrashes        = 3
 	unclosedDeferral  = 10 * time.Minute
 	resolutionIdle    = "idle"
 	resolutionCrashed = "crashed"
@@ -433,7 +433,7 @@ func (r *runner) run() {
 		r.lifecycle("restart", attribute.String("error", err.Error()))
 		r.c.metrics.Restarts.Add(r.ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool)))
 		if r.crashed() {
-			r.finish(resolutionCrashed, fmt.Sprintf("%d restarts in %s: %v", maxCrashes, crashWindow, err))
+			r.finish(resolutionCrashed, fmt.Sprintf("%d restarts in %s: %v", scaleplan.RestartLimit, scaleplan.RestartWindow, err))
 			return
 		}
 		select {
@@ -447,8 +447,9 @@ func (r *runner) run() {
 func (r *runner) crashed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.crashes = recordCrash(r.crashes, r.c.now(), crashWindow)
-	return len(r.crashes) > maxCrashes
+	recent, exhausted := scaleplan.RunnerCrash(r.crashes, r.c.now())
+	r.crashes = recent
+	return exhausted
 }
 
 // finish closes the session ticket, which releases its claims and socket.
@@ -754,7 +755,7 @@ func (r *runner) crashCount() int {
 	defer r.mu.Unlock()
 	n := 0
 	for _, t := range r.crashes {
-		if r.c.since(t) < crashWindow {
+		if r.c.since(t) < scaleplan.RestartWindow {
 			n++
 		}
 	}

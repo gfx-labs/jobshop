@@ -199,34 +199,8 @@ func (c *Controller) scaleSessions(ctx context.Context, pool string, held map[st
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	out := make([]scaleplan.Session, 0, len(open))
-	for _, t := range open {
-		s := scaleplan.Session{ID: t.ID, Created: t.CreatedAt, LastClaim: t.CreatedAt}
-		if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil {
-			if f.Suspended {
-				if f.Parked != "" {
-					parked = append(parked, parkedSession{ID: t.ID})
-				}
-				continue
-			}
-			s.Exempt = f.Resumed
-			s.Repo = f.Repo
-			// Stored by the runner (JOB-196), so the least recently used
-			// order survives a controller restart.
-			if f.LastClaim != nil {
-				s.LastClaim = *f.LastClaim
-			}
-			if f.Cordoned != nil {
-				s.Cordon = f.Cordoned.Reason
-			}
-		}
-		s.Idle = !held[t.ID]
-		if !s.Idle {
-			working++
-		}
-		out = append(out, s)
-	}
-	return out, working, parked, nil
+	sessions, working, parked = scaleplan.Classify(open, held)
+	return sessions, working, parked, nil
 }
 
 // scaleDemand counts ready work for the pool and, if keyed, for each
