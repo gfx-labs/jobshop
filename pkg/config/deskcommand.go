@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"time"
 )
 
 // DeskCommand is one desk_commands entry (#542): a command a Desk plugin
@@ -26,7 +25,7 @@ func checkDeskCommand(d DeskCommand) error {
 		return errors.New("args needs handler")
 	}
 	if d.Timeout != "" {
-		if t, err := time.ParseDuration(d.Timeout); err != nil || t <= 0 {
+		if Duration(d.Timeout, 0) == 0 {
 			return fmt.Errorf("timeout %q must be a positive duration", d.Timeout)
 		}
 	}

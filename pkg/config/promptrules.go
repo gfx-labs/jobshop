@@ -196,7 +196,7 @@ func (c *Config) checkRules() error {
 			if r.Command == "" {
 				return fmt.Errorf("%s: timeout needs a command", where)
 			}
-			if d, err := time.ParseDuration(r.Timeout); err != nil || d <= 0 {
+			if Duration(r.Timeout, 0) == 0 {
 				return fmt.Errorf("%s: timeout %q must be a positive duration", where, r.Timeout)
 			}
 		}

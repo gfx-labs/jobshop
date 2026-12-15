@@ -258,13 +258,21 @@ func (c *Config) checkTriggerRun(tr *Trigger) error {
 	if r.KeyPrefix != "" {
 		return errors.New("run: key_prefix needs when.scan")
 	}
+	templates, err := c.runTemplates(r)
+	if err != nil {
+		return err
+	}
+	return checkTriggerTemplates(tr, templates)
+}
+
+func (c *Config) runTemplates(r *TriggerRun) (map[string]string, error) {
 	w, ok := c.Workflows[r.Workflow]
 	if !ok {
-		return fmt.Errorf("run: unknown workflow %q", r.Workflow)
+		return nil, fmt.Errorf("run: unknown workflow %q", r.Workflow)
 	}
 	for k := range r.Vars {
 		if !slices.Contains(w.Vars, k) {
-			return fmt.Errorf("run: workflow %s has no var %q", r.Workflow, k)
+			return nil, fmt.Errorf("run: workflow %s has no var %q", r.Workflow, k)
 		}
 	}
 	for _, k := range w.Vars {
@@ -272,14 +280,14 @@ func (c *Config) checkTriggerRun(tr *Trigger) error {
 			continue
 		}
 		if _, ok := w.PackVars[k]; !ok {
-			return fmt.Errorf("run: workflow %s needs var %s", r.Workflow, k)
+			return nil, fmt.Errorf("run: workflow %s needs var %s", r.Workflow, k)
 		}
 	}
 	templates := map[string]string{"key": r.Key}
 	for k, v := range r.Vars {
 		templates["vars."+k] = v
 	}
-	return checkTriggerTemplates(tr, templates)
+	return templates, nil
 }
 
 // checkTriggerTemplates checks that templates reference only
@@ -323,7 +331,7 @@ func checkTriggerOn(tr *Trigger) error {
 		}
 	}
 	if tr.Fallback != "" {
-		if d, err := time.ParseDuration(tr.Fallback); err != nil || d <= 0 {
+		if Duration(tr.Fallback, 0) == 0 {
 			return fmt.Errorf("fallback %q must be a positive duration", tr.Fallback)
 		}
 	}
@@ -679,7 +687,7 @@ func (c *Config) checkAutoStep(w *Workflow, s *Step) error {
 		if f.v == "" {
 			continue
 		}
-		if d, err := time.ParseDuration(f.v); err != nil || d <= 0 {
+		if Duration(f.v, 0) == 0 {
 			return fmt.Errorf("%s %q must be a positive duration", f.key, f.v)
 		}
 	}

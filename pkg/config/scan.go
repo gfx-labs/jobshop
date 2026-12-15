@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 // DefaultScanMaxRuns is a scan trigger's max_runs when unset.
@@ -33,7 +32,7 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 		return err
 	}
 	if w.CheckTimeout != "" {
-		if d, err := time.ParseDuration(w.CheckTimeout); err != nil || d <= 0 {
+		if Duration(w.CheckTimeout, 0) == 0 {
 			return fmt.Errorf("when: check_timeout %q must be a positive duration", w.CheckTimeout)
 		}
 	}
@@ -68,7 +67,7 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 			return fmt.Errorf("when.scan: %s: poll and args are for script signals and %s", s.Signal, SignalLinearIssueNoRun)
 		}
 		if s.Poll != "" {
-			if d, err := time.ParseDuration(s.Poll); err != nil || d <= 0 {
+			if Duration(s.Poll, 0) == 0 {
 				return fmt.Errorf("when.scan: %s poll %q must be a positive duration", s.Signal, s.Poll)
 			}
 		}
@@ -84,7 +83,7 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 			return fmt.Errorf("when.scan: repo is only for %s", SignalIssueNoRun)
 		}
 		if s.After != "" {
-			if d, err := time.ParseDuration(s.After); err != nil || d < 0 {
+			if !nonNegativeDuration(s.After) {
 				return fmt.Errorf("when.scan: %s after %q must be a non-negative duration", s.Signal, s.After)
 			}
 		} else if builtin && s.Signal != SignalPoolQuarantined {
@@ -92,7 +91,7 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 		}
 	}
 	if tr.Cooldown != "" {
-		if d, err := time.ParseDuration(tr.Cooldown); err != nil || d < 0 {
+		if !nonNegativeDuration(tr.Cooldown) {
 			return fmt.Errorf("cooldown %q must be a non-negative duration", tr.Cooldown)
 		}
 	}
@@ -131,25 +130,9 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 			return errors.New("run: set key or key_prefix, not both")
 		}
 	}
-	wf, ok := c.Workflows[r.Workflow]
-	if !ok {
-		return fmt.Errorf("run: unknown workflow %q", r.Workflow)
-	}
-	for k := range r.Vars {
-		if !slices.Contains(wf.Vars, k) {
-			return fmt.Errorf("run: workflow %s has no var %q", r.Workflow, k)
-		}
-	}
-	for _, k := range wf.Vars {
-		_, set := r.Vars[k]
-		_, packed := wf.PackVars[k]
-		if !set && !packed {
-			return fmt.Errorf("run: workflow %s needs var %s", r.Workflow, k)
-		}
-	}
-	fields := map[string]string{"key": r.Key}
-	for k, v := range r.Vars {
-		fields["vars."+k] = v
+	fields, err := c.runTemplates(r)
+	if err != nil {
+		return err
 	}
 	for k, v := range fields {
 		vs, err := refs(v)
@@ -194,12 +177,12 @@ func checkLinearSignal(s ScanSignal) error {
 		return fmt.Errorf("when.scan: %s team %q is not a Linear team key like ENG", s.Signal, s.Team)
 	}
 	if s.Poll != "" {
-		if d, err := time.ParseDuration(s.Poll); err != nil || d <= 0 {
+		if Duration(s.Poll, 0) == 0 {
 			return fmt.Errorf("when.scan: %s poll %q must be a positive duration", s.Signal, s.Poll)
 		}
 	}
 	if s.Grace != "" {
-		if d, err := time.ParseDuration(s.Grace); err != nil || d < 0 {
+		if !nonNegativeDuration(s.Grace) {
 			return fmt.Errorf("when.scan: %s grace %q must be a non-negative duration", s.Signal, s.Grace)
 		}
 	}

@@ -133,7 +133,7 @@ func (c *Config) checkPlacement(w *Workflow, s *Step) error {
 		return errors.New("placement: at least one option is required")
 	}
 	if p.PreferFor != "" {
-		if d, err := time.ParseDuration(p.PreferFor); err != nil || d < 0 {
+		if !nonNegativeDuration(p.PreferFor) {
 			return fmt.Errorf("placement prefer_for %q: want a Go duration >= 0", p.PreferFor)
 		}
 	}

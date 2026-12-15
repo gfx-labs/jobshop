@@ -51,7 +51,7 @@ func (r HTTPRetry) check() error {
 		if f.v == "" {
 			continue
 		}
-		if d, err := time.ParseDuration(f.v); err != nil || d <= 0 {
+		if Duration(f.v, 0) == 0 {
 			return fmt.Errorf("%s %q must be a positive duration", f.key, f.v)
 		}
 	}

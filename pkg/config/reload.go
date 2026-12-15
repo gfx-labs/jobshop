@@ -20,18 +20,14 @@ type ReloadConfig struct {
 
 // DebounceDuration is Debounce parsed, or the default.
 func (r ReloadConfig) DebounceDuration() time.Duration {
-	d, err := time.ParseDuration(r.Debounce)
-	if err != nil || d <= 0 {
-		return DefaultReloadDebounce
-	}
-	return d
+	return Duration(r.Debounce, DefaultReloadDebounce)
 }
 
 func (r ReloadConfig) check() error {
 	if r.Debounce == "" {
 		return nil
 	}
-	if d, err := time.ParseDuration(r.Debounce); err != nil || d <= 0 {
+	if Duration(r.Debounce, 0) == 0 {
 		return fmt.Errorf("%s: reload.debounce %q must be a positive duration", FileName, r.Debounce)
 	}
 	return nil
