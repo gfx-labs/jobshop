@@ -1,4 +1,4 @@
-package control
+package sessionrun
 
 import (
 	"context"
@@ -93,37 +93,37 @@ func (e agentRefusal) Unwrap() []error { return []error{e.rpc, e.err} }
 // agent: session/load when the agent can, else (or when it refuses) a new
 // conversation seeded with a summary of the old one. init is the agent's
 // initialize result, already fetched. A cancelled ctx during session/load
-// returns r.dropped(conn).
-func (r *runner) reopen(ctx context.Context, conn *acp.ClientSideConnection, init json.RawMessage, cwd string, fields *domain.SessionFields) error {
+// returns r.Dropped(conn).
+func (r *Conversation) reopen(ctx context.Context, conn *acp.ClientSideConnection, init json.RawMessage, cwd string, fields *domain.SessionFields) error {
 	call := &reopenCaller{ctx: ctx, conn: conn}
 	res, err := host.Reopen(call, host.ReopenOptions{
 		Initialize:   init,
 		SessionID:    fields.ACPSession,
 		Cwd:          cwd,
-		Journal:      filepath.Join(r.dir, host.JournalFile),
+		Journal:      filepath.Join(r.Dir, host.JournalFile),
 		SummaryBytes: host.DefaultSummaryBytes,
 		OnRefused: func(err error) {
 			// A failed load would fail again on every respawn and end the
 			// session as crashed; a new conversation keeps going.
-			r.log.WarnContext(r.ctx, "session/load failed; falling back to a new conversation", "acp_session", fields.ACPSession, "err", err)
+			r.Log.WarnContext(ctx, "session/load failed; falling back to a new conversation", "acp_session", fields.ACPSession, "err", err)
 		},
 		OnFallback: func() {
 			// The agent holds none of the old conversation: resend everything.
-			r.resetInjected()
+			r.ResetInjected()
 			fields.Injected = nil
 		},
 	})
 	if err != nil {
 		if ctx.Err() != nil && call.failed == "session/load" {
-			return r.dropped(conn)
+			return r.Dropped(conn)
 		}
 		return fmt.Errorf("%s: %w", call.failed, err)
 	}
 	if res.Loaded {
-		if err := r.c.updateSessionFields(ctx, r.id, func(f *domain.SessionFields) { noteAdvertised(f, call.loadOpts) }); err != nil {
+		if err := r.Edit(ctx, func(f *domain.SessionFields) { noteAdvertised(f, call.loadOpts) }); err != nil {
 			return err
 		}
-		r.log.InfoContext(r.ctx, "resumed conversation", "acp_session", fields.ACPSession, "path", "load")
+		r.Log.InfoContext(ctx, "resumed conversation", "acp_session", fields.ACPSession, "path", "load")
 		return nil
 	}
 	summary, source := res.Seed, "journal"

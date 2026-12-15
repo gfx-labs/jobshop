@@ -107,18 +107,18 @@ func (r *runner) park(nc net.Conn, ticket string) error {
 
 // parkEnd says whether a parked session should end instead of waiting or
 // resuming: its pool is drained, or the ticket it waits on is gone.
-func (r *runner) parkEnd(ctx context.Context, f domain.SessionFields) (errSessionEnd, bool) {
+func (r *runner) parkEnd(ctx context.Context, f domain.SessionFields) (sessionrun.End, bool) {
 	if !f.Suspended || f.Parked == "" {
-		return errSessionEnd{}, false
+		return sessionrun.End{}, false
 	}
 	if r.c.poolDrained(r.pool) {
-		return errSessionEnd{resolution: resolutionDrained}, true
+		return sessionrun.End{Resolution: resolutionDrained}, true
 	}
 	t, err := r.c.store.Get(ctx, f.Parked)
 	if why := scaleplan.ParkedGone(r.id, f.Parked, t, err); why != "" {
-		return errSessionEnd{resolution: resolutionParkedGone, reason: why}, true
+		return sessionrun.End{Resolution: resolutionParkedGone, Reason: why}, true
 	}
-	return errSessionEnd{}, false
+	return sessionrun.End{}, false
 }
 
 // resumeParked takes a session out of suspension; its runner starts the

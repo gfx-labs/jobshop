@@ -1,4 +1,4 @@
-package control
+package sessionrun
 
 import (
 	"context"
@@ -138,7 +138,7 @@ func TestReopenCallerErrors(t *testing.T) {
 		assert.False(t, fellBack)
 		assert.NoError(t, refused)
 		assert.Equal(t, "session/load", call.failed)
-		require.Error(t, ctx.Err(), "the caller checks ctx.Err() to return r.dropped")
+		require.Error(t, ctx.Err(), "the caller checks ctx.Err() to return r.Dropped")
 	})
 }
 

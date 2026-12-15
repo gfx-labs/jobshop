@@ -4,90 +4,29 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// resolutionConfigFailed ends a session whose agent refused a configured
-// option (#304): a turn on the wrong model must not run silently.
-const resolutionConfigFailed = "config_failed"
-
-// noteAdvertised records what a session/new or session/load returned. The
-// agent process is new, so every configured option is set again.
-func noteAdvertised(f *domain.SessionFields, opts []acp.SessionConfigOption) {
-	ids, cur := session.Advertised(opts)
-	f.ConfigIDs = ids
-	f.Options = nil
-	f.Model, f.Effort = cur[config.OptionModel], cur[config.OptionEffort]
-}
-
-// applyConfig sets every option whose wanted value differs from what the
-// controller last set on the conversation. It runs only where no turn is
-// running: after session/new or load, and between turns in work. An id the
-// agent did not advertise is logged once per session and skipped. A set
-// that fails twice ends the session config_failed.
 func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection) error {
 	_, f, err := r.c.loadSession(ctx, r.id)
 	if err != nil {
 		return err
 	}
 	want := r.c.config().SessionOptions(r.pool, f.Agent)
-	maps.Copy(want, f.Override)
-	for _, id := range slices.Sorted(maps.Keys(want)) {
-		v := want[id]
-		if f.Options[id] == v {
-			continue
-		}
-		if !slices.Contains(f.ConfigIDs, id) {
-			if !r.skipped[id] {
-				if r.skipped == nil {
-					r.skipped = map[string]bool{}
-				}
-				r.skipped[id] = true
-				r.log.WarnContext(ctx, "agent does not advertise config option, skipping", "option", id, "value", v, "advertised", f.ConfigIDs)
-			}
-			continue
-		}
-		res, err := session.SetOption(ctx, conn, r.acpID(), id, v, r.log)
-		if err != nil {
-			if ctx.Err() != nil {
-				return r.dropped(conn)
-			}
-			return errSessionEnd{resolution: resolutionConfigFailed, reason: err.Error()}
-		}
-		old := f.Options[id]
-		ids, cur := session.Advertised(res.ConfigOptions)
-		err = r.c.updateSessionFields(ctx, r.id, func(sf *domain.SessionFields) {
-			if sf.Options == nil {
-				sf.Options = map[string]string{}
-			}
-			sf.Options[id] = v
-			if len(ids) > 0 {
-				sf.ConfigIDs = ids
-				sf.Model, sf.Effort = cur[config.OptionModel], cur[config.OptionEffort]
-			}
-			f = *sf
-		})
-		if err != nil {
-			return err
-		}
-		r.log.InfoContext(ctx, "session config option set", "option", id, "old", old, "new", v, "current", cur[id])
+	return r.conversation.ApplyConfig(ctx, conn, r.acpID(), f, want, func(id, old, v string) {
 		r.lifecycle("config", attribute.String("jobshop.config.option", id),
 			attribute.String("jobshop.config.old", old), attribute.String("jobshop.config.new", v))
 		r.c.events.Publish([]rpc.Event{{
 			Kind: rpc.EventKindSession, Op: rpc.OpSessionConfig, ID: r.id, Pool: r.pool,
 			Option: id, Old: old, New: v, Time: r.c.now(),
 		}})
-	}
-	r.model, r.effort = f.Model, f.Effort
-	return nil
+	})
 }
 
 // updateSessionFields applies fn to a session's fields with a revision
