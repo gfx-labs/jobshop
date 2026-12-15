@@ -73,7 +73,7 @@ func docsText(topic, rev string) (string, error) {
 
 // initHint is printed after `jobshop init` creates a root.
 func initHint(dir string) string {
-	return "next: write a pack in " + filepath.Join(dir, "packs", "<name>") +
-		" and list it under packs: in pack.yaml\n" +
+	return "next: define work in " + filepath.Join(dir, "pack.cue") +
+		" or import CUE packs into its named packs: mapping\n" +
 		"      jobshop docs packs   # guide and example packs\n"
 }

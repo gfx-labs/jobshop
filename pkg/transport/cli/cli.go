@@ -67,7 +67,7 @@ type root struct {
 	// Version is `jobshop --version`, the same line as `jobshop version`.
 	VersionFlag versionFlag `name:"version" hidden:"" help:"Print version information and exit (same as the version command)."`
 
-	Init     initCmd     `cmd:"" help:"Create a Jobshop root (jobshop.yaml and pack.yaml) in a directory."`
+	Init     initCmd     `cmd:"" help:"Create a Jobshop root (jobshop.yaml and pack.cue) in a directory."`
 	Serve    serveCmd    `cmd:"" help:"Run the controller for the root."`
 	Shutdown shutdownCmd `cmd:"" help:"Stop the controller. Sessions keep running unless --all."`
 	Drain    drainCmd    `cmd:"" help:"Start no new sessions or tickets; running turns finish (admin)."`

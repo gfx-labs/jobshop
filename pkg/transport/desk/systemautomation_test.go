@@ -53,7 +53,7 @@ func TestAutomationAuditLive(t *testing.T) {
 	}))
 	defer upstream.Close()
 	defer released.Do(func() { close(release) })
-	root := controltest.NewRoot(t, fmt.Sprintf(`pack: pack.yaml
+	root := controltest.NewRoot(t, fmt.Sprintf(`pack: pack.cue
 projects: {js: {}}
 agents: {fake: {command: "false"}}
 automation:
@@ -66,16 +66,16 @@ automation:
       prefix: "Bearer "
 `, upstream.URL))
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "credential"), []byte("audit-fixture-key"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.yaml"), []byte(`pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: "."}
-workflows:
-  fixed:
-    project: js
-    steps: [{id: work, title: Work, pool: dev, prompt: "Review event"}]
-triggers:
-  incoming:
-    on: [{source: generic, event: tasks}]
-    handler: hooks.star:handle
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(`package work
+pools: dev: {project: "js", agent: "fake", max_sessions: 0, dir: "."}
+workflows: fixed: {
+	project: "js"
+	steps: [{id: "work", title: "Work", pool: "dev", prompt: "Review event"}]
+}
+triggers: incoming: {
+	on: [{source: "generic", event: "tasks"}]
+	handler: "hooks.star:handle"
+}
 `), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), fmt.Appendf(nil, `def handle(event, args):
     for i in range(12):
