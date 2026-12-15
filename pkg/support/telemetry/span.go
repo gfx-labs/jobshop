@@ -12,6 +12,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// LockSpanThreshold is the minimum wait for a tick or reload lock span.
+const LockSpanThreshold = 10 * time.Millisecond
+
 // Attribute keys for the spans below.
 const (
 	AttrTickStep = attribute.Key("jobshop.tick.step")

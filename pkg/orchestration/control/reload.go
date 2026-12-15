@@ -108,7 +108,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 }
 
 func (c *Controller) applyReload(ctx context.Context, by string, files []string, start time.Time) error {
-	telemetry.RecordSlow(ctx, "wait reloadMu", start, lockSpanThreshold, nil, telemetry.AttrLock.String("reloadMu"))
+	telemetry.RecordSlow(ctx, "wait reloadMu", start, telemetry.LockSpanThreshold, nil, telemetry.AttrLock.String("reloadMu"))
 	// Where a slow reload spent its time (JOB-102).
 	locked := time.Now()
 	_, loadSpan := telemetry.StartSpan(ctx, "config load")

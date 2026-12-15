@@ -212,16 +212,7 @@ type Controller struct {
 	// that run part of one (trigger events, a Linear issue webhook). A
 	// pass reads the config once at its start (JOB-104), so reload does
 	// not take it.
-	tickMu sync.Mutex
-	// holder is who holds tickMu, for the lock wait spans (tracing.go).
-	// lockSpanMin is the shortest wait that gets a span; zero is
-	// lockSpanThreshold, tests lower it.
-	holderMu    sync.Mutex
-	holder      lockHolder
-	lockSpanMin time.Duration
-	// lockWaitHook, if set, runs after a lock waiter has read the holder
-	// and before it blocks; tests use it to know the waiter is committed.
-	lockWaitHook func()
+	tickMu tickprobe.PassLock
 	// runMu serializes run start (key dedup) and run state changes.
 	runMu sync.Mutex
 	auto  stepexec.Reservations
@@ -467,7 +458,7 @@ func (c *Controller) stop() {
 func (c *Controller) tick() {
 	ctx, span := c.tracer.Start(c.ctx, "supervisor tick")
 	defer span.End()
-	defer c.lockTick(ctx, "tick")()
+	defer c.tickMu.Acquire(ctx, c.metrics, "tick", "")()
 	start := time.Now()
 	before := c.beginTick()
 	c.ticks.Begin()

@@ -72,7 +72,7 @@ func (h triggerHost) TriggerTook(ctx context.Context, name string, took time.Dur
 func (h triggerHost) Hooks() triggers.Callbacks { return h.c.hooks() }
 
 func (h triggerHost) LockTick(ctx context.Context, who, trigger string) func() {
-	return h.c.lockTickFor(ctx, who, trigger)
+	return h.c.tickMu.Acquire(ctx, h.c.metrics, who, trigger)
 }
 
 func (h triggerHost) RootSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {

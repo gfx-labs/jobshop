@@ -181,7 +181,7 @@ func (h linearHost) WakeDrain() { h.c.queue().WakeDrain() }
 // the tick lock like any pass.
 func (h linearHost) RunTriggers(ctx context.Context) {
 	c := h.c
-	unlock := c.lockTick(ctx, "webhook")
+	unlock := c.tickMu.Acquire(ctx, c.metrics, "webhook", "")
 	defer unlock()
 	if !c.super.drain.Load() {
 		c.passStep(ctx, c.config(), "run_triggers", c.runTriggers)

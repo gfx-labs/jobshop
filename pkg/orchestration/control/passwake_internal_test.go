@@ -16,7 +16,7 @@ func TestPassWakeCoalesces(t *testing.T) {
 	t.Parallel()
 	c, _, _ := offTickController(t, offTickCommandYAML, io.Discard)
 	// The pass holds tickMu; the serve loop is inside it, not receiving.
-	unlock := c.lockTick(t.Context(), "tick")
+	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
 	applied := hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}}
 	for range 5 {
 		hookHost{c}.HookApplied(t.Context(), applied)

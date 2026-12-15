@@ -436,7 +436,7 @@ func offTickController(t *testing.T, yaml string, log io.Writer) (*Controller, *
 // tick does.
 func (c *Controller) testTriggerPass(t *testing.T) {
 	t.Helper()
-	unlock := c.lockTick(t.Context(), "tick")
+	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
 	defer unlock()
 	c.runTriggers(t.Context(), c.config())
 }
@@ -533,7 +533,7 @@ func TestOffTickTimeout(t *testing.T) {
 	var log lockedBuf
 	c, _, _ := offTickController(t, offTickCommandYAML, &log)
 	tr := c.config().Triggers["slow-check"]
-	unlock := c.lockTick(t.Context(), "tick")
+	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
 	c.triggerEngine().RunChecked(t.Context(), c.config(), "slow-check", false, func(ctx context.Context, cfg *config.Config) {
 		c.triggerEngine().RunTrigger(ctx, cfg, "slow-check", tr)
 	})
