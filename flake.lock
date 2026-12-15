@@ -65,11 +65,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797374096,
-        "narHash": "sha256-6wWyWpptHsYo5f+zkxBPVcXSTEf3D3zf7R8MJ5SaSJo=",
+        "lastModified": 1797374876,
+        "narHash": "sha256-AiOqBr4is679uD14qIGak2ook3D45SGq7ybx6KAiO2g=",
         "owner": "gfx-labs",
         "repo": "jobshop-ui-p9",
-        "rev": "1229ac5668a1e181160f9dc625d5476dbe7a72c2",
+        "rev": "b12a759dcf062b00c157c51fb6ea907d30ae2ca0",
         "type": "github"
       },
       "original": {
