@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketview"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
@@ -224,7 +226,7 @@ func turnRow(t *testing.T, h hist, closedAt int, now int, busy bool) rpc.Timelin
 	for i := range full {
 		full[i].Seq = int64(i + 1)
 	}
-	return timelineRow(&config.Config{}, tk, store.Thread{History: full}, tm(now), func(string) bool { return busy })
+	return ticketview.TimelineRow(&config.Config{}, tk, store.Thread{History: full}, tm(now), func(string) bool { return busy })
 }
 
 func workingSeg(t *testing.T, r rpc.TimelineRow) rpc.TimelineSegment {

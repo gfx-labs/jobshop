@@ -1,4 +1,4 @@
-package control
+package ticketview
 
 import (
 	"encoding/json"
@@ -9,14 +9,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// sessionBusy reports whether the controller runs a turn on the session now.
-func (c *Controller) sessionBusy(id string) bool {
-	c.mu.Lock()
-	r := c.runners[id]
-	c.mu.Unlock()
-	return r != nil && r.turning.Load()
-}
 
 // turnSpan is one turn found in a ticket's history, before it is placed on
 // a claim. open is set when no turn_end closed it and no later turn_start

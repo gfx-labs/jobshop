@@ -1,4 +1,4 @@
-package control
+package ticketview
 
 import (
 	"cmp"
@@ -16,7 +16,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-func (c *Controller) ticketGraph(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
+// Graph builds a bounded graph around a visible ticket.
+func (c *View) Graph(ctx context.Context, sc Scope, p rpc.GraphParams) (any, error) {
 	g, _, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err
@@ -26,7 +27,7 @@ func (c *Controller) ticketGraph(ctx context.Context, sc scope, p rpc.GraphParam
 
 // graphWalk builds the graph and returns the thread of every node it read,
 // so the timeline (JOB-1103) reads history once.
-func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams) (rpc.GraphResult, map[string]store.Thread, error) {
+func (c *View) graphWalk(ctx context.Context, sc Scope, p rpc.GraphParams) (rpc.GraphResult, map[string]store.Thread, error) {
 	if p.Limit < 0 || p.Limit > 2000 {
 		return rpc.GraphResult{}, nil, fmt.Errorf("%w: graph limit must be between 1 and 2000", domain.ErrInvalid)
 	}
@@ -44,7 +45,7 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 		return rpc.GraphResult{}, nil, err
 	}
 	out := rpc.GraphResult{Root: root, Requested: id, Nodes: []rpc.GraphNode{}, Relations: []rpc.GraphRelation{}, External: []rpc.GraphExternal{}}
-	cfg := c.config()
+	cfg := c.Config()
 	queue := []string{id}
 	seen := map[string]bool{id: true}
 	relations := map[rpc.GraphRelation]bool{}
@@ -81,7 +82,7 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 			if r.To == r.From {
 				return
 			}
-			if _, err := c.store.Get(ctx, r.To); err != nil {
+			if _, err := c.Store.Get(ctx, r.To); err != nil {
 				return // a wait on a ticket that does not exist has nothing to show
 			}
 			enqueue(r.To)
@@ -104,17 +105,17 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 		out.Relations = append(out.Relations, r)
 	}
 	for i := 0; i < len(queue); i++ {
-		t, err := c.store.Get(ctx, queue[i])
+		t, err := c.Store.Get(ctx, queue[i])
 		if err != nil {
 			return rpc.GraphResult{}, nil, err
 		}
-		if !sc.admin && t.Project != sc.project {
+		if !sc.Admin && t.Project != sc.Project {
 			if i == 0 {
-				return rpc.GraphResult{}, nil, forbidden("ticket belongs to another project")
+				return rpc.GraphResult{}, nil, fmt.Errorf("%w: ticket belongs to another project", rpc.ErrForbidden)
 			}
 			continue
 		}
-		th, err := c.store.Thread(ctx, t.ID, store.AllParts)
+		th, err := c.Store.Thread(ctx, t.ID, store.AllParts)
 		if err != nil {
 			return rpc.GraphResult{}, nil, err
 		}
@@ -137,12 +138,12 @@ func (c *Controller) graphWalk(ctx context.Context, sc scope, p rpc.GraphParams)
 		for _, holder := range held {
 			connect(holder, t.ID, "created")
 		}
-		kids, err := c.childIDs(ctx, t.ID, holdWindows(th.History, c.now()))
+		kids, err := c.childIDs(ctx, t.ID, holdWindows(th.History, c.Now()))
 		if err != nil {
 			return rpc.GraphResult{}, nil, err
 		}
 		for _, kid := range kids {
-			child, err := c.store.Get(ctx, kid)
+			child, err := c.Store.Get(ctx, kid)
 			if err != nil {
 				return rpc.GraphResult{}, nil, err
 			}
@@ -242,7 +243,7 @@ func appendStepPRLinks(out []string, t domain.Ticket, comments []domain.Comment)
 			out = append(out, link)
 		}
 	}
-	if w := waitOf(t); w != nil {
+	if w := domain.WaitOf(t); w != nil {
 		for _, cd := range w.Conds {
 			if cd.Repo != "" && cd.PR > 0 {
 				add(fmt.Sprintf("https://github.com/%s/pull/%d", cd.Repo, cd.PR))
@@ -257,23 +258,23 @@ func appendStepPRLinks(out []string, t domain.Ticket, comments []domain.Comment)
 	return out
 }
 
-// runLinks are a run's links: what its vars and meta name, plus the PRs
+// RunLinks returns a run's links: what its vars and meta name, plus the PRs
 // its steps recorded after it started (JOB-131), in step order. The state
 // tells "no PR yet" from "could not tell" (#1294): a step whose comments
 // cannot be read, or a run with no steps to read, leaves the lookup
 // incomplete, so with no PR found the state is unavailable, not none. A
 // read error does not fail the call: the links found elsewhere still show.
 // Only the caller's cancelled context does.
-func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []domain.Ticket) ([]string, string, error) {
-	links := graphLinks(c.config(), run, nil)
+func (c *View) RunLinks(ctx context.Context, run domain.Ticket, steps []domain.Ticket) ([]string, string, error) {
+	links := graphLinks(c.Config(), run, nil)
 	complete := len(steps) > 0
 	for _, s := range steps {
-		th, err := c.store.Thread(ctx, s.ID, store.Parts{Comments: true})
+		th, err := c.Store.Thread(ctx, s.ID, store.Parts{Comments: true})
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, "", err
 			}
-			c.log.WarnContext(ctx, "run PR links: step comments unreadable", "run", run.ID, "step", s.ID, "err", err)
+			c.Log.WarnContext(ctx, "run PR links: step comments unreadable", "run", run.ID, "step", s.ID, "err", err)
 			complete = false
 		}
 		links = appendStepPRLinks(links, s, th.Comments)

@@ -1,4 +1,4 @@
-package control
+package ticketview
 
 import (
 	"context"
@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -52,16 +55,16 @@ type tlDiff struct {
 }
 
 // humanLabels put a ticket on hold for a person.
-var humanLabels = []string{needsHumanLabel, questionLabel, proposedLabel}
+var humanLabels = []string{triggers.NeedsHumanLabel, attention.QuestionLabel, attention.ProposedLabel}
 
-// ticketTimeline returns the bars, nesting and arrows of the graph around
+// Timeline returns the bars, nesting and arrows of the graph around
 // a ticket.
-func (c *Controller) ticketTimeline(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
+func (c *View) Timeline(ctx context.Context, sc Scope, p rpc.GraphParams) (any, error) {
 	g, threads, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err
 	}
-	return buildTimeline(c.config(), g, threads, c.now(), c.sessionBusy), nil
+	return buildTimeline(c.Config(), g, threads, c.Now(), c.Busy), nil
 }
 
 // buildTimeline replays each node's history into a row. busy reports whether
@@ -76,7 +79,7 @@ func buildTimeline(cfg *config.Config, g rpc.GraphResult, threads map[string]sto
 			continue
 		}
 		tickets[n.ID] = n.Ticket
-		row := timelineRow(cfg, n.Ticket, threads[n.ID], now, busy)
+		row := TimelineRow(cfg, n.Ticket, threads[n.ID], now, busy)
 		rows[n.ID] = &row
 	}
 	// Nesting: parent_id first, else the ticket whose holder created it.
@@ -188,7 +191,8 @@ type tlBuilder struct {
 	marks    []rpc.TimelineMarker
 }
 
-func timelineRow(cfg *config.Config, t domain.Ticket, th store.Thread, now time.Time, busy func(string) bool) rpc.TimelineRow {
+// TimelineRow renders state changes and turns for one ticket.
+func TimelineRow(cfg *config.Config, t domain.Ticket, th store.Thread, now time.Time, busy func(string) bool) rpc.TimelineRow {
 	row := rpc.TimelineRow{
 		ID: t.ID, Kind: t.Kind, Title: t.Title, Pool: t.Pool, Status: t.Status, Resolution: t.Resolution,
 		CreatedAt: t.CreatedAt, ClosedAt: t.ClosedAt, Segments: []rpc.TimelineSegment{}, Markers: []rpc.TimelineMarker{},
