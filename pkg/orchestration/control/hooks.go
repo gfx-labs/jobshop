@@ -50,16 +50,3 @@ func (c *Controller) enqueueRunHooks(ctx context.Context) error {
 // kickHooks starts the bounded hook drain (hooks.Worker) without tickMu,
 // runMu or the controller mu.
 func (c *Controller) kickHooks() { c.hookWorker().Kick() }
-
-func (c *Controller) hookWorker() *hooks.Worker {
-	c.hookWorkerOnce.Do(func() {
-		c.hookDrain = &hooks.Worker{
-			Go:      func(f func()) { c.wg.Go(f) },
-			Context: func() context.Context { return c.ctx },
-			Enqueue: c.enqueueRunHooks,
-			Process: func(ctx context.Context) (bool, error) { return c.hooks().Process(ctx) },
-			Log:     c.log,
-		}
-	})
-	return c.hookDrain
-}

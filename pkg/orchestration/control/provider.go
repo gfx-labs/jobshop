@@ -17,15 +17,6 @@ import (
 // what stays in the controller: the admin RPC a provider calls to add,
 // remove and fail slots, and the pass step that resets slots after claims.
 
-// slots is the provider client, made on first use so controllers built
-// without Run get one too.
-func (c *Controller) slots() *slotprovider.Client {
-	c.slotsOnce.Do(func() {
-		c.slotClient = slotprovider.New(slotHost{c}, c.log)
-	})
-	return c.slotClient
-}
-
 // slotHost is the controller as slotprovider.Host.
 type slotHost struct{ c *Controller }
 

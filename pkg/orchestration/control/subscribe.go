@@ -28,13 +28,6 @@ import (
 // the controller's side: the host it hands in and delivery, which sends
 // messages, resumes sessions and writes meta.subscribe.
 
-// threadEngine is the thread engine, made on first use so controllers
-// built without Run get one too.
-func (c *Controller) threadEngine() *threads.Engine {
-	c.threadsOnce.Do(func() { c.threadsEng = threads.New(threadsHost{engineHost{c}}) })
-	return c.threadsEng
-}
-
 // threadsHost is the controller as threads.Host.
 type threadsHost struct{ engineHost }
 

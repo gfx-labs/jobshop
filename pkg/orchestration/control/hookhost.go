@@ -25,13 +25,6 @@ import (
 // hookHost exposes controller policy and graph mechanics without exporting it.
 type hookHost struct{ c *Controller }
 
-func (c *Controller) hooks() *hooks.Engine {
-	c.hooksOnce.Do(func() {
-		c.hookEngine = hooks.New(c.store, hookHost{c}, c.root.Dir, c.now, c.log)
-	})
-	return c.hookEngine
-}
-
 func (h hookHost) CurrentHooks() *hooks.Runtime { return h.c.live.Load().runtime }
 
 func (h hookHost) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hooks.Invocation) (string, error) {

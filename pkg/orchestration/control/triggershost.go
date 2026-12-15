@@ -44,13 +44,6 @@ const (
 	blockedLabel = triggers.BlockedLabel
 )
 
-// triggerEngine is the trigger and scan engine, made on first use so
-// controllers built in tests without Run get one too.
-func (c *Controller) triggerEngine() *triggers.Engine {
-	c.trigOnce.Do(func() { c.trig = triggers.New(triggerHost{engineHost{c}}) })
-	return c.trig
-}
-
 // runTriggers fires every trigger whose conditions hold. Called each tick.
 func (c *Controller) runTriggers(ctx context.Context, cfg *config.Config) {
 	c.ticks.Trigger(c.triggerEngine().Run(ctx, cfg))

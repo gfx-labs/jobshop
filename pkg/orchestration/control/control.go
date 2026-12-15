@@ -38,17 +38,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/browse"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/writekey"
@@ -143,11 +135,12 @@ type Options struct {
 
 // Controller serves one Jobshop root.
 type Controller struct {
-	root  config.Root
-	live  *atomic.Pointer[liveConfig] // swapped by reload
-	store store.Store
-	opt   Options
-	log   *slog.Logger
+	services services
+	root     config.Root
+	live     *atomic.Pointer[liveConfig] // swapped by reload
+	store    store.Store
+	opt      Options
+	log      *slog.Logger
 	// incidents keeps recent WARN/ERROR lines for report.incidents.
 	incidents *incidentLog
 
@@ -178,9 +171,6 @@ type Controller struct {
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
-	// slotClient is the resource provider client (#407); see slots().
-	slotClient *slotprovider.Client
-	slotsOnce  sync.Once
 	// writeKeysPrunedAt is the last write key prune (#415); housekeeping-only.
 	writeKeysPrunedAt time.Time
 	// storeMaintainedAt is the last planner statistics refresh (JOB-191); housekeeping-only.
@@ -248,9 +238,6 @@ type Controller struct {
 	slotMu sync.Mutex
 	// minter caches identity tokens (#200).
 	minter *identity.Minter
-	// ingestQ is the ingest queue (JOB-141); see queue().
-	ingestQ   *queue.Service
-	queueOnce sync.Once
 	// reconcileAt is the last GitHub App delivery reconcile (#335).
 	reconcileAt time.Time
 	// linearURL is the Linear GraphQL endpoint for identity check; "" is
@@ -261,10 +248,6 @@ type Controller struct {
 	// ghIssueOpen, when set, replaces the GitHub issue state read of the
 	// intake dependency check (JOB-68; tests).
 	ghIssueOpen func(context.Context, linear.GitHubDep) (bool, error)
-	// linSvc is the Linear orchestration (JOB-142, pkg/orchestration/linearsvc):
-	// outage backoff, intake cache, session sweep; see linearSvc().
-	linSvc  *linearsvc.Service
-	linOnce sync.Once
 	// reloadMu serializes reloads so the last file read wins.
 	reloadMu sync.Mutex
 	// tickMu serializes supervisor passes: the tick and the event paths
@@ -288,10 +271,6 @@ type Controller struct {
 	events *eventstream.Hub
 	// subSource reads GitHub threads; nil means gh (tests set a fake).
 	subSource threads.Source
-	// threadsEng is the thread engine (JOB-156, pkg/orchestration/threads); see
-	// threadEngine().
-	threadsEng  *threads.Engine
-	threadsOnce sync.Once
 	// dispatchMu serializes inbox dispatch passes (#442): the pump and
 	// poll-triggered passes, so a thread's news is never delivered out
 	// of order.
@@ -306,33 +285,12 @@ type Controller struct {
 	// waitWakes is what a wake asked of the wait pump (#679).
 	waitWakes workflow.Wakes
 	// activitySrc reads GitHub and Linear activity; nil means live APIs
-	// (tests set a fake). activity is the feed service (JOB-149); see
-	// activitySvc().
-	activitySrc  activity.Source
-	activity     *activity.Service
-	activityOnce sync.Once
-	// browse is Desk's read-only Linear and GitHub views (JOB-163); see
-	// browseService().
-	browse     *browse.Service
-	browseOnce sync.Once
-	// ship is journal shipping to VictoriaLogs (#530); see shipper().
-	ship     *ship.Shipper
-	shipOnce sync.Once
-	// compress is the journal compression sweeper (#631); see compressor().
-	compress     *compress.Sweeper
-	compressOnce sync.Once
-	wg           sync.WaitGroup
-	hooksOnce    sync.Once
-	hookEngine   *hooks.Engine
-	// hookDrain is the bounded callback drain (hooks.Worker); see hookWorker().
-	hookDrain      *hooks.Worker
-	hookWorkerOnce sync.Once
+	// (tests set a fake).
+	activitySrc activity.Source
+	wg          sync.WaitGroup
 	// Trigger checks run outside the tick when backgroundChecks is set, by
-	// Run (JOB-109, pkg/orchestration/triggers). trig is the trigger and scan
-	// engine (JOB-145); see triggerEngine().
+	// Run (JOB-109, pkg/orchestration/triggers).
 	backgroundChecks bool
-	trig             *triggers.Engine
-	trigOnce         sync.Once
 	// off is the pass's calls running outside it (JOB-103, offpass.go);
 	// offWake asks the serve loop for a pass that records a finished one.
 	off     offCalls

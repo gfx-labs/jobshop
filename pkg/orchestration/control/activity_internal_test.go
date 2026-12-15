@@ -135,7 +135,7 @@ func (c *Controller) pollActivity(t *testing.T, src activity.Source) int {
 func (c *Controller) forgetActivity(t *testing.T) {
 	t.Helper()
 	require.NoError(t, os.Remove(filepath.Join(c.root.Dir, activity.File)))
-	c.activity = activity.New(activityHost{c}, c.log, c.root.Dir)
+	c.services.activity = lazy[activity.Service]{}
 }
 
 var turnBase = time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
