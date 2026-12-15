@@ -262,9 +262,13 @@ func (c *Controller) buildRun(cfg *config.Config, plan workflow.RunPlan, p rpc.R
 			stepF.When = &domain.StepWhen{Step: s.When.Step, Outcome: s.When.Outcome}
 			nt.DeferUntil = workflow.GateHold()
 		}
-		if err := workflow.AppendStep(&g, nt, stepF, stepIDs, p.After); err != nil {
+		data, edges, err := workflow.PlanStep(nt.ID, stepF, stepIDs, p.After)
+		if err != nil {
 			return store.Graph{}, err
 		}
+		nt.Kind, nt.ParentID, nt.Fields = domain.KindStep, runID, data
+		g.Tickets = append(g.Tickets, nt)
+		g.Edges = append(g.Edges, edges...)
 	}
 	return g, nil
 }

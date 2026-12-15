@@ -6,7 +6,6 @@ import (
 	"maps"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // MergeRunMeta overlays the initiating trigger or callback's metadata.
@@ -24,27 +23,26 @@ func MergeRunMeta(meta json.RawMessage, extra map[string]any) (json.RawMessage, 
 	return json.Marshal(m)
 }
 
-// AppendStep adds a static or callback step with all blockers. Only root
-// steps inherit the run's outside dependencies (#149).
-func AppendStep(g *store.Graph, nt store.NewTicket, f domain.StepFields, ids map[string]string, after []string) error {
+// PlanStep returns the step's fields and blockers, recording its ID for
+// later steps. Only root steps inherit the run's outside dependencies.
+func PlanStep(id string, f domain.StepFields, ids map[string]string, after []string) (json.RawMessage, []domain.Edge, error) {
 	data, err := json.Marshal(f)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	nt.Kind, nt.ParentID, nt.Fields = domain.KindStep, f.Run, data
-	g.Tickets = append(g.Tickets, nt)
+	var edges []domain.Edge
 	for _, need := range f.Needs {
 		target := ids[need]
 		if target == "" {
-			return fmt.Errorf("step %s needs unknown or later step %s", f.Step, need)
+			return nil, nil, fmt.Errorf("step %s needs unknown or later step %s", f.Step, need)
 		}
-		g.Edges = append(g.Edges, domain.Edge{From: nt.ID, To: target, Kind: domain.EdgeBlocks})
+		edges = append(edges, domain.Edge{From: id, To: target, Kind: domain.EdgeBlocks})
 	}
 	if len(f.Needs) == 0 {
-		for _, id := range after {
-			g.Edges = append(g.Edges, domain.Edge{From: nt.ID, To: id, Kind: domain.EdgeBlocks})
+		for _, target := range after {
+			edges = append(edges, domain.Edge{From: id, To: target, Kind: domain.EdgeBlocks})
 		}
 	}
-	ids[f.Step] = nt.ID
-	return nil
+	ids[f.Step] = id
+	return data, edges, nil
 }
