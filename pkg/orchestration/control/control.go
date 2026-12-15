@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
+
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 
 	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
@@ -160,7 +163,7 @@ type Controller struct {
 	sched          scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
-	outages outageTracker
+	outages outage.Tracker
 	// inboxPrunedAt is the last inbox prune (#321); housekeeping-only state.
 	inboxPrunedAt time.Time
 	// syncPrunedAt is the last guard/desk handler journal prune.
@@ -226,7 +229,7 @@ type Controller struct {
 	// one repo fail on the remote-ref lock.
 	gitMu  sync.Mutex
 	chatMu sync.Mutex
-	ticks  tickHistory
+	ticks  tickprobe.History
 	// probe gathers the evidence for a slow tick (JOB-212); nil in tests
 	// that build a Controller by hand.
 	probe *tickprobe.Probe
@@ -280,7 +283,7 @@ type Controller struct {
 	lockWaitHook func()
 	// runMu serializes run start (key dedup) and run state changes.
 	runMu sync.Mutex
-	auto  autoSteps
+	auto  stepexec.Reservations
 	// events fans store changes out to events.subscribe.
 	events *eventstream.Hub
 	// subSource reads GitHub threads; nil means gh (tests set a fake).
@@ -567,7 +570,7 @@ func (c *Controller) tick() {
 	defer c.lockTick(ctx, "tick")()
 	start := time.Now()
 	before := c.beginTick()
-	c.ticks.begin()
+	c.ticks.Begin()
 	defer c.finishTick(start)
 	// Deferred after finishTick so it runs first, with the step times.
 	defer func() { c.endTick(ctx, span, before, time.Since(start)) }()

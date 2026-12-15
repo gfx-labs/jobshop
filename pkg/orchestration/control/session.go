@@ -675,7 +675,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 				// it; a warm pool keeps min_sessions (or the manual
 				// target) open with no work.
 				switch {
-				case cordon != nil || r.c.keepWarm(ctx, r.pool) || r.holdForJobs(ctx) || r.c.outages.poolOutaged(r.pool):
+				case cordon != nil || r.c.keepWarm(ctx, r.pool) || r.holdForJobs(ctx) || r.c.outages.Paused(r.pool):
 					idleSince = r.c.now()
 				case r.prestarted():
 					return r.suspend(nc)
@@ -730,7 +730,7 @@ func (r *runner) claimWork(ctx context.Context, pool config.Pool, cordon *domain
 			}
 		}
 	}
-	if pool.Chat() || r.c.outages.poolOutaged(r.pool) || (cordon != nil && id == "") {
+	if pool.Chat() || r.c.outages.Paused(r.pool) || (cordon != nil && id == "") {
 		return domain.Ticket{}, domain.ErrNoWork
 	}
 	if id != "" {
@@ -850,7 +850,7 @@ func (r *runner) afterTurn(ctx context.Context, conn *acp.ClientSideConnection, 
 		if err != nil {
 			history = nil
 		}
-		_, outage := r.c.outages.outageHold(t)
+		_, outage := r.c.outages.Hold(t)
 		outcome, deferAfter := sessionrun.UnclosedRelease(now, history, outage)
 		if _, err := r.c.store.Release(ctx, "", t.ID, &cl, outcome); err != nil {
 			continue

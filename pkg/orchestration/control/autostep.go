@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/gfx-labs/acphost/pkg/proc"
@@ -31,33 +30,6 @@ const autoHolder = "controller"
 // ExitNotYet is the command exit code for "not yet, retry after
 // retry_after" (EX_TEMPFAIL). It does not count as a failure.
 const ExitNotYet = stepexec.ExitNotYet
-
-// autoSteps tracks attempts the controller is running, by step ticket id,
-// and how many run per workflow step.
-type autoSteps struct {
-	mu      sync.Mutex
-	running map[string]bool
-	per     map[string]int // workflow/step -> running attempts
-}
-
-func (a *autoSteps) active(id string) bool { a.mu.Lock(); defer a.mu.Unlock(); return a.running[id] }
-
-// reserve enforces both ticket exclusivity and the cross-run step limit.
-func (a *autoSteps) reserve(t domain.Ticket, s config.Step) func() {
-	key := t.Project + "/" + s.ID + "/" + s.Type
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.running[t.ID] || a.per[key] >= s.ConcurrencyLimit() {
-		return nil
-	}
-	if a.running == nil {
-		a.running = map[string]bool{}
-		a.per = map[string]int{}
-	}
-	a.running[t.ID] = true
-	a.per[key]++
-	return func() { a.mu.Lock(); defer a.mu.Unlock(); delete(a.running, t.ID); a.per[key]-- }
-}
 
 // runAutoSteps starts ready command and http steps, and picks up ones it
 // held when it stopped. Called every tick.
@@ -115,7 +87,7 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 
 // startAutoStep claims t (unless held already) and runs one attempt.
 func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket, held bool) {
-	if held && c.auto.active(t.ID) {
+	if held && c.auto.Active(t.ID) {
 		return
 	}
 	s, sf, ok := c.autoStepConfig(cfg, t)
@@ -132,7 +104,7 @@ func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t do
 		}
 		return
 	}
-	done := c.auto.reserve(t, s)
+	done := c.auto.Reserve(t, s)
 	if done == nil {
 		return
 	}

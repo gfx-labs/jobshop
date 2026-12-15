@@ -108,7 +108,7 @@ func (c *Controller) step(ctx context.Context, name string, fn func(ctx context.
 	start := time.Now()
 	defer func() {
 		c.metrics.SinceStep(ctx, name, start)
-		c.ticks.step(name, start)
+		c.ticks.Step(name, time.Since(start))
 		span.End()
 	}()
 	fn(ctx)

@@ -38,7 +38,7 @@ func TestScanSessionsOffTick(t *testing.T) {
 	var log lockedBuf
 	c, _, _ := offTickController(t, quietYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
-	c.ticks.steps = map[string]float64{}
+	c.ticks.Begin()
 	var scans int
 	c.scanHook = func(name string) {
 		if name == "list_open" {
@@ -48,7 +48,8 @@ func TestScanSessionsOffTick(t *testing.T) {
 
 	c.tick()
 	assert.Zero(t, scans, "a tick does not scan")
-	_, ok := c.ticks.steps["scan_sessions"]
+	steps, _ := c.ticks.Current()
+	_, ok := steps["scan_sessions"]
 	assert.False(t, ok, "scan_sessions is not a tick step")
 
 	c.housekeeping()

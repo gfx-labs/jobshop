@@ -192,7 +192,7 @@ func (c *Controller) poolUnquarantine(ctx context.Context, sc scope, p rpc.PoolP
 		return nil, fmt.Errorf("%w: unknown pool %q", domain.ErrInvalid, p.Pool)
 	}
 	c.sched.unquarantineExcept(p.Pool, nil)
-	c.outages.clearOutages(p.Pool)
+	c.outages.Clear(p.Pool)
 	c.log.InfoContext(ctx, "pool unquarantined", "pool", p.Pool)
 	return c.poolStatus(), nil
 }
@@ -209,7 +209,7 @@ func (c *Controller) poolStatus() rpc.PoolStatusResult {
 			res.Paused[p] = until
 		}
 	}
-	res.Outages = c.outages.status()
+	res.Outages = c.outages.Status()
 	return res
 }
 

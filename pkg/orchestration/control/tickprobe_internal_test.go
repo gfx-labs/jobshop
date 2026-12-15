@@ -32,7 +32,7 @@ func TestSlowTickLogged(t *testing.T) {
 	c, _, dir := offTickController(t, quietYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	c.probe = tickprobe.New(time.Hour, filepath.Join(dir, "db"), nil)
-	c.ticks.steps = map[string]float64{}
+	c.ticks.Begin()
 	c.tick()
 	assert.NotContains(t, log.String(), "slow tick")
 
@@ -81,7 +81,9 @@ func TestSlowTickNamesTrigger(t *testing.T) {
 	span := noop.NewTracerProvider().Tracer("test")
 	_, sp := span.Start(t.Context(), "tick")
 
-	c.ticks.steps = map[string]float64{"run_triggers": 3.2, "sweep": 0.1}
+	c.ticks.Begin()
+	c.ticks.Step("run_triggers", 3200*time.Millisecond)
+	c.ticks.Step("sweep", 100*time.Millisecond)
 	c.testTriggerPass(t)
 	c.endTick(t.Context(), sp, tickprobe.Snapshot{}, 4*time.Second)
 	out := log.String()
@@ -90,7 +92,9 @@ func TestSlowTickNamesTrigger(t *testing.T) {
 	assert.NotContains(t, out, "slowest_trigger=quick")
 
 	seen := len(out)
-	c.ticks.steps = map[string]float64{"run_triggers": 0.1, "sweep": 3}
+	c.ticks.Begin()
+	c.ticks.Step("run_triggers", 100*time.Millisecond)
+	c.ticks.Step("sweep", 3*time.Second)
 	c.endTick(t.Context(), sp, tickprobe.Snapshot{}, 4*time.Second)
 	next := log.String()[seen:]
 	assert.Contains(t, next, "slow tick")
@@ -105,7 +109,7 @@ func TestFirstTicksLogged(t *testing.T) {
 	c, _, dir := offTickController(t, quietYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	c.probe = tickprobe.New(time.Hour, filepath.Join(dir, "db"), nil)
-	c.ticks.steps = map[string]float64{}
+	c.ticks.Begin()
 	for range 3 {
 		c.tick()
 	}

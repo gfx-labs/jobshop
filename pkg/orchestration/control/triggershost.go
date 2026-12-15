@@ -53,7 +53,7 @@ func (c *Controller) triggerEngine() *triggers.Engine {
 
 // runTriggers fires every trigger whose conditions hold. Called each tick.
 func (c *Controller) runTriggers(ctx context.Context, cfg *config.Config) {
-	c.ticks.trigger(c.triggerEngine().Run(ctx, cfg))
+	c.ticks.Trigger(c.triggerEngine().Run(ctx, cfg))
 }
 
 // Only these capabilities are common to triggers, Linear and threads.

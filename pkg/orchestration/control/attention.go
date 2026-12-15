@@ -115,7 +115,7 @@ func (s attentionSource) Health() attention.Health {
 			h.Paused = append(h.Paused, attention.Pause{Pool: p, Until: until, Why: c.sched.poolPauseWhy(p)})
 		}
 	}
-	h.Outages = c.outages.health()
+	h.Outages = c.outages.Health()
 	return h
 }
 
