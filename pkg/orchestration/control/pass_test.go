@@ -217,12 +217,18 @@ func TestIdleRunAppliesNoInvocationPerPass(t *testing.T) {
 	root := hookTestRoot(t, routingHooks)
 	c := controltest.StartWith(t, root)
 	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Key: "idle", Inputs: map[string]any{"task": "x"}})
-	c.PassUntil(func() bool { return len(showRun(t, c.Admin, started.Run.ID).Steps) == 1 }, "start hook did not create work")
 	records := func() []store.Record {
 		var out []store.Record
 		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: started.Run.ID}, &out)
 		return out
 	}
+	// The step can exist while its invocation is still planned, so wait
+	// for the invocation to finish before taking the snapshot.
+	c.PassUntil(func() bool {
+		recs := records()
+		return len(showRun(t, c.Admin, started.Run.ID).Steps) == 1 &&
+			len(recs) == 1 && recs[0].State == "done"
+	}, "start hook did not create work")
 	before := records()
 	require.Len(t, before, 1)
 	c.Pass(10)
