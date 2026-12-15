@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/pack"
-	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 func writeFixture(t *testing.T, files map[string]string) string {
@@ -21,7 +20,7 @@ func writeFixture(t *testing.T, files map[string]string) string {
 	for name, body := range files {
 		p := filepath.Join(dir, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
-		testutil.WriteText(t, p, body)
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
 	}
 	return dir
 }
