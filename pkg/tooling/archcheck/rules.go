@@ -38,7 +38,6 @@ func rules() []Rule {
 			From: []string{
 				"./pkg/orchestration/hooks",
 				"./pkg/execution/automation",
-				"./pkg/execution/automation/...",
 				"./pkg/execution/sandbox",
 				"./pkg/orchestration/stepexec",
 			},
@@ -56,7 +55,6 @@ func rules() []Rule {
 			From: []string{
 				"./pkg/orchestration/hooks",
 				"./pkg/execution/automation",
-				"./pkg/execution/automation/...",
 				"./pkg/execution/sandbox",
 				"./pkg/orchestration/stepexec",
 			},
@@ -86,7 +84,7 @@ func rules() []Rule {
 				"./pkg/config", "./pkg/ids", "./pkg/pack", "./pkg/pack/cue", "./pkg/pack/tmpl",
 				"./pkg/integrations/apicall", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/identity",
 				"./pkg/support/clock", "./pkg/support/redact", "./pkg/support/logctx", "./pkg/support/telemetry",
-				"./pkg/execution/automation/...", "./pkg/execution/automation",
+				"./pkg/execution/automation",
 			},
 			To: []string{acphostRuntime, acpSDK},
 		},
@@ -97,7 +95,6 @@ func rules() []Rule {
 			From:  []string{"./pkg/...", "./cmd/..."},
 			Except: []string{
 				"./pkg/execution/automation",
-				"./pkg/execution/automation/...",
 			},
 			To: []string{"go.starlark.net/..."},
 		},

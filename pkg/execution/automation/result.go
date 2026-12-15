@@ -3,7 +3,6 @@ package automation
 import (
 	"errors"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -39,7 +38,7 @@ func constructResult(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 	if inv, _ := t.Local("invocation").(*invocation); inv != nil {
 		limit = inv.engine.options.Limits.DataBytes
 	}
-	data, err := api.FromValue(output, limit)
+	data, err := FromValue(output, limit)
 	if err != nil {
 		return nil, err
 	}

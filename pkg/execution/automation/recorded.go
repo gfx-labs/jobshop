@@ -4,11 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/command"
-	automationhttp "github.com/gfx-labs/jobshop/pkg/execution/automation/http"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/jev"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/tickets"
 	"go.starlark.net/starlark"
 )
 
@@ -32,15 +27,15 @@ func (inv *invocation) restore(name string, cached any, args starlark.Tuple, kwa
 		return nil, errors.New("recorded capability result byte limit exceeded")
 	}
 	if name == "jev" {
-		return jev.Restore(inv, encoded, args, kwargs)
+		return restoreJev(inv, encoded, args, kwargs)
 	}
-	value, err := api.DecodeJSON(encoded)
+	value, err := DecodeJSON(encoded)
 	if err != nil {
 		return nil, errors.New("invalid recorded capability result JSON")
 	}
 	switch name {
 	case "tickets", "runs", "sessions":
-		return tickets.Restore(value, options)
+		return restoreTickets(value, options)
 	}
 	fields, ok := value.(map[string]any)
 	if !ok {
@@ -48,24 +43,24 @@ func (inv *invocation) restore(name string, cached any, args starlark.Tuple, kwa
 	}
 	switch name {
 	case "http.get", "http.post":
-		return automationhttp.Restore(fields, options)
+		return restoreHTTP(fields, options)
 	case "github.get", "github.post", "github.patch", "github.put", "github.delete":
 		if options.GitHub == nil {
 			return nil, errors.New("github capability is disabled by host")
 		}
-		return automationhttp.RestoreResponse(fields, options)
+		return restoreHTTPResponse(fields, options)
 	case "shell":
-		return command.Restore(fields, options)
+		return restoreCommand(fields, options)
 	case "github.graphql":
 		if options.GitHub == nil {
 			return nil, errors.New("github capability is disabled by host")
 		}
-		return api.ToValue(fields, options.Limits.DataBytes)
+		return ToValue(fields, options.Limits.DataBytes)
 	case "linear.graphql":
 		if options.Linear == nil {
 			return nil, errors.New("linear capability is disabled by host")
 		}
-		return api.ToValue(fields, options.Limits.DataBytes)
+		return ToValue(fields, options.Limits.DataBytes)
 	default:
 		return nil, errors.New("unknown recorded capability")
 	}

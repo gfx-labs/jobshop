@@ -11,7 +11,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -97,7 +96,7 @@ func (c *Controller) journalSearch(ctx context.Context, sc scope, p rpc.JournalS
 	if err := c.requireGrant(sc, grantJournalSearch, "journal search"); err != nil {
 		return nil, err
 	}
-	cl := ship.Client(c.config())
+	cl := journal.NewClient(c.config())
 	if cl == nil {
 		return nil, errNoVictoriaLogs
 	}
@@ -120,7 +119,7 @@ func (c *Controller) journalBackfill(ctx context.Context, sc scope, p rpc.Journa
 	if !sc.admin {
 		return nil, forbidden("journal backfill needs the admin socket")
 	}
-	cl := ship.Client(c.config())
+	cl := journal.NewClient(c.config())
 	if cl == nil {
 		return nil, errNoVictoriaLogs
 	}
@@ -177,7 +176,7 @@ func (c *Controller) maybeCompressJournals(_ context.Context, passCfg *config.Co
 	c.compressor().Maybe(passCfg.Journal.Compress)
 }
 
-// compressHost is the controller as compress.Host.
+// compressHost is the controller as journal.CompressHost.
 type compressHost struct{ journalHost }
 
 func (h compressHost) Go(f func())              { h.c.wg.Go(f) }

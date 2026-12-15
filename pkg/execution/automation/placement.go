@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 	"go.starlark.net/starlark"
 )
 
@@ -65,7 +64,7 @@ func stringList(kind, name string, list *starlark.List) ([]string, error) {
 // workflow step's placement. Resource names are checked against the
 // configuration by the controller.
 func parsePlacement(d *starlark.Dict, limit int) (*ActionPlacement, error) {
-	data, err := api.FromValue(d, limit)
+	data, err := FromValue(d, limit)
 	if err != nil {
 		return nil, fmt.Errorf("start_step: placement: %w", err)
 	}

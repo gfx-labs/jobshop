@@ -20,35 +20,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/command"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/github"
-	automationhttp "github.com/gfx-labs/jobshop/pkg/execution/automation/http"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/jev"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/linear"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/tickets"
 	starlarkjson "go.starlark.net/lib/json"
 	starlarktime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
 )
-
-// Limits are host ceilings. Zero values select bounded defaults.
-type Limits = api.Limits
-
-// Credential is host-owned and never made available as a script value.
-type Credential = api.Credential
-
-// JevOptions names a full Decisions endpoint, not a service base URL.
-type JevOptions = api.JevOptions
-
-// Options grants host capabilities. Shell runs as the controller OS user and is
-// not an agent sandbox. HTTP permits private networks unless HTTPOrigins limits it.
-type Options = api.Options
-
-// Decision is local audit evidence, not authorization for privileged work.
-type Decision = api.Decision
 
 // Result separates host-owned metadata and effects from arbitrary callback output.
 type Result struct {
@@ -96,10 +73,10 @@ type invocation struct {
 }
 
 func (inv *invocation) Context() context.Context { return inv.ctx }
-func (inv *invocation) Options() api.Options     { return inv.engine.options }
+func (inv *invocation) Options() Options         { return inv.engine.options }
 func (inv *invocation) MarkStarted()             { inv.externalStarted = true }
 func (inv *invocation) MarkCompleted()           { inv.externalCompleted = true }
-func (inv *invocation) RecordDecision(decision api.Decision) {
+func (inv *invocation) RecordDecision(decision Decision) {
 	inv.decisions = append(inv.decisions, decision)
 }
 
@@ -149,7 +126,7 @@ func defaults(o Options) (Options, error) {
 		cred.Secrets = slices.Clone(cred.Secrets)
 		cred.Headers, cred.Origins = headers, slices.Clone(cred.Origins)
 		for _, origin := range cred.Origins {
-			if _, err := automationhttp.ParseOrigin(origin); err != nil {
+			if _, err := parseHTTPOrigin(origin); err != nil {
 				return o, fmt.Errorf("credential %q: invalid origin", name)
 			}
 		}
@@ -157,7 +134,7 @@ func defaults(o Options) (Options, error) {
 	}
 	o.Auth = auth
 	for _, origin := range o.HTTPOrigins {
-		if _, err := automationhttp.ParseOrigin(origin); err != nil {
+		if _, err := parseHTTPOrigin(origin); err != nil {
 			return o, errors.New("invalid HTTP origin")
 		}
 	}
@@ -168,7 +145,7 @@ func defaults(o Options) (Options, error) {
 		o.HTTP = &client
 	}
 	if o.Jev.Enabled {
-		if _, err := automationhttp.RequestURL(o.Jev.Endpoint); err != nil || strings.TrimSpace(o.Jev.APIKey) == "" {
+		if _, err := httpRequestURL(o.Jev.Endpoint); err != nil || strings.TrimSpace(o.Jev.APIKey) == "" {
 			return o, errors.New("enabled Jev requires a valid endpoint and API key")
 		}
 		if o.Jev.Model == "" {
@@ -368,7 +345,7 @@ func (e *Engine) StepFunction(entry string) (*starlark.Function, error) {
 // shell runs through exec (the step's sandbox). Calls are journaled through
 // Observe like a callback's, but never replayed: a retry reruns the whole
 // function.
-func (e *Engine) Step(ctx context.Context, entry string, timeout time.Duration, exec api.Exec, args ...any) (Result, error) {
+func (e *Engine) Step(ctx context.Context, entry string, timeout time.Duration, exec Exec, args ...any) (Result, error) {
 	fn, err := e.StepFunction(entry)
 	if err != nil {
 		return Result{}, err
@@ -421,7 +398,7 @@ func (e *Engine) invoke(ctx context.Context, entry string, fn *starlark.Function
 	thread := e.thread(ctx, inv)
 	stop := context.AfterFunc(ctx, func() { thread.Cancel("hook invocation cancelled") })
 	defer stop()
-	values, err := api.Arguments(args, e.options.Limits.DataBytes)
+	values, err := Arguments(args, e.options.Limits.DataBytes)
 	if err != nil {
 		return Result{}, fmt.Errorf("hook %s %w", entry, err)
 	}
@@ -546,26 +523,26 @@ func predeclared() starlark.StringDict {
 		"create_ticket": starlark.NewBuiltin("create_ticket", constructAction),
 		"comment":       starlark.NewBuiltin("comment", constructAction),
 		"http": starlarkstruct.FromStringDict(starlark.String("http"), starlark.StringDict{
-			"get":  capability("http.get", automationhttp.Call),
-			"post": capability("http.post", automationhttp.Call),
+			"get":  capability("http.get", httpCall),
+			"post": capability("http.post", httpCall),
 		}),
 		"github": starlarkstruct.FromStringDict(starlark.String("github"), starlark.StringDict{
-			"get":     capability("github.get", github.Call),
-			"post":    capability("github.post", github.Call),
-			"patch":   capability("github.patch", github.Call),
-			"put":     capability("github.put", github.Call),
-			"delete":  capability("github.delete", github.Call),
-			"graphql": capability("github.graphql", github.GraphQL),
+			"get":     capability("github.get", githubCall),
+			"post":    capability("github.post", githubCall),
+			"patch":   capability("github.patch", githubCall),
+			"put":     capability("github.put", githubCall),
+			"delete":  capability("github.delete", githubCall),
+			"graphql": capability("github.graphql", githubGraphQL),
 		}),
 		"linear": starlarkstruct.FromStringDict(starlark.String("linear"), starlark.StringDict{
-			"graphql": capability("linear.graphql", linear.GraphQL),
+			"graphql": capability("linear.graphql", linearGraphQL),
 		}),
-		"shell":    capability("shell", command.Call),
-		"tickets":  capability("tickets", tickets.Call),
-		"runs":     capability("runs", tickets.Call),
-		"sessions": capability("sessions", tickets.Call),
+		"shell":    capability("shell", commandCall),
+		"tickets":  capability("tickets", ticketsCall),
+		"runs":     capability("runs", ticketsCall),
+		"sessions": capability("sessions", ticketsCall),
 		"json":     starlarkjson.Module,
 		"time":     starlarktime.Module,
-		"jev":      capability("jev", jev.Call),
+		"jev":      capability("jev", jevCall),
 	}
 }

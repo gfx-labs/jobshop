@@ -14,7 +14,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/configwatch"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
@@ -65,7 +64,7 @@ type Reloader struct {
 	Root          config.Root
 	Log           *slog.Logger
 	Now           func() time.Time
-	Watch         *configwatch.State
+	Watch         *WatchState
 	Scheduler     *scaleplan.Scheduler
 	Events        *eventstream.Hub
 	SetResources  func(context.Context, domain.ResourceConfig) error

@@ -9,7 +9,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
+	"github.com/gfx-labs/jobshop/pkg/execution/automation"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	packcue "github.com/gfx-labs/jobshop/pkg/pack/cue"
 )
@@ -80,8 +80,8 @@ func (e Executor) script(ctx context.Context, cfg *config.Config, t domain.Ticke
 // scriptExec runs a step function's shell calls: in the pool's sandbox
 // when it has one, with the step worktree (or pool dir) as the default
 // cwd, and the same environment as a command step.
-func (e Executor) scriptExec(cfg *config.Config, t domain.Ticket, pl Place, attemptKey string) api.Exec {
-	return func(ctx context.Context, req api.ExecRequest) (int, error) {
+func (e Executor) scriptExec(cfg *config.Config, t domain.Ticket, pl Place, attemptKey string) automation.Exec {
+	return func(ctx context.Context, req automation.ExecRequest) (int, error) {
 		dir := pl.Dir
 		if req.Dir != "" {
 			dir = req.Dir

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -333,19 +335,49 @@ func TestHookLimitsAndDiagnostics(t *testing.T) {
 	}
 }
 
-// TestProcessHelper counts real external effects for cross-capability replay.
+// TestProcessHelper is a real child process used to exercise shell boundaries
+// and cross-capability replay.
 func TestProcessHelper(_ *testing.T) {
-	if os.Getenv("AUTOMATION_TEST_PROCESS") != "count" {
-		return
+	switch os.Getenv("AUTOMATION_TEST_PROCESS") {
+	case "count":
+		file, err := os.OpenFile(os.Getenv("AUTOMATION_TEST_FILE"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = file.WriteString("executed\n")
+		_ = file.Close()
+		fmt.Print("counted")
+		os.Exit(0)
+	case "echo":
+		cwd, err := os.Getwd()
+		if err != nil {
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"cwd": cwd, "env": os.Getenv("HOOK_VALUE"), "args": os.Args[len(os.Args)-1]})
+		os.Exit(7)
+	case "large":
+		fmt.Print(strings.Repeat("x", 100))
+		os.Exit(0)
+	case "wait":
+		executable, err := os.Executable()
+		if err != nil {
+			os.Exit(2)
+		}
+		child := exec.Command(executable, "-test.run=^TestProcessHelper$")
+		child.Env = append(os.Environ(), "AUTOMATION_TEST_PROCESS=child")
+		if err := child.Run(); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	case "child":
+		conn, err := net.Dial("tcp", os.Getenv("AUTOMATION_TEST_ADDRESS"))
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = conn.Write([]byte("ready"))
+		_, _ = io.Copy(io.Discard, conn)
+		os.Exit(0)
 	}
-	file, err := os.OpenFile(os.Getenv("AUTOMATION_TEST_FILE"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		os.Exit(2)
-	}
-	_, _ = file.WriteString("executed\n")
-	_ = file.Close()
-	fmt.Print("counted")
-	os.Exit(0)
 }
 
 func TestStartStepAgentFields(t *testing.T) {

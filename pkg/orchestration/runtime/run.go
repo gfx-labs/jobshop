@@ -18,9 +18,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/configwatch"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/housekeeping"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/logctx"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
@@ -48,7 +45,7 @@ type Environment struct {
 type Server struct {
 	Started            time.Time
 	Group              *sync.WaitGroup
-	Watch              *configwatch.State
+	Watch              *WatchState
 	Config             func() *config.Config
 	LoadScale          func()
 	StartGroups        func(*config.Config)
@@ -88,7 +85,7 @@ func Run(ctx context.Context, root config.Root, opt Options, host Host) error {
 		return err
 	}
 	opt.defaults()
-	unlock, err := bootstrap.Lock(root.Lock())
+	unlock, err := Lock(root.Lock())
 	if err != nil {
 		return err
 	}
@@ -142,7 +139,7 @@ func Run(ctx context.Context, root config.Root, opt Options, host Host) error {
 }
 
 func (c *service) serve() error {
-	admin, err := bootstrap.Listen(c.root.AdminSocket())
+	admin, err := Listen(c.root.AdminSocket())
 	if err != nil {
 		return err
 	}
@@ -158,7 +155,7 @@ func (c *service) serve() error {
 	}
 	// A requested pass runs housekeeping synchronously instead (JOB-197).
 	if c.opt.Pass == nil {
-		c.Group.Go(func() { housekeeping.Pump(c.Context, c.opt.Clock, c.Housekeeping) })
+		c.Group.Go(func() { PumpHousekeeping(c.Context, c.opt.Clock, c.Housekeeping) })
 	}
 	c.StartAdmin(admin)
 	if err = c.serveMetrics(); err == nil {

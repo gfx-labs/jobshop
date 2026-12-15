@@ -14,7 +14,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
-	"github.com/gfx-labs/jobshop/pkg/execution/automation/api"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -331,7 +330,7 @@ func hookNow(ctx context.Context) time.Time {
 }
 
 // hookTickets serves tickets(), runs() and sessions().
-func hookTickets(ctx context.Context, q api.TicketQuery) ([]any, error) {
+func hookTickets(ctx context.Context, q automation.TicketQuery) ([]any, error) {
 	trace, ok := ctx.Value(hookCallContextKey{}).(hookCallContext)
 	if !ok {
 		return nil, errors.New("capability call has no durable invocation")
@@ -367,7 +366,7 @@ const (
 // unique per attempt. An earlier attempt of the same step still marked
 // running was cut short by a restart; it is marked interrupted, and its
 // calls stay as they were (UNKNOWN when they had started).
-func (c *Engine) StepAttempt(ctx context.Context, key string, p *Program, entry string, timeout time.Duration, exec api.Exec, run *Run, step *Step) (automation.Result, error) {
+func (c *Engine) StepAttempt(ctx context.Context, key string, p *Program, entry string, timeout time.Duration, exec automation.Exec, run *Run, step *Step) (automation.Result, error) {
 	col, err := c.store.Collection(ctx, hookInvocations)
 	if err != nil {
 		return automation.Result{}, err
