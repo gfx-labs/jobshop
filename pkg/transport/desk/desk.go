@@ -313,6 +313,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/artifacts/{id}/files/{name}", s.artifactFile)
 	mux.HandleFunc("POST /api/artifacts/{id}/ack", s.json(s.artifactAck))
 	mux.HandleFunc("GET /api/overview", s.json(s.overview))
+	mux.HandleFunc("GET /api/status", s.json(s.status))
 	mux.HandleFunc("GET /api/live", s.live)
 	mux.HandleFunc("GET /api/trace/{ref}", s.json(s.traceView))
 	mux.HandleFunc("GET /api/system", s.json(s.systemView))

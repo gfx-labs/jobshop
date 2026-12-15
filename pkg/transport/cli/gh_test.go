@@ -140,6 +140,8 @@ type fakeController struct {
 	intake *rpc.LinearIntakeResult
 	// teams answers linear.teams.
 	teams []string
+	// status answers status.summary; nil is method not found.
+	status *rpc.StatusSummary
 }
 
 func (f *fakeController) serve(t *testing.T) string {
@@ -192,6 +194,10 @@ func (f *fakeController) serve(t *testing.T) string {
 				case rpc.MethodLinearIntake:
 					if f.intake != nil {
 						return *f.intake, nil
+					}
+				case rpc.MethodStatusSummary:
+					if f.status != nil {
+						return *f.status, nil
 					}
 				case rpc.MethodLinearTeams:
 					return rpc.LinearTeamsResult{Teams: f.teams}, nil

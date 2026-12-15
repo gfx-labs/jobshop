@@ -463,6 +463,11 @@ Commands:
     tick_seconds, steps (seconds per step), p95_seconds and samples over the
     last 60 passes. Any session or the admin socket may read it.
 
+  status [flags]
+    Work summary: targets, runs in flight, blocked tickets, PRs merged in the
+    last 7 days, decisions waiting. Not jobshop system status, which prints
+    supervisor pass timings (admin, or pool grant attention).
+
   whoami [flags]
     Show the caller's scope.
 
@@ -4661,6 +4666,28 @@ Flags:
                          ($JOBSHOP_ROOT).
       --socket=STRING    Socket to talk to. Defaults to the session CLI socket,
                          else the root's admin socket ($JOBSHOP_SOCKET).
+```
+
+## jobshop status
+
+```
+Usage: jobshop status [flags]
+
+Work summary: targets, runs in flight, blocked tickets, PRs merged in the last 7
+days, decisions waiting. Not jobshop system status, which prints supervisor pass
+timings (admin, or pool grant attention).
+
+Flags:
+  -h, --help             Show context-sensitive help.
+      --root=STRING      Jobshop root directory (holds jobshop.yaml,
+                         the database, sockets and sessions). Default:
+                         nearest ancestor of the cwd containing jobshop.yaml
+                         ($JOBSHOP_ROOT).
+      --socket=STRING    Socket to talk to. Defaults to the session CLI socket,
+                         else the root's admin socket ($JOBSHOP_SOCKET).
+
+      --json             Print the status.summary result as JSON, the same body
+                         as Desk's GET /api/status.
 ```
 
 ## jobshop whoami
