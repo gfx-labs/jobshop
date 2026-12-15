@@ -239,14 +239,11 @@ func (c *Controller) artifactAck(ctx context.Context, sc scope, p rpc.ArtifactAc
 	return artifacts.View(t, am), nil
 }
 
-// artifactPruneEvery spaces attachment prunes; retention is days.
-const artifactPruneEvery = time.Hour
-
 // pruneArtifacts deletes attachments of artifacts acked longer than
 // artifacts.retention ago and marks their files pruned. The ticket stays.
 func (c *Controller) pruneArtifacts(ctx context.Context, cfg *config.Config) {
-	now, due := c.pruneDue(&c.artifactsPrunedAt, artifactPruneEvery)
-	if !due {
+	now := c.now()
+	if !c.cleanup.ArtifactsDue(now) {
 		return
 	}
 	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.RetentionDuration()))

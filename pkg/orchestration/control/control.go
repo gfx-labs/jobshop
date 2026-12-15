@@ -157,17 +157,9 @@ type Controller struct {
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
 	outages outage.Tracker
-	// inboxPrunedAt is the last inbox prune (#321); housekeeping-only state.
-	inboxPrunedAt time.Time
-	// syncPrunedAt is the last guard/desk handler journal prune.
-	syncPrunedAt time.Time
-	// artifactsPrunedAt is the last attachment prune (#508); housekeeping-only state.
-	artifactsPrunedAt time.Time
-	// learnExpiredAt is the last automatic learning expiry (JOB-220);
-	// housekeeping-only state. learnRefs reads the text of open issues and
-	// PRs of repos for it; nil means GitHub.
-	learnExpiredAt time.Time
-	learnRefs      func(ctx context.Context, cfg *config.Config, repos []string) ([]string, error)
+	cleanup housekeeping.Schedule
+	// learnRefs reads open issues and PRs for learning expiry. Nil means GitHub.
+	learnRefs func(ctx context.Context, cfg *config.Config, repos []string) ([]string, error)
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
@@ -561,29 +553,22 @@ func (c *Controller) tick() {
 	c.step(ctx, "sweep_linear_agent_sessions", func(ctx context.Context) { c.sweepLinearAgentSessions(ctx, cfg, false) })
 }
 
-// inboxPruneEvery spaces inbox prunes; retention is days, so the 50ms
-// tick would only add writes.
-const inboxPruneEvery = time.Hour
-
 // pruneInbox deletes terminal inbox items older than ingest.retention.
 func (c *Controller) pruneInbox(ctx context.Context, cfg *config.Config) {
-	now, due := c.pruneDue(&c.inboxPrunedAt, inboxPruneEvery)
-	if !due {
+	now := c.now()
+	if !c.cleanup.InboxDue(now) {
 		return
 	}
 	n, err := ingest.InboxPrune(ctx, c.store, now.Add(-cfg.Ingest.RetentionDuration()))
 	c.logPrune(ctx, "inbox prune", "inbox pruned", "items", n, err)
 }
 
-// writeKeyPruneEvery spaces write key prunes; retention is hours.
-const writeKeyPruneEvery = 10 * time.Minute
-
 // pruneWriteKeys deletes write keys older than write_keys.retention,
 // done or pending (#415). A pending key's retry then checks the remote
 // key or marker instead of the local row.
 func (c *Controller) pruneWriteKeys(ctx context.Context, cfg *config.Config) {
-	now, due := c.pruneDue(&c.writeKeysPrunedAt, writeKeyPruneEvery)
-	if !due {
+	now := c.now()
+	if !c.cleanup.WriteKeysDue(now) {
 		return
 	}
 	n, err := writekey.Prune(ctx, c.store, now.Add(-cfg.WriteKeys.RetentionDuration()))

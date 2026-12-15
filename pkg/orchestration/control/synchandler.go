@@ -14,10 +14,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// syncPruneEvery spaces sync journal prunes; syncRetention is how long a
-// guard or desk handler's journal stays for automation show.
+// syncRetention is how long a guard or desk handler's journal stays for automation show.
 const (
-	syncPruneEvery = time.Hour
 	syncRetention  = 72 * time.Hour
 	syncPruneBatch = 500
 )
@@ -97,8 +95,8 @@ func (c *Controller) runDeskHandler(ctx context.Context, cfg *config.Config, nam
 
 // pruneSync deletes old guard and desk handler journals.
 func (c *Controller) pruneSync(ctx context.Context, _ *config.Config) {
-	now, due := c.pruneDue(&c.syncPrunedAt, syncPruneEvery)
-	if !due {
+	now := c.now()
+	if !c.cleanup.SyncDue(now) {
 		return
 	}
 	n, err := c.hooks().PruneSync(ctx, now.Add(-syncRetention), syncPruneBatch)
