@@ -14,27 +14,30 @@ import (
 )
 
 func (c *Controller) hooks() *hooksvc.Service {
-	return c.services.hooks.get(func() *hooksvc.Service {
-		// Remember runs at startup, before the tracker and inbox are ready.
-		tickets := hookTickets{c.store, func(ctx context.Context, name string) (int, error) {
-			return c.triggerEngine().OpenCount(ctx, name)
-		}}
-		return hooksvc.New(tickets, hooksvc.Deps{
-			Live: c.liveHooks,
-			Dir:  c.root.Dir, Log: c.log, Now: c.now, After: c.after,
-			Context: func() context.Context { return c.ctx }, Go: c.wg.Go,
-			Exe: c.hostExe, Cgroup: c.cgroups.Pool,
-			GitHubForRepo: c.githubForRepo, GitHubFor: c.githubFor, LinearFor: c.linearFor,
-			Eval: func(ctx context.Context, cfg *config.Config, name string, tr config.Trigger) (triggers.State, error) {
-				return c.triggerEngine().Eval(ctx, cfg, name, tr)
-			},
-			HoldChat: c.holdChat, WakePass: c.wakePass,
-			RunMu: &c.runMu, PrepareRun: c.prepareHookRun, WriteRunFields: c.writeRunFields,
-			SetRunState: c.setRunState, RecordRunFinding: c.recordRunFinding,
-			WakeRun:      func(id string) { c.waits.Subjects(workflow.RunSubject(id)) },
-			RemoveRunDir: c.removeRunDir, RunChanged: c.runChanged,
-		})
+	return c.services.hooks.get(func() *hooksvc.Service { return newHookService(c) })
+}
+
+func newHookService(c *Controller) *hooksvc.Service {
+	// Remember runs at startup, before the tracker and inbox are ready.
+	tickets := hookTickets{c.store, func(ctx context.Context, name string) (int, error) {
+		return c.triggerEngine().OpenCount(ctx, name)
+	}}
+	return hooksvc.New(tickets, hooksvc.Deps{
+		Live: c.liveHooks,
+		Dir:  c.root.Dir, Log: c.log, Now: c.now, After: c.after,
+		Context: func() context.Context { return c.ctx }, Go: c.wg.Go,
+		Exe: c.hostExe, Cgroup: c.cgroups.Pool,
+		GitHubForRepo: c.githubForRepo, GitHubFor: c.githubFor, LinearFor: c.linearFor,
+		Eval: func(ctx context.Context, cfg *config.Config, name string, tr config.Trigger) (triggers.State, error) {
+			return c.triggerEngine().Eval(ctx, cfg, name, tr)
+		},
+		HoldChat: c.holdChat, WakePass: c.wakePass,
+		RunMu: &c.runMu, PrepareRun: c.prepareHookRun, WriteRunFields: c.writeRunFields,
+		SetRunState: c.setRunState, RecordRunFinding: c.recordRunFinding,
+		WakeRun:      func(id string) { c.waits.Subjects(workflow.RunSubject(id)) },
+		RemoveRunDir: c.removeRunDir, RunChanged: c.runChanged,
 	})
+
 }
 
 // Hook starts use the same intake, title and graph construction as explicit starts.
