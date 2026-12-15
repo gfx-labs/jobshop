@@ -1,15 +1,12 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // TestRedactRules (#578): a config rule is caught, disabled_rules turns
@@ -50,11 +47,8 @@ func TestRedactRules(t *testing.T) {
 // TestRedactNotInPacks: redact is host-only, like identities.
 func TestRedactNotInPacks(t *testing.T) {
 	dir := t.TempDir()
-	pk := filepath.Join(dir, "pk")
-	require.NoError(t, os.MkdirAll(pk, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pk, pack.FileName), []byte("redact:\n  disabled_rules: [generic-api-key]\n"), 0o600))
+	writePack(t, dir, `redact: disabled_rules: ["generic-api-key"]`, "")
 	cfgPath := filepath.Join(dir, FileName)
-	require.NoError(t, os.WriteFile(cfgPath, []byte("packs:\n  - path: pk\n"), 0o600))
 	_, err := LoadFile(cfgPath)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redact")

@@ -33,7 +33,7 @@ type lastGoodMetadata struct {
 	HookDigests map[string]string `yaml:"hook_digests"`
 }
 
-// SaveLastGood writes c (merged, no packs list) to path atomically.
+// SaveLastGood writes c (merged, with no pack selector) to path atomically.
 func SaveLastGood(path string, c *Config) error {
 	metadata := &lastGoodMetadata{Version: 1, Instances: append([]pack.Instance{}, c.Instances...), HookDigests: c.HookDigests}
 	if err := validateLastGoodMetadata(c, metadata); err != nil {
@@ -41,7 +41,6 @@ func SaveLastGood(path string, c *Config) error {
 	}
 	cc := *c
 	cc.Pack = ""
-	cc.Packs = nil
 	merged, err := yaml.Marshal(&cc)
 	if err != nil {
 		return err

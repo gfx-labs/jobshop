@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,13 +52,18 @@ func TestRuleMatch(t *testing.T) {
 // host rule's name.
 func TestPromptRulesMerge(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"p1/pack.yaml":   "pools:\n  dev:\n    agent: a\n    dir: /tmp\nprompt_rules:\n  - name: p1-rule\n    file: rules/p1.md\n    at: system\n",
-		"p1/rules/p1.md": "from p1 ${x}\n",
-		"p2/pack.yaml":   "prompt_rules:\n  - name: p2-rule\n    text: from p2\n    match: {pools: [dev]}\n",
-		"rules/host.md":  "host file\n",
-		FileName:         hostBase + "packs:\n  - path: p1\n  - path: p2\nprompt_rules:\n  - name: global\n    text: never push to master\n  - name: from-file\n    file: rules/host.md\n    at: before\n",
-	})
+	writeFiles(t, dir, map[string]string{"p1/rules/p1.md": "from p1 ${x}\n", "rules/host.md": "host file\n"})
+	const source = `
+packs: p1: {
+ path: "p1"
+ prefix: ""
+ pools: dev: {agent: "a", dir: "/tmp"}
+ prompt_rules: [{name: "p1-rule", file: "rules/p1.md", at: "system"}]
+}
+packs: p2: {path: ".", prefix: "", prompt_rules: [{name: "p2-rule", text: "from p2", match: pools: ["dev"]}]}
+`
+	const host = "prompt_rules:\n  - name: global\n    text: never push to master\n  - name: from-file\n    file: rules/host.md\n    at: before\n"
+	writePack(t, dir, source, host)
 	c, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err)
 	var names []string
@@ -69,13 +75,11 @@ func TestPromptRulesMerge(t *testing.T) {
 	assert.Equal(t, RuleSystem, c.PromptRules[0].At)
 	assert.Equal(t, RuleTurn, c.PromptRules[1].At, "default at")
 	assert.Equal(t, "host file\n", c.PromptRules[3].Text)
-	assert.Equal(t, []string{filepath.Join(dir, "p2", pack.FileName)}, c.Sources["prompt_rules.p2-rule"])
+	assert.Equal(t, []string{filepath.Join(dir, pack.FileName)}, c.Sources["prompt_rules.p2-rule"])
 	assert.Equal(t, []string{"p1"}, c.PoolPacks("dev"))
 
 	// A pack rule cannot take a host rule's name (and so cannot replace it).
-	writeFiles(t, dir, map[string]string{
-		"p2/pack.yaml": "prompt_rules:\n  - name: global\n    text: overridden\n",
-	})
+	writePack(t, dir, strings.Replace(source, `name: "p2-rule"`, `name: "global"`, 1), host)
 	_, err = LoadFile(filepath.Join(dir, FileName))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "duplicate name")
@@ -86,10 +90,16 @@ func TestPromptRulesMerge(t *testing.T) {
 // copies do not collide and each matches its own pools.
 func TestPromptRulesPrefix(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"gh/pack.yaml": "pools:\n  dev:\n    agent: a\n    dir: /tmp\nprompt_rules:\n  - name: dev-rule\n    text: x\n    match: {pools: [dev, other]}\n",
-		FileName:       hostBase + "packs:\n  - path: gh\n  - path: gh\n    prefix: gz-\n",
-	})
+	writePack(t, dir, `
+#Pack: {
+ path: "."
+ prefix?: string
+ pools: dev: {agent: "a", dir: "/tmp"}
+ prompt_rules: [{name: "dev-rule", text: "x", match: pools: ["dev", "other"]}]
+}
+packs: gh: #Pack & {prefix: ""}
+packs: gz: #Pack
+`, "")
 	c, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err)
 	require.Len(t, c.PromptRules, 2)

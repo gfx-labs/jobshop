@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // TestSandboxProfiles: system mounts and env come from config (#625).
@@ -75,18 +74,12 @@ func TestSandboxNoROWarns(t *testing.T) {
 // profile and the references to it are renamed together.
 func TestPackSandboxProfile(t *testing.T) {
 	dir := t.TempDir()
-	pk := filepath.Join(dir, "pk")
-	require.NoError(t, os.MkdirAll(pk, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(pk, packpkg.FileName), []byte(`sandbox_profiles:
-  sys: {ro: [/usr/lib]}
-pools:
-  dev: {agent: fake, dir: /tmp, sandbox: {backend: bubblewrap, profiles: [sys]}}
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(`projects: {js: {}}
-agents: {fake: {command: /bin/true}}
-packs:
-  - {path: pk, prefix: x-}
-`), 0o600))
+	writeConfigPack(t, dir, `packs: x: {
+ path: "."
+ sandbox_profiles: sys: ro: ["/usr/lib"]
+ pools: dev: {agent: "fake", dir: "/tmp", sandbox: {backend: "bubblewrap", profiles: ["sys"]}}
+}`, "")
+
 	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
 	require.NoError(t, err)
 	assert.Contains(t, c.SandboxProfiles, "x-sys")

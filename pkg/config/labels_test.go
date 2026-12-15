@@ -12,7 +12,7 @@ import (
 // pool's instead of replacing them, and a packs entry gives its pools
 // instance:<name> and pack:<pack> from its prefix.
 func TestPoolLabels(t *testing.T) {
-	c := loadFixture(t, "packs:\n  - path: gh\n    vars: "+ghVars+"\n  - path: gh\n    prefix: gz-\n    vars: {repo: acme/gizmo, checkout: /src/gizmo, agent: a, tracker: github}\n"+
+	c := loadFixture(t, ghInstance+"\n"+gizmoInstance,
 		"pools:\n  gz-dev: {labels: [review, sonnet]}\n  own: {agent: a, dir: /tmp, labels: [solo]}\n")
 	assert.Equal(t, []string{"instance:gh", "pack:gh"}, c.Pools["dev"].Labels, "no prefix: instance is the pack")
 	assert.Equal(t, []string{"instance:gz", "pack:gh", "review", "sonnet"}, c.Pools["gz-dev"].Labels, "host adds to the pack's")

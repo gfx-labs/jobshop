@@ -63,10 +63,13 @@ func TestLinkedConfigPacks(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 	}
 	write(filepath.Join(root, "jobshop.module.yaml"), "agents:\n  a:\n    command: x\n")
-	write(filepath.Join(repo, "packs/p/pack.yaml"), "pools:\n  dev:\n    agent: a\n    dir: /w\n    prompt_file: dev.md\n")
+	write(filepath.Join(repo, "cue.mod/module.cue"), "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n")
 	write(filepath.Join(repo, "packs/p/dev.md"), "do work")
-	write(filepath.Join(repo, "jobshop.yaml"), "include: [jobshop.module.yaml]\npack: pack.yaml\n")
-	write(filepath.Join(repo, "pack.yaml"), "projects:\n  js: {}\npacks:\n  - path: packs/p\n")
+	write(filepath.Join(repo, "jobshop.yaml"), "include: [jobshop.module.yaml]\npack: pack.cue\n")
+	write(filepath.Join(repo, "pack.cue"), `package city
+projects: js: {}
+packs: p: {path: "packs/p", prefix: "", pools: dev: {agent: "a", dir: "/w", prompt_file: "dev.md"}}
+`)
 	require.NoError(t, os.Symlink(filepath.Join(repo, "jobshop.yaml"), filepath.Join(root, "jobshop.yaml")))
 	// The include is beside the link, so the checkout copy cannot load it.
 	write(filepath.Join(root, "jobshop.module.yaml"), "agents:\n  a:\n    command: x\n")

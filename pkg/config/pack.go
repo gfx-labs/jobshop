@@ -11,8 +11,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
-// packFile is the schema of pack.yaml: the mergeable jobshop.yaml sections,
-// plus defaults for the pack's vars and the base packs it extends.
+// packFile is the schema of the mergeable work sections exported by CUE.
 type packFile struct {
 	Agents      map[string]Agent    `yaml:"agents"`
 	Pools       map[string]Pool     `yaml:"pools"`
@@ -71,20 +70,19 @@ func lateVars() map[string]any {
 
 func packOptions() pack.Options {
 	return pack.Options{
-		CheckLayer:       checkPackLayer,
-		LateVars:         lateVars(),
-		EscalationVars:   EscalationVars,
-		StepTemplateKeys: templateKeys,
+		CheckLayer:     checkPackLayer,
+		LateVars:       lateVars(),
+		EscalationVars: EscalationVars,
 	}
 }
 
 // LoadFile resolves the service file's root pack and its reusable packs.
-// Children merge in list order, then the root pack, then service overrides.
+// Named instances merge in name order, then the root pack, then service overrides.
 func LoadFile(path string) (*Config, error) {
 	return LoadFileWith(path, nil)
 }
 
-// LoadFileWith is LoadFile with pack and packs[].path passed through
+// LoadFileWith is LoadFile with the root pack path passed through
 // rewrite (nil keeps them). `jobshop config check` uses it to load
 // the host's config against another checkout's packs before a deploy
 // switches to it (#261).
@@ -128,7 +126,6 @@ func parseFile(path string, b []byte, rewrite func(string) string) (*Config, err
 		return nil, res.Blame(err)
 	}
 	c.Pack = res.Pack
-	c.Packs = res.Packs
 	c.Instances = res.Instances
 	c.addInstanceLabels()
 	// Label rules match the instance labels just added, so the merged

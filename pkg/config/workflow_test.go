@@ -2,7 +2,6 @@ package config
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,50 +12,106 @@ import (
 
 // designPack is the three example workflows from docs/plan.md section 6,
 // "Runs and workflows", with the pools they name.
-const designPack = `pools:
-  dev: {agent: a, dir: /w}
-  plan: {agent: a, dir: /w}
-  refinery: {agent: a, dir: /w}
-workflows:
-  pr-work:
-    vars: [issue]
-    issue: issue
-    repo: acme/widget
-    escalate_pool: plan
-    steps:
-      - {id: implement, pool: dev, retries: 3, prompt_file: prompts/implement.md,
-         title: "Implement #{{.issue}}"}
-      - {id: review-merge, pool: refinery, retries: 2, prompt_file: prompts/merge.md,
-         title: "Review and merge PR for #{{.issue}}"}
-      - {id: post-merge, pool: refinery, retries: 2, prompt_file: prompts/post-merge.md,
-         title: "Check master CI and self-deploy for #{{.issue}}"}
-  ci-repair:
-    vars: [sha]
-    escalate_pool: plan
-    steps:
-      - {id: fix, pool: dev, retries: 2, prompt_file: prompts/ci-fix.md,
-         title: "Fix red master CI at {{.sha}}"}
-      - {id: merge, pool: refinery, retries: 2, prompt_file: prompts/merge.md,
-         title: "Merge CI fix for {{.sha}}"}
-  blocker-check:
-    vars: [ticket, issue]
-    issue: issue
-    repo: acme/widget
-    escalate_pool: plan
-    steps:
-      - {id: assess, pool: plan, retries: 1, prompt_file: prompts/blocker.md,
-         title: "Re-check blocker on {{.ticket}}"}
-`
+const designPack = `{
+  "pools": {
+    "dev": {
+      "agent": "a",
+      "dir": "/w"
+    },
+    "plan": {
+      "agent": "a",
+      "dir": "/w"
+    },
+    "refinery": {
+      "agent": "a",
+      "dir": "/w"
+    }
+  },
+  "workflows": {
+    "pr-work": {
+      "vars": [
+        "issue"
+      ],
+      "issue": "issue",
+      "repo": "acme/widget",
+      "escalate_pool": "plan",
+      "steps": [
+        {
+          "id": "implement",
+          "pool": "dev",
+          "retries": 3,
+          "prompt_file": "prompts/implement.md",
+          "title": "Implement #{{.issue}}"
+        },
+        {
+          "id": "review-merge",
+          "pool": "refinery",
+          "retries": 2,
+          "prompt_file": "prompts/merge.md",
+          "title": "Review and merge PR for #{{.issue}}"
+        },
+        {
+          "id": "post-merge",
+          "pool": "refinery",
+          "retries": 2,
+          "prompt_file": "prompts/post-merge.md",
+          "title": "Check master CI and self-deploy for #{{.issue}}"
+        }
+      ]
+    },
+    "ci-repair": {
+      "vars": [
+        "sha"
+      ],
+      "escalate_pool": "plan",
+      "steps": [
+        {
+          "id": "fix",
+          "pool": "dev",
+          "retries": 2,
+          "prompt_file": "prompts/ci-fix.md",
+          "title": "Fix red master CI at {{.sha}}"
+        },
+        {
+          "id": "merge",
+          "pool": "refinery",
+          "retries": 2,
+          "prompt_file": "prompts/merge.md",
+          "title": "Merge CI fix for {{.sha}}"
+        }
+      ]
+    },
+    "blocker-check": {
+      "vars": [
+        "ticket",
+        "issue"
+      ],
+      "issue": "issue",
+      "repo": "acme/widget",
+      "escalate_pool": "plan",
+      "steps": [
+        {
+          "id": "assess",
+          "pool": "plan",
+          "retries": 1,
+          "prompt_file": "prompts/blocker.md",
+          "title": "Re-check blocker on {{.ticket}}"
+        }
+      ]
+    }
+  }
+}`
 
 func designFiles() map[string]string {
 	return map[string]string{
-		"p/pack.yaml":             designPack,
+		"pack.cue":                "package city\npacks: p: {path: \"p\", prefix: \"\", vars: {repo: \"/src\", pack_prefix: \"\"}} & " + designPack,
+		"cue.mod/module.cue":      fixturePack["cue.mod/module.cue"],
 		"p/prompts/implement.md":  "Implement issue {{.issue}} in {{.repo}}.\n",
 		"p/prompts/merge.md":      "Merge it. Cost: $5.\n",
 		"p/prompts/post-merge.md": "Check master.\n",
 		"p/prompts/ci-fix.md":     "Fix {{.sha}}.\n",
 		"p/prompts/blocker.md":    "Re-check {{.ticket}} (#{{.issue}}).\n",
-		"jobshop.yaml":            hostBase + "packs:\n  - path: p\n    vars: {repo: /src}\n",
+		"jobshop.yaml":            hostBase + "pack: pack.cue\n",
 	}
 }
 
@@ -82,7 +137,7 @@ func TestWorkflowsLoad(t *testing.T) {
 	assert.Equal(t, 3, pr.Steps[0].RetryLimit())
 	assert.Equal(t, map[string]any{"repo": "/src", pack.PrefixVar: "", pack.PoolPrefixVar: ""}, pr.PackVars)
 	assert.Equal(t, 1, c.Workflows["blocker-check"].Steps[0].RetryLimit())
-	assert.Equal(t, []string{filepath.Join(dir, "p", pack.FileName)}, c.Sources["workflows.pr-work"])
+	assert.Equal(t, []string{filepath.Join(dir, pack.FileName)}, c.Sources["workflows.pr-work"])
 }
 
 func TestWorkflowDefaults(t *testing.T) {
@@ -96,7 +151,7 @@ func TestWorkflowErrors(t *testing.T) {
 	step := "{id: s, pool: dev, title: t, prompt: p}"
 	tests := []struct {
 		name string
-		pack string // workflows section body of p/pack.yaml
+		pack string // workflows section body of service YAML
 		want string
 	}{
 		{"unknown step pool", "  w:\n    steps:\n      - {id: s, pool: nope, title: t, prompt: p}\n", `step s: unknown pool "nope"`},
@@ -128,7 +183,6 @@ func TestWorkflowErrors(t *testing.T) {
 		{"bad on_restart", "  w:\n    steps:\n      - {id: s, type: command, run: x, on_restart: maybe}\n", `on_restart "maybe"`},
 		{"unknown run var", "  w:\n    steps:\n      - {id: a, type: command, run: 'echo {{.nope}}'}\n", "{{.nope}} is not in workflow vars"},
 		{"unknown key", "  w:\n    steps:\n      - {id: s, pool: dev, title: t, prompt: p, pol: x}\n", "pol"},
-		{"pack_vars set by user", "  w:\n    pack_vars: {x: 1}\n    steps:\n      - " + step + "\n", "pack_vars is set by the loader"},
 		{"pin_callbacks without callbacks", "  w:\n    pin_callbacks: true\n    steps:\n      - " + step + "\n", "pin_callbacks needs a callback workflow"},
 		{"needs later step", "  w:\n    steps:\n      - {id: a, pool: dev, title: t, prompt: p, needs: [b]}\n      - {id: b, pool: dev, title: t, prompt: p}\n", `step a: needs "b", which is not an earlier step`},
 		{"needs itself", "  w:\n    steps:\n      - {id: a, pool: dev, title: t, prompt: p}\n      - {id: b, pool: dev, title: t, prompt: p, needs: [b]}\n", `step b: needs "b"`},
@@ -141,14 +195,11 @@ func TestWorkflowErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{
-				"p/pack.yaml":  pools + "workflows:\n" + tt.pack,
-				"jobshop.yaml": hostBase + "packs:\n  - path: p\n    vars: {repo: /src}\n",
-			})
+			writeFiles(t, dir, map[string]string{FileName: hostBase + pools + "workflows:\n" + tt.pack})
 			_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)
-			assert.True(t, strings.Contains(err.Error(), filepath.Join("p", pack.FileName)), "names the pack: %v", err)
+			assert.Contains(t, err.Error(), FileName)
 		})
 	}
 }
@@ -157,17 +208,21 @@ func TestWorkflowErrors(t *testing.T) {
 // override one workflow field without restating the steps.
 func TestWorkflowPackVarAndOverride(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"p/pack.yaml":  "pools:\n  dev: {agent: a, dir: /w}\n  plan: {agent: a, dir: /w}\nworkflows:\n  w:\n    steps:\n      - {id: s, pool: dev, title: \"in {{.repo}}\", prompt: p}\n",
-		"jobshop.yaml": hostBase + "packs:\n  - path: p\n    vars: {repo: /src}\nworkflows:\n  w:\n    escalate_pool: plan\n",
-	})
-	c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
+	writePack(t, dir, `packs: p: {
+ path: "."
+ prefix: ""
+ vars: repo: "/src"
+ pools: {dev: {agent: "a", dir: "/w"}, plan: {agent: "a", dir: "/w"}}
+ workflows: w: steps: [{id: "s", pool: "dev", title: "in {{.repo}}", prompt: "p"}]
+}`, "workflows:\n  w:\n    escalate_pool: plan\n")
+	c, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err)
 	w := c.Workflows["w"]
 	assert.Equal(t, "plan", w.EscalatePool)
 	assert.Equal(t, "in {{.repo}}", w.Steps[0].Title)
-	assert.Equal(t, "/src", w.PackVars["repo"])
-	assert.Len(t, c.Sources["workflows.w"], 2)
+	out, err := w.Render(w.Steps[0].Title, w.PackVars)
+	require.NoError(t, err)
+	assert.Equal(t, "in /src", out)
 }
 
 func TestTriggerRun(t *testing.T) {

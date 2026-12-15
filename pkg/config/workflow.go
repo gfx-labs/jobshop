@@ -256,14 +256,6 @@ func (s Step) RetryLimit() int {
 	return *s.Retries
 }
 
-// templateKeys are the step fields kept as templates: pack substitution
-// skips them so run vars survive until run start.
-// pool is one too, so a run var can route a step to a pool (#384).
-// run, url, body and headers are filled when a command or http step runs
-// (#396). placement holds pools, keys and when conditions filled at run
-// start (#409).
-var templateKeys = []string{"title", "prompt", "pool", "retry_pool", "needs_resources", "placement", "run", "url", "body", "headers"}
-
 // checkTriggerRun validates a run: trigger. The workflow must exist and
 // every workflow var must be set (by the trigger or by pack vars); vars
 // and key may only reference ${check_output}, and only with a check.
@@ -651,7 +643,7 @@ func (w *Workflow) FillStepTemplate(s string, vars map[string]any, steps map[str
 	return Fill(s, all)
 }
 
-// StepsVar is the template: go var holding earlier steps' outputs.
+// StepsVar is the template var holding earlier steps' outputs.
 const StepsVar = "steps"
 
 // checkAutoStep checks a command or http step.

@@ -21,51 +21,45 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 
 const hostBase = "projects:\n  js: {}\nagents:\n  a:\n    command: x\n"
 
+// writePack writes native CUE work definitions beside the YAML service config.
+func writePack(t *testing.T, dir, source, host string) {
+	t.Helper()
+	writeFiles(t, dir, map[string]string{
+		"cue.mod/module.cue": "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
+		"pack.cue":           "package city\n" + source + "\n",
+		FileName:             hostBase + "pack: pack.cue\n" + host,
+	})
+}
+
 func TestPackMerge(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"p1/pack.yaml": `pools:
-  dev:
-    agent: a
-    repo: "{{.repo}}"
-    max_sessions: "{{.n}}"
-    prompt_file: prompts/dev.md
-    idle_timeout: 1m
-triggers:
-  t:
-    when: {pool: dev, ready_below: 1}
-    ticket: {title: "Plan {{.repo}}", labels: [a, b]}
-`,
-		"p1/prompts/dev.md": "pack prompt\n",
-		"p2/pack.yaml":      "pools:\n  dev:\n    idle_timeout: 2m\n",
-		"jobshop.yaml": hostBase + `packs:
-  - path: p1
-    vars: {repo: /src, n: 2}
-  - path: p2
-pools:
-  dev:
-    max_sessions: 5
+	writeFiles(t, dir, map[string]string{"p1/prompts/dev.md": "pack prompt\n"})
+	writePack(t, dir, `
+packs: p1: {
+ path: "p1"
+ prefix: ""
+ vars: {repo: "/src", n: 2}
+ pools: dev: {agent: "a", repo: vars.repo, max_sessions: vars.n, prompt_file: "prompts/dev.md", idle_timeout: "1m"}
+ triggers: t: {when: {pool: "dev", ready_below: 1}, ticket: {title: "Plan \(vars.repo)", labels: ["a", "b"]}}
+}
+packs: p2: {path: ".", prefix: "", pools: dev: idle_timeout: "2m"}
+`, `pools:
+  dev: {max_sessions: 5}
 triggers:
   t:
     ticket: {labels: [c]}
-`,
-	})
-	c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
+`)
+	c, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err)
 	p := c.Pools["dev"]
 	assert.Equal(t, "/src", p.Repo)
 	assert.Equal(t, 5, p.MaxSessions, "host overrides one field")
-	assert.Equal(t, "2m", p.IdleTimeout, "later pack overrides earlier")
-	assert.Equal(t, "pack prompt\n", p.Prompt, "prompt_file read relative to pack")
+	assert.Equal(t, "2m", p.IdleTimeout, "later instance overrides earlier")
+	assert.Equal(t, "pack prompt\n", p.Prompt)
 	assert.Equal(t, "js", p.Project)
-	tr := c.Triggers["t"]
-	assert.Equal(t, "Plan /src", tr.Ticket.Title, "unchanged fields survive")
-	assert.Equal(t, []string{"c"}, tr.Ticket.Labels, "lists replace")
-	assert.Equal(t, []string{
-		filepath.Join(dir, "p1", "pack.yaml"),
-		filepath.Join(dir, "p2", "pack.yaml"),
-		filepath.Join(dir, "jobshop.yaml"),
-	}, c.Sources["pools.dev"])
+	assert.Equal(t, "Plan /src", c.Triggers["t"].Ticket.Title)
+	assert.Equal(t, []string{"c"}, c.Triggers["t"].Ticket.Labels)
+	assert.Equal(t, []string{filepath.Join(dir, "pack.cue"), filepath.Join(dir, "pack.cue"), filepath.Join(dir, FileName)}, c.Sources["pools.dev"])
 }
 
 func TestPromptFileInHost(t *testing.T) {
@@ -81,108 +75,19 @@ func TestPromptFileInHost(t *testing.T) {
 }
 
 func TestPackErrors(t *testing.T) {
-	tests := []struct {
-		name  string
-		files map[string]string
-		want  []string
-	}{
-		{"missing var", map[string]string{
-			"p/pack.yaml":  "pools:\n  dev:\n    agent: a\n    repo: \"{{.repo}}\"\n",
-			"jobshop.yaml": hostBase + "packs:\n  - path: p\n",
-		}, []string{"p/pack.yaml", "pools.dev.repo", `var "repo" is not set`}},
-		{"prompt and prompt_file", map[string]string{
-			"p/pack.yaml":  "pools:\n  dev:\n    agent: a\n    dir: /w\n    prompt: x\n    prompt_file: y.md\n",
-			"jobshop.yaml": hostBase + "packs:\n  - path: p\n",
-		}, []string{"p/pack.yaml", "pools.dev", "not both"}},
-		{"prompt and prompt_file in host", map[string]string{
-			"jobshop.yaml": hostBase + "pools:\n  dev:\n    agent: a\n    dir: /w\n    prompt: x\n    prompt_file: y.md\n",
-		}, []string{"jobshop.yaml", "not both"}},
-		{"missing prompt file", map[string]string{
-			"p/pack.yaml":  "pools:\n  dev:\n    agent: a\n    dir: /w\n    prompt_file: nope.md\n",
-			"jobshop.yaml": hostBase + "packs:\n  - path: p\n",
-		}, []string{"p/pack.yaml", "pools.dev.prompt_file"}},
-		{"unknown pack path", map[string]string{
-			"jobshop.yaml": hostBase + "packs:\n  - path: nope\n",
-		}, []string{"pack ", "nope"}},
-		{"unknown pack key", map[string]string{
-			"p/pack.yaml":  "projects:\n  x: {}\n",
-			"jobshop.yaml": hostBase + "packs:\n  - path: p\n",
-		}, []string{"p/pack.yaml", "projects"}},
-		{"validation names pack", map[string]string{
-			"p/pack.yaml":  "pools:\n  dev:\n    agent: zz\n    dir: /w\n",
-			"jobshop.yaml": hostBase + "packs:\n  - path: p\n",
-		}, []string{"p/pack.yaml", "pool dev", `unknown agent "zz"`}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFiles(t, dir, tt.files)
-			_, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
-			require.Error(t, err)
-			for _, w := range tt.want {
-				assert.Contains(t, err.Error(), w)
-			}
-		})
-	}
-}
-
-func TestPackExtends(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"base/pack.yaml": "defaults: {n: 1}\npools:\n  dev: {agent: a, dir: /w, max_sessions: \"{{.n}}\", prompt_file: p.md}\n",
-		"base/p.md":      "for {{.who}}\n",
-		"inst/pack.yaml": "extends:\n  - path: ../base\n    vars: {who: \"{{.team}}\"}\npools:\n  dev: {idle_timeout: 3m}\n",
-		"jobshop.yaml":   hostBase + "packs:\n  - path: inst\n    vars: {team: ops}\n",
-	})
-	c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
-	require.NoError(t, err)
-	p := c.Pools["dev"]
-	assert.Equal(t, "for ops\n", p.Prompt, "base prompt file gets the instance's value")
-	assert.Equal(t, 1, p.MaxSessions, "base default")
-	assert.Equal(t, "3m", p.IdleTimeout, "instance overrides base")
-	assert.Equal(t, []string{
-		filepath.Join(dir, "base", "pack.yaml"),
-		filepath.Join(dir, "inst", "pack.yaml"),
-	}, c.Sources["pools.dev"])
-
-	writeFiles(t, dir, map[string]string{"loop/pack.yaml": "extends:\n  - path: .\n"})
-	_, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
-	require.NoError(t, err)
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "packs:\n  - path: loop\n"})
-	_, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
-	require.ErrorContains(t, err, "cycle")
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "packs:\n  - path: inst\n"})
-	_, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
-	require.ErrorContains(t, err, `var "team" is not set`)
-}
-
-func TestPackRenamedVars(t *testing.T) {
-	pack := "renamed_vars: {repo: jobshop_repo}\npools:\n  op:\n    agent: a\n    repo: /src\n    prompt_file: p.md\n    idle_timeout: \"{{.jobshop_repo}}\"\n"
-	for _, tc := range []struct {
-		name, vars, want string
-		warn             bool
-	}{
-		{"old name", "{repo: 1m}", "1m", true},
-		{"new name", "{jobshop_repo: 2m}", "2m", false},
-		{"both, new wins", "{repo: 1m, jobshop_repo: 2m}", "2m", true},
+	for _, tc := range []struct{ name, source, want string }{
+		{"incomplete var", `packs: p: {path: ".", vars: repo: string, pools: dev: {agent: "a", repo: vars.repo}}`, "incomplete"},
+		{"prompt and prompt_file", `pools: dev: {agent: "a", dir: "/w", prompt: "x", prompt_file: "y.md"}`, "not both"},
+		{"missing prompt file", `pools: dev: {agent: "a", dir: "/w", prompt_file: "nope.md"}`, "pools.dev.prompt_file"},
+		{"unknown pack key", `packs: p: {path: ".", projects: x: {}}`, "projects"},
+		{"validation names pack", `pools: dev: {agent: "zz", dir: "/w"}`, `unknown agent "zz"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{
-				"op/pack.yaml": pack,
-				"op/p.md":      "x\n",
-				"jobshop.yaml": hostBase + "packs:\n  - path: op\n    vars: " + tc.vars + "\n",
-			})
-			c, err := LoadFile(filepath.Join(dir, "jobshop.yaml"))
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, c.Pools["op"].IdleTimeout)
-			if tc.warn {
-				require.Len(t, c.Warnings, 2)
-				assert.Contains(t, c.Warnings[0], `var "repo" is renamed to "jobshop_repo"`)
-			} else {
-				require.Len(t, c.Warnings, 1)
-			}
-			assert.Contains(t, c.Warnings[len(c.Warnings)-1], "YAML packs are deprecated")
+			writePack(t, dir, tc.source, "")
+			_, err := LoadFile(filepath.Join(dir, FileName))
+			require.ErrorContains(t, err, tc.want)
+			assert.Contains(t, err.Error(), "pack.cue")
 		})
 	}
 }
@@ -190,23 +95,22 @@ func TestPackRenamedVars(t *testing.T) {
 func TestLoadFileWithRewrite(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		"old/op/pack.yaml": "pools:\n  op:\n    agent: a\n    repo: /src\n    idle_timeout: 1m\n",
-		"new/op/pack.yaml": "pools:\n  op:\n    agent: a\n    repo: \"{{.jobshop_repo}}\"\n    idle_timeout: 1m\n",
-		"jobshop.yaml":     hostBase + "packs:\n  - path: old/op\n",
-		"service.yaml":     "pack: old/pack.yaml\n",
-		"old/pack.yaml":    hostBase + "packs:\n  - path: op\n",
-		"new/pack.yaml":    hostBase + "packs:\n  - path: op\n",
+		"old/cue.mod/module.cue": "module: \"old.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
+		"new/cue.mod/module.cue": "module: \"new.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
+		"old/pack.cue": `package city
+pools: op: {agent: "a", repo: "/src", idle_timeout: "1m"}
+`,
+		"new/pack.cue": `package city
+pools: op: {agent: "a", repo: string, idle_timeout: "1m"}
+`,
+		FileName: hostBase + "pack: old/pack.cue\n",
 	})
-	f := filepath.Join(dir, "jobshop.yaml")
+	f := filepath.Join(dir, FileName)
 	_, err := LoadFile(f)
 	require.NoError(t, err)
 	_, err = LoadFileWith(f, func(p string) string { return strings.Replace(p, "old", "new", 1) })
-	require.ErrorContains(t, err, `var "jobshop_repo" is not set`)
-	f = filepath.Join(dir, "service.yaml")
-	_, err = LoadFile(f)
-	require.NoError(t, err)
-	_, err = LoadFileWith(f, func(p string) string { return strings.Replace(p, "old", "new", 1) })
-	require.ErrorContains(t, err, `var "jobshop_repo" is not set`)
+	require.ErrorContains(t, err, "incomplete")
+	assert.Contains(t, err.Error(), "new/pack.cue")
 }
 
 // TestMinimalPackDoc loads the minimal pack from docs/packs.md and the
@@ -254,10 +158,7 @@ func TestLearningKindsConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"correction", "failure", "workaround"}, c.LearningKinds(), "default unchanged")
 
-	writeFiles(t, dir, map[string]string{
-		"p/pack.yaml":  "learnings:\n  kinds: [blocker]\n",
-		"jobshop.yaml": hostBase + "packs:\n  - path: p\nlearnings:\n  kinds: [friction, \"review-*\"]\n",
-	})
+	writePack(t, dir, `learnings: kinds: ["blocker"]`, "learnings:\n  kinds: [friction, \"review-*\"]\n")
 	c, err = LoadFile(filepath.Join(dir, "jobshop.yaml"))
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"blocker", "friction", "review-*"}, c.LearningKinds())

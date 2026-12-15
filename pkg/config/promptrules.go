@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
-
-	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // Prompt rule positions (PromptRule.At).
@@ -218,13 +217,17 @@ func ruleGlobs(m RuleMatch) []string {
 	return out
 }
 
-// PoolPacks returns the directory names of the packs that set pool, in
-// merge order: what a rule's match.packs compares against.
+// PoolPacks returns the asset directory names of instances using pool,
+// in merge order: what a rule's match.packs compares against.
 func (c *Config) PoolPacks(pool string) []string {
 	var out []string
-	for _, f := range c.Sources["pools."+pool] {
-		if filepath.Base(f) == pack.FileName {
-			out = append(out, filepath.Base(filepath.Dir(f)))
+	for _, instance := range c.Instances {
+		if !slices.Contains(instance.Pools, pool) {
+			continue
+		}
+		name := filepath.Base(instance.Path)
+		if !slices.Contains(out, name) {
+			out = append(out, name)
 		}
 	}
 	return out
