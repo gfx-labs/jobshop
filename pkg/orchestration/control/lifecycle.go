@@ -2,13 +2,9 @@ package control
 
 import (
 	"context"
-	"errors"
-	"os"
 	"sync"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
@@ -16,158 +12,10 @@ import (
 // between spawn and record, or from a session closed while the controller
 // was down.
 func (c *Controller) reapOrphans(ctx context.Context, open []domain.Ticket) {
-	for _, id := range c.orphans(ctx, open) {
+	for _, id := range c.sessionScanner().Orphans(ctx, open) {
 		c.log.WarnContext(ctx, "stopping orphaned host", "session", id)
 		c.stopHost(c.root.SessionDir(id))
 	}
-}
-
-// orphans lists session directories with a live host whose session is not
-// in open.
-func (c *Controller) orphans(ctx context.Context, open []domain.Ticket) []string {
-	return c.orphansWith(ctx, open, c.newClosedSessions(), nil)
-}
-
-// orphansWith is orphans that calls each, when set, with every session
-// directory it checked and how long the check took (JOB-221). A directory
-// whose ticket is closed and whose host is dead goes in sessDead and is
-// not checked again (#1311): sessions are never pruned, so without it the
-// walk costs one host probe per session ever made. closed answers whether
-// a directory's ticket is closed without a store read per directory.
-func (c *Controller) orphansWith(ctx context.Context, open []domain.Ticket, closed *closedSessions, each func(id string, took time.Duration)) []string {
-	keep := map[string]bool{}
-	for _, t := range open {
-		keep[t.ID] = true
-	}
-	entries, err := os.ReadDir(c.root.SessionDir(""))
-	if err != nil {
-		return nil
-	}
-	// Decide which directories need a probe first, so the probes can run
-	// together; the results are applied in directory order below.
-	var probe []string
-	for _, e := range entries {
-		id := e.Name()
-		if keep[id] {
-			// Open again (a closed session can be reopened): forget it
-			// so the next time it closes its host is checked.
-			c.forgetDead(id)
-		} else if !c.isDead(id) {
-			probe = append(probe, id)
-		}
-	}
-	alive, took := session.ProbeHosts(probe, c.root.SessionDir, c.hostAliveFn(), c.now)
-	var out []string
-	p := 0
-	for _, e := range entries {
-		id := e.Name()
-		var d time.Duration
-		if p < len(probe) && probe[p] == id {
-			if alive[p] {
-				out = append(out, id)
-			} else if closed.has(ctx, id) {
-				c.markDead(id)
-			}
-			d = took[p]
-			p++
-		}
-		if each != nil {
-			each(id, d)
-		}
-	}
-	return out
-}
-
-const parallelProbeMin = session.ParallelProbeMin
-
-// hostAliveFn is session.HostAlive; tests replace hostAlive to count probes.
-func (c *Controller) hostAliveFn() func(dir string) bool {
-	if c.hostAlive != nil {
-		return c.hostAlive
-	}
-	return session.HostAlive
-}
-
-// directClosedGets is how many directories closedSessions checks with one
-// Get each before it reads every closed session ticket in one List. A
-// steady-state scan has a few new directories, where a Get is cheaper than
-// listing thousands of tickets; the first scan after a start has thousands.
-const directClosedGets = 8
-
-// closedSessions tells whether a session directory's ticket is closed. A
-// directory with no ticket, or a ticket in another state, is not: its host
-// may not have started yet, so it is probed again next scan. Past
-// directClosedGets lookups it answers from one ClosedSessions read, which
-// scanSessions loads first when backfillEnded needs it anyway (first-scan
-// cost, #1345). That read is ids and an ended flag, not whole tickets
-// (#1361). One walk owns it; not safe for concurrent use.
-type closedSessions struct {
-	c      *Controller
-	list   []store.ClosedSession
-	ids    map[string]bool
-	loaded bool
-	gets   int
-}
-
-func (c *Controller) newClosedSessions() *closedSessions { return &closedSessions{c: c} }
-
-// load reads every closed session once.
-func (s *closedSessions) load(ctx context.Context) error {
-	if s.loaded {
-		return nil
-	}
-	closed, err := s.c.store.ClosedSessions(ctx)
-	if err != nil {
-		return err
-	}
-	s.list, s.loaded = closed, true
-	s.ids = make(map[string]bool, len(closed))
-	for _, cs := range closed {
-		s.ids[cs.ID] = true
-	}
-	return nil
-}
-
-func (s *closedSessions) has(ctx context.Context, id string) bool {
-	if !s.loaded && s.gets >= directClosedGets {
-		if err := s.load(ctx); err != nil {
-			s.c.log.WarnContext(ctx, "scan sessions: list closed tickets", "err", err)
-		}
-	}
-	if s.loaded {
-		return s.ids[id]
-	}
-	s.gets++
-	t, err := s.c.store.Get(ctx, id)
-	if err != nil {
-		if !errors.Is(err, domain.ErrNotFound) {
-			s.c.log.WarnContext(ctx, "scan sessions: get ticket", "session", id, "err", err)
-		}
-		return false
-	}
-	return t.Kind == domain.KindSession && t.Status == domain.StatusClosed
-}
-
-func (c *Controller) isDead(id string) bool {
-	c.deadMu.Lock()
-	defer c.deadMu.Unlock()
-	return c.sessDead[id]
-}
-
-func (c *Controller) markDead(id string) {
-	c.deadMu.Lock()
-	defer c.deadMu.Unlock()
-	if c.sessDead == nil {
-		c.sessDead = map[string]bool{}
-	}
-	c.sessDead[id] = true
-}
-
-func (c *Controller) forgetDead(id string) {
-	c.deadMu.Lock()
-	defer c.deadMu.Unlock()
-	delete(c.sessDead, id)
-	delete(c.sessPruned, id)
 }
 
 // stopAll is the full shutdown: end every session, then stop.

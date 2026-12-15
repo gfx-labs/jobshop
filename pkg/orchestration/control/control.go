@@ -178,19 +178,7 @@ type Controller struct {
 	// orphanWarned maps orphaned ticket id -> reason already logged.
 	orphanMu     sync.Mutex
 	orphanWarned map[string]string
-	// sessOrphans is the last supervisor pass's live hosts with no open
-	// session ticket (JOB-32); endedFilled is set once every closed
-	// session has its Ended state.
-	sessScanMu  sync.Mutex
-	sessOrphans []string
-	sessScanned bool
-	endedFilled bool
-	// sessDead is the session directories whose ticket is closed and
-	// host dead: the orphan walk skips them (#1311).
-	deadMu   sync.Mutex
-	sessDead map[string]bool
-	// sessPruned is the subset of sessDead already pruned (#1324).
-	sessPruned map[string]bool
+	sessionScan  sessionrun.ScanState
 	// hostAlive, if set, replaces session.HostAlive in the orphan walk.
 	hostAlive func(dir string) bool
 	// scanHook, if set, runs at the end of each scan_sessions substep
