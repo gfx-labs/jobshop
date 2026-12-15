@@ -42,14 +42,17 @@ func requireAdmin(sc scope, what string) error {
 	return nil
 }
 
-// requireGrant is requireAdmin for methods a pool can grant its sessions
-// with pools.<name>.admin. The live config is read per call, so a reload
-// that removes the grant takes effect at once.
-func (c *Controller) requireGrant(sc scope, method, what string) error {
+// Read the live config per call so a reload can revoke a grant immediately.
+func (c *Controller) hasGrant(sc scope, method string) bool {
 	if sc.admin {
-		return nil
+		return true
 	}
-	if p, ok := c.config().Pools[sc.pool]; ok && p.Allows(method) {
+	p, ok := c.config().Pools[sc.pool]
+	return ok && p.Allows(method)
+}
+
+func (c *Controller) requireGrant(sc scope, method, what string) error {
+	if c.hasGrant(sc, method) {
 		return nil
 	}
 	return forbidden("%s needs the admin socket or pool admin grant %q", what, method)
@@ -98,6 +101,10 @@ func (c *Controller) current(ctx context.Context, sc scope, id string) (string, 
 	return "", fmt.Errorf("%w: session holds %d tickets; pass an id", domain.ErrInvalid, len(held))
 }
 
+func claimOf(t domain.Ticket) store.Claim {
+	return store.Claim{TicketID: t.ID, Holder: t.Holder, Fence: t.Fence, LeaseUntil: t.LeaseUntil}
+}
+
 // heldClaim returns the claim for id. Sessions must hold it; admin acts on
 // whatever claim is current.
 func (c *Controller) heldClaim(ctx context.Context, sc scope, id string) (store.Claim, error) {
@@ -111,14 +118,14 @@ func (c *Controller) heldClaim(ctx context.Context, sc scope, id string) (store.
 	if !sc.admin && t.Holder != sc.session {
 		return store.Claim{}, fmt.Errorf("%w: %s is held by %s", domain.ErrNotHolder, id, t.Holder)
 	}
-	return store.Claim{TicketID: t.ID, Holder: t.Holder, Fence: t.Fence, LeaseUntil: t.LeaseUntil}, nil
+	return claimOf(t), nil
 }
 
 // grantedClaim is the claim on id for a session whose pool holds the
 // ticket-release grant, when the ticket is held by another session of its
 // project. It returns notHolder otherwise.
 func (c *Controller) grantedClaim(ctx context.Context, sc scope, id string, notHolder error) (store.Claim, error) {
-	if sc.admin || c.requireGrant(sc, "ticket-release", "release") != nil {
+	if sc.admin || !c.hasGrant(sc, "ticket-release") {
 		return store.Claim{}, notHolder
 	}
 	t, err := c.store.Get(ctx, id)
@@ -126,7 +133,7 @@ func (c *Controller) grantedClaim(ctx context.Context, sc scope, id string, notH
 		return store.Claim{}, notHolder
 	}
 	c.log.InfoContext(ctx, "release by grant", "ticket", id, "holder", t.Holder, "by", sc.actor)
-	return store.Claim{TicketID: t.ID, Holder: t.Holder, Fence: t.Fence, LeaseUntil: t.LeaseUntil}, nil
+	return claimOf(t), nil
 }
 
 func (c *Controller) whoami(_ context.Context, sc scope, _ struct{}) (any, error) {
@@ -144,31 +151,27 @@ func (c *Controller) create(ctx context.Context, sc scope, p rpc.CreateParams) (
 	if err != nil {
 		return nil, err
 	}
-	if p.Kind == "" {
+	switch p.Kind {
+	case "":
 		p.Kind = domain.KindTask
-	}
-	if p.Kind == domain.KindSession {
+	case domain.KindSession:
 		return nil, fmt.Errorf("%w: use session new to create sessions", domain.ErrInvalid)
-	}
-	if p.Kind == domain.KindRun || p.Kind == domain.KindStep {
+	case domain.KindRun, domain.KindStep:
 		return nil, fmt.Errorf("%w: use run start to create runs and steps", domain.ErrInvalid)
-	}
-	if p.Kind == domain.KindBatch {
+	case domain.KindBatch:
 		return nil, fmt.Errorf("%w: use batch start to create batches", domain.ErrInvalid)
 	}
-	if p.Holder != "" && !sc.admin {
-		return nil, forbidden("assigning needs the admin socket")
+	var holder *string
+	if p.Holder != "" {
+		holder = &p.Holder
 	}
-	if err := c.checkAssign(ctx, p.Holder, p.Force); err != nil {
+	if err := c.checkTicketWrite(ctx, sc, holder, p.Force, p.Meta); err != nil {
 		return nil, err
 	}
 	// A session's follow-up task with no pool would never be claimed (#244);
 	// it goes to the creator's pool, which can reroute it.
 	if p.Kind == domain.KindTask && p.Pool == "" && !sc.admin {
 		p.Pool = sc.pool
-	}
-	if err := c.checkMetaPacks(p.Meta); err != nil {
-		return nil, err
 	}
 	if p.Kind == domain.KindMessage {
 		// A message's sender is the caller; sessions cannot speak for others.
@@ -233,18 +236,13 @@ func (c *Controller) list(ctx context.Context, sc scope, p rpc.ListParams) (any,
 		}
 		f.ParentID = p.Run
 	}
-	if p.Newest {
-		f.Order = store.OrderNewest
-	}
-	switch p.Order {
-	case "", "priority":
-	case "newest":
-		f.Order = store.OrderNewest
-	default:
+	if p.Order != "" && p.Order != "priority" && p.Order != "newest" {
 		return nil, fmt.Errorf("%w: order %q: want priority or newest", domain.ErrInvalid, p.Order)
 	}
-	keys := slices.Sorted(maps.Keys(p.Meta))
-	for _, k := range keys {
+	if p.Newest || p.Order == "newest" {
+		f.Order = store.OrderNewest
+	}
+	for _, k := range slices.Sorted(maps.Keys(p.Meta)) {
 		pack, key, ok := strings.Cut(k, ".")
 		if !ok || pack == "" || key == "" {
 			return nil, fmt.Errorf("%w: meta filter %q: want pack.key", domain.ErrInvalid, k)
@@ -265,16 +263,21 @@ func (c *Controller) ready(ctx context.Context, sc scope, p rpc.ReadyParams) (an
 	return c.store.List(ctx, store.Filter{Project: proj, Pool: p.Pool, Ready: true, Limit: p.Limit})
 }
 
-func (c *Controller) update(ctx context.Context, sc scope, p rpc.UpdateParams) (any, error) {
-	if p.Holder != nil && !sc.admin {
-		return nil, forbidden("assigning needs the admin socket")
-	}
-	if p.Holder != nil {
-		if err := c.checkAssign(ctx, *p.Holder, p.Force); err != nil {
-			return nil, err
+func (c *Controller) checkTicketWrite(ctx context.Context, sc scope, holder *string, force bool, meta json.RawMessage) error {
+	// An explicit empty holder on update clears the assignment and needs admin too.
+	if holder != nil {
+		if err := requireAdmin(sc, "assigning"); err != nil {
+			return err
+		}
+		if err := c.checkAssign(ctx, *holder, force); err != nil {
+			return err
 		}
 	}
-	if err := c.checkMetaPacks(p.Meta); err != nil {
+	return c.checkMetaPacks(meta)
+}
+
+func (c *Controller) update(ctx context.Context, sc scope, p rpc.UpdateParams) (any, error) {
+	if err := c.checkTicketWrite(ctx, sc, p.Holder, p.Force, p.Meta); err != nil {
 		return nil, err
 	}
 	id, err := c.current(ctx, sc, p.ID)
@@ -374,10 +377,7 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 	if err != nil {
 		return nil, err
 	}
-	if p.Outcome != "" || p.Output != nil || cur.Kind == domain.KindStep {
-		if cur.Kind != domain.KindStep {
-			return nil, fmt.Errorf("%w: outcome and output require a workflow step", domain.ErrInvalid)
-		}
+	if cur.Kind == domain.KindStep {
 		if p.Outcome != "" && !config.OutcomePattern.MatchString(p.Outcome) {
 			return nil, fmt.Errorf("%w: invalid outcome %q", domain.ErrInvalid, p.Outcome)
 		}
@@ -394,6 +394,8 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 			}
 		}
 		result = &store.StepResult{Revision: cur.Revision, Outcome: p.Outcome, Output: p.Output}
+	} else if p.Outcome != "" || p.Output != nil {
+		return nil, fmt.Errorf("%w: outcome and output require a workflow step", domain.ErrInvalid)
 	}
 	if p.Resolution == domain.ResolutionRebase {
 		if cur, err := c.store.Get(ctx, id); err == nil {
@@ -684,7 +686,7 @@ func (c *Controller) handoff(ctx context.Context, sc scope, p rpc.HandoffParams)
 		return nil, err
 	}
 	var cl *store.Claim
-	if c.requireGrant(sc, "handoff", "handoff") != nil {
+	if !c.hasGrant(sc, "handoff") {
 		h, err := c.heldClaim(ctx, sc, id)
 		if err != nil {
 			return nil, forbidden("handoff of a ticket this session does not hold: %v", err)
@@ -790,9 +792,7 @@ func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionLis
 	}
 
 	out := []rpc.SessionInfo{}
-	seen := map[string]bool{}
-	for i := range tickets {
-		t := tickets[i]
+	for _, t := range tickets {
 		if p.State != "" && t.Resolution != p.State {
 			continue
 		}
@@ -803,26 +803,21 @@ func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionLis
 		if t.Status == domain.StatusClosed && !orphans[t.ID] {
 			// Its host is stopped: the state saved at the end is current.
 			info = closedSessionInfo(t)
+			info.Ticket = &t
 		} else {
 			info = c.sessionInfoOf(t.ID, &t, held[t.ID])
 		}
-		info.Ticket = &t
 		// A closed ticket whose host still runs is a leak too.
 		info.Orphan = t.Status == domain.StatusClosed && info.Alive
-		seen[t.ID] = true
+		delete(orphans, t.ID)
 		out = append(out, info)
 	}
 	if ended {
 		return out, nil
 	}
 
-	ids := make([]string, 0, len(orphans))
-	for id := range orphans {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if seen[id] || !session.HostAlive(c.root.SessionDir(id)) {
+	for _, id := range slices.Sorted(maps.Keys(orphans)) {
+		if !session.HostAlive(c.root.SessionDir(id)) {
 			continue
 		}
 		info, err := c.sessionInfo(ctx, id)
@@ -931,6 +926,16 @@ func defaultDisplayName(sess domain.Ticket, held []domain.Ticket) string {
 	return sess.Title
 }
 
+func (c *Controller) requireRunner(id string) (*runner, error) {
+	c.mu.Lock()
+	r := c.runners[id]
+	c.mu.Unlock()
+	if r == nil {
+		return nil, fmt.Errorf("%w: session %s has no controller-driven host", domain.ErrInvalid, id)
+	}
+	return r, nil
+}
+
 // sessionRestart stops a session's host so its driver respawns it with a
 // freshly built spec and resumes the conversation (plan 8.4). The
 // session's claims are kept and it is not counted as a crash.
@@ -941,21 +946,12 @@ func (c *Controller) sessionRestart(ctx context.Context, sc scope, p rpc.Session
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
 	}
-	t, err := c.store.Get(ctx, p.ID)
-	if err != nil {
+	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
 		return nil, err
 	}
-	if t.Kind != domain.KindSession {
-		return nil, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
-	}
-	if t.Status == domain.StatusClosed {
-		return nil, fmt.Errorf("%w: session %s", domain.ErrClosed, p.ID)
-	}
-	c.mu.Lock()
-	r := c.runners[p.ID]
-	c.mu.Unlock()
-	if r == nil {
-		return nil, fmt.Errorf("%w: session %s has no controller-driven host", domain.ErrInvalid, p.ID)
+	r, err := c.requireRunner(p.ID)
+	if err != nil {
+		return nil, err
 	}
 	c.log.InfoContext(ctx, "session restart requested", "session", p.ID, "now", p.Now)
 	r.requestRestart(p.Now)
@@ -971,11 +967,9 @@ func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
 	}
-	c.mu.Lock()
-	r := c.runners[p.ID]
-	c.mu.Unlock()
-	if r == nil {
-		return nil, fmt.Errorf("%w: session %s has no controller-driven host", domain.ErrInvalid, p.ID)
+	r, err := c.requireRunner(p.ID)
+	if err != nil {
+		return nil, err
 	}
 	if !r.inTurn.Load() {
 		return rpc.SessionCancelResult{ID: p.ID}, nil
