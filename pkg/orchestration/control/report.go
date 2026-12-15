@@ -2,12 +2,11 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/conversation/question"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -17,41 +16,24 @@ import (
 // Structured worker reports (#186). A session reports the state of the
 // ticket it works on; the controller records it in meta.report, so
 // triage and the planner read states instead of comment text. A
-// report may carry a question for a human, filed as a needs-human task
+// report may carry a question for a human, filed as a needs-human message
 // with meta.question; the gateway opens a thread for it and a reply is
 // delivered to the asking session through question.answer.
 
 const (
-	reportMetaPack   = "report"
-	questionMetaPack = domain.MetaQuestion
+	reportMetaPack = conversation.ReportPack
 	// The question ticket's content lives in pkg/conversation/question (JOB-147).
 	resolutionAnswered = question.Resolution
 	answerTitlePrefix  = question.AnswerTitlePrefix
 	questionTo         = question.To
 )
 
-// reportMeta is meta.report on a reported ticket.
-type reportMeta struct {
-	State    string    `json:"state"`
-	Note     string    `json:"note,omitempty"`
-	Question string    `json:"question,omitempty"` // open question ticket id
-	Until    string    `json:"until,omitempty"`
-	By       string    `json:"by"`
-	At       time.Time `json:"at"`
-}
-
 // questionMeta is meta.question on a question ticket.
 type questionMeta = question.Meta
 
 func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (any, error) {
-	if !slices.Contains(rpc.ReportStates, p.State) {
-		return nil, fmt.Errorf("%w: report state %q is not one of %s", domain.ErrInvalid, p.State, strings.Join(rpc.ReportStates, ", "))
-	}
-	if p.Until != nil && p.State != rpc.ReportWaiting {
-		return nil, fmt.Errorf("%w: --until is only for waiting", domain.ErrInvalid)
-	}
-	if p.Until != nil && !p.Until.After(c.now()) {
-		return nil, fmt.Errorf("%w: until must be in the future", domain.ErrInvalid)
+	if err := conversation.CheckReport(p, c.now()); err != nil {
+		return nil, err
 	}
 	id, err := c.current(ctx, sc, p.ID)
 	if err != nil {
@@ -66,41 +48,20 @@ func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (
 	if err != nil {
 		return nil, err
 	}
-	q := strings.TrimSpace(p.Question)
-	if p.Wait {
-		// Checked before the question is filed, so a refusal leaves nothing behind.
-		switch {
-		case p.State != rpc.ReportWaiting || q == "":
-			return nil, fmt.Errorf("%w: --wait goes with report waiting -q", domain.ErrInvalid)
-		case p.Until != nil:
-			return nil, fmt.Errorf("%w: --wait and --until both release the ticket, give one", domain.ErrInvalid)
-		case t.Kind != domain.KindTask && t.Kind != domain.KindStep:
-			return nil, fmt.Errorf("%w: only tasks and steps wait (%s is a %s)", domain.ErrInvalid, id, t.Kind)
-		}
-	}
-	if q == "" && (strings.TrimSpace(p.Context) != "" || len(p.Options) > 0) {
-		return nil, fmt.Errorf("%w: context and options go with a question", domain.ErrInvalid)
-	}
-	if len(p.Context) > question.MaxContext {
-		return nil, fmt.Errorf("%w: context is over %d bytes", domain.ErrInvalid, question.MaxContext)
-	}
-	opts, err := question.Options(p.Options)
+	texts, err := conversation.PrepareReport(t, &p)
 	if err != nil {
 		return nil, err
 	}
-	texts := []*string{&p.Note, &p.Question, &p.Context}
-	for i := range opts {
-		texts = append(texts, &opts[i].Title, &opts[i].Description)
-	}
 	c.redactWrite(sc, "report on", id, texts...)
-	q = strings.TrimSpace(p.Question)
 	var res rpc.ReportResult
-	rm := reportMeta{State: p.State, Note: strings.TrimSpace(p.Note), By: sc.actor, At: c.now().UTC()}
-	if p.Until != nil {
-		rm.Until = p.Until.UTC().Format(time.RFC3339)
-	}
-	if q != "" {
-		qt, err := c.fileQuestion(ctx, sc, t, q, c.questionContext(ctx, sc, t, p.Context), opts)
+	rm := conversation.NewReport(p, sc.actor, c.now())
+	if strings.TrimSpace(p.Question) != "" {
+		comments, _ := store.Comments(ctx, c.store, t.ID)
+		draft, err := conversation.NewQuestion(t, question.Asker{Session: sc.session, Actor: sc.actor}, p, comments)
+		if err != nil {
+			return nil, err
+		}
+		qt, err := store.Create(ctx, c.store, sc.actor, draft)
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +74,7 @@ func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (
 	if t, err = c.setPackMeta(ctx, sc.actor, id, reportMetaPack, rm); err != nil {
 		return nil, err
 	}
-	if _, err := store.AddComment(ctx, c.store, sc.actor, id, reportComment(rm, p.Question)); err != nil {
+	if _, err := store.AddComment(ctx, c.store, sc.actor, id, rm.Comment(p.Question)); err != nil {
 		return nil, err
 	}
 	// The blocked label is what the scan signal and the planner see.
@@ -130,12 +91,7 @@ func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (
 	if p.Wait && res.Question != nil {
 		// Park on the answer. A held ticket is released as a deferral and
 		// comes back to this session when the question closes (JOB-202).
-		w := rpc.WaitAddParams{
-			ID: id, Resume: true, Owner: "operator",
-			Reason: "waiting for the answer to question " + res.Question.ID,
-			Conds:  []domain.WaitCond{{Type: domain.WaitQuestion, Question: res.Question.ID}},
-		}
-		if _, err := c.waitAdd(ctx, sc, w); err != nil {
+		if _, err := c.waitAdd(ctx, sc, rm.Wait(id)); err != nil {
 			return nil, err
 		}
 	}
@@ -155,66 +111,7 @@ func (c *Controller) report(ctx context.Context, sc scope, p rpc.ReportParams) (
 	return res, nil
 }
 
-func reportComment(rm reportMeta, question string) string {
-	s := "report " + rm.State
-	if rm.Note != "" {
-		s += ": " + rm.Note
-	}
-	if rm.Until != "" {
-		s += " (until " + rm.Until + ")"
-	}
-	if rm.Question != "" {
-		s += "\nquestion " + rm.Question + ": " + strings.TrimSpace(question)
-	}
-	return s
-}
-
-// reportOf is the ticket's last report, if any.
-func reportOf(t domain.Ticket) (reportMeta, bool) {
-	var m map[string]json.RawMessage
-	var rm reportMeta
-	if json.Unmarshal(t.Meta, &m) != nil || json.Unmarshal(m[reportMetaPack], &rm) != nil || rm.State == "" {
-		return rm, false
-	}
-	return rm, true
-}
-
-// fileQuestion creates the question as a needs-human message to a human.
-// A message is not claimable and has no pool, so no agent picks it up and
-// it is not an orphan; a human answers through the gateway or
-// `jobshop answer`.
-func (c *Controller) fileQuestion(ctx context.Context, sc scope, t domain.Ticket, q, qctx string, opts []domain.QuestionOption) (domain.Ticket, error) {
-	meta := domain.MetaMap(t.Meta)
-	delete(meta, reportMetaPack)
-	delete(meta, "gateway")
-	delete(meta, runMetaPack) // a step's run link would make it look like a run escalation
-	meta[questionMetaPack], _ = json.Marshal(questionMeta{Ticket: t.ID, Session: sc.session, Context: qctx, Options: opts})
-	mb, err := json.Marshal(meta)
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	title, _, _ := strings.Cut(q, "\n")
-	if len(title) > 120 {
-		title = title[:120] + "..."
-	}
-	b := fmt.Sprintf("Question from %s on %s (%s):\n\n%s\n", sc.actor, t.ID, t.Title, q)
-	if len(opts) > 0 {
-		b += "\nOptions:\n\n" + question.OptionsText(opts)
-	}
-	if qctx != "" {
-		b += "\n## Context\n\n" + qctx + "\n"
-	}
-	b += fmt.Sprintf("\nAnswer with `jobshop answer <this ticket> \"<text>\"` (or `--option N [note]`) or in its gateway thread; the answer is delivered to the asking session and commented on %s.\n", t.ID)
-	fields, err := json.Marshal(domain.MessageFields{To: questionTo, From: sc.actor})
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	prio := 1
-	return store.Create(ctx, c.store, sc.actor, store.NewTicket{
-		Project: t.Project, Kind: domain.KindMessage, Title: "Question: " + title, Body: b,
-		Priority: &prio, Labels: []string{needsHumanLabel}, Meta: mb, Fields: fields,
-	})
-}
+func reportOf(t domain.Ticket) (conversation.Report, bool) { return conversation.ReportOf(t) }
 
 // questionOf is meta.question of a question ticket.
 func questionOf(t domain.Ticket) (questionMeta, bool) { return question.Of(t) }
@@ -238,21 +135,9 @@ func (c *Controller) answerQuestion(ctx context.Context, sc scope, p rpc.AnswerP
 	if err != nil {
 		return nil, err
 	}
-	qm, ok := questionOf(qt)
-	if !ok {
-		return nil, fmt.Errorf("%w: %s is not a question", domain.ErrInvalid, qt.ID)
-	}
-	if qt.Status == domain.StatusClosed {
-		return nil, fmt.Errorf("%w: question %s is already closed (%s)", domain.ErrInvalid, qt.ID, qt.Resolution)
-	}
-	// Options are suggestions (JOB-101): a pick sends the option with an
-	// optional note, free text is still an answer.
-	if p.Option != 0 {
-		i := slices.IndexFunc(qm.Options, func(o domain.QuestionOption) bool { return o.ID == p.Option })
-		if i < 0 {
-			return nil, fmt.Errorf("%w: question %s has no option %d (it has %d)", domain.ErrInvalid, qt.ID, p.Option, len(qm.Options))
-		}
-		text = question.ChosenText(qm.Options[i], text)
+	qm, text, err := question.Answer(qt, p.Option, text)
+	if err != nil {
+		return nil, err
 	}
 	from := sc.actor
 	switch {
@@ -286,7 +171,7 @@ func (c *Controller) answerQuestion(ctx context.Context, sc scope, p rpc.AnswerP
 	}
 	if t, err := c.store.Get(ctx, qm.Ticket); err == nil && t.Status != domain.StatusClosed {
 		if rm, ok := reportOf(t); ok && rm.Question == qt.ID {
-			rm = reportMeta{State: rpc.ReportProgress, Note: "question " + qt.ID + " answered", By: sc.actor, At: c.now().UTC()}
+			rm = conversation.Report{State: rpc.ReportProgress, Note: "question " + qt.ID + " answered", By: sc.actor, At: c.now().UTC()}
 			if _, err := c.setPackMeta(ctx, sc.actor, t.ID, reportMetaPack, rm); err != nil {
 				return nil, err
 			}
