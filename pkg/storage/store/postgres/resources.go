@@ -14,7 +14,7 @@ import (
 // one transaction.
 func (s *Store) SetResources(ctx context.Context, r domain.ResourceConfig) error {
 	caps := r.Caps
-	return s.tx(ctx, func(q sqldb.Querier) error {
+	return s.tx(ctx, func(q *sqldb.Queries) error {
 		if err := setProviders(ctx, q, r.Providers); err != nil {
 			return err
 		}

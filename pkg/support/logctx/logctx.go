@@ -6,7 +6,6 @@ package logctx
 import (
 	"context"
 	"log/slog"
-	"slices"
 )
 
 type key struct{}
@@ -24,9 +23,6 @@ func With(ctx context.Context, k string, v any) context.Context {
 	out = append(out, slog.Any(k, v))
 	return context.WithValue(ctx, key{}, out)
 }
-
-// Attrs returns the attributes stored in ctx.
-func Attrs(ctx context.Context) []slog.Attr { return slices.Clone(attrs(ctx)) }
 
 func attrs(ctx context.Context) []slog.Attr {
 	if ctx == nil {

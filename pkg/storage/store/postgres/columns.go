@@ -39,7 +39,7 @@ func fieldColumns(fields json.RawMessage) fieldCols {
 
 // syncMeta rewrites ticket_meta, the lookup rows for List's meta filter,
 // from meta: one row per string value meta[pack][key].
-func syncMeta(ctx context.Context, q sqldb.Querier, id string, meta json.RawMessage) error {
+func syncMeta(ctx context.Context, q *sqldb.Queries, id string, meta json.RawMessage) error {
 	if err := q.ClearTicketMeta(ctx, id); err != nil {
 		return err
 	}
@@ -68,7 +68,7 @@ func syncMeta(ctx context.Context, q sqldb.Querier, id string, meta json.RawMess
 
 // syncResources rewrites ticket_resources from fields.resources (#426),
 // so the slot queries join a table instead of reading JSON.
-func syncResources(ctx context.Context, q sqldb.Querier, id string, fields json.RawMessage) error {
+func syncResources(ctx context.Context, q *sqldb.Queries, id string, fields json.RawMessage) error {
 	if err := q.ClearTicketResources(ctx, id); err != nil {
 		return err
 	}

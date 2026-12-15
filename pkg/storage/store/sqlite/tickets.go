@@ -45,10 +45,10 @@ type Options struct {
 // mode exercises.
 type Store struct {
 	db *sql.DB
-	q  sqldb.Querier
+	q  *sqldb.Queries
 	// rdb and rq serve reads outside a transaction.
 	rdb *sql.DB
-	rq  sqldb.Querier
+	rq  *sqldb.Queries
 	// wc and rc are the statement caches of db and rdb (#433).
 	wc, rc *stmtCache
 	reg    *registry
@@ -111,7 +111,7 @@ func (s *Store) Close() error {
 // race. Only Concurrent databases hit it.
 const busyTries = 16
 
-func (s *Store) tx(ctx context.Context, fn func(q sqldb.Querier) error) error {
+func (s *Store) tx(ctx context.Context, fn func(q *sqldb.Queries) error) error {
 	return s.sqlTx(ctx, func(tx *sql.Tx) error { return fn(s.wc.bind(tx)) })
 }
 
@@ -212,7 +212,7 @@ func notFound(err error, id string) error {
 	return err
 }
 
-func (s *Store) withLabels(ctx context.Context, q sqldb.Querier, ts []domain.Ticket) ([]domain.Ticket, error) {
+func (s *Store) withLabels(ctx context.Context, q *sqldb.Queries, ts []domain.Ticket) ([]domain.Ticket, error) {
 	if len(ts) == 0 {
 		return ts, nil
 	}
@@ -233,7 +233,7 @@ func (s *Store) withLabels(ctx context.Context, q sqldb.Querier, ts []domain.Tic
 	return ts, nil
 }
 
-func (s *Store) get(ctx context.Context, q sqldb.Querier, id string) (domain.Ticket, error) {
+func (s *Store) get(ctx context.Context, q *sqldb.Queries, id string) (domain.Ticket, error) {
 	r, err := q.GetTicket(ctx, id)
 	if err != nil {
 		return domain.Ticket{}, notFound(err, id)
@@ -250,7 +250,7 @@ func (s *Store) Get(ctx context.Context, id string) (domain.Ticket, error) {
 	return s.get(ctx, s.rq, id)
 }
 
-func history(ctx context.Context, q sqldb.Querier, t domain.Ticket, at time.Time, actor, op string, diff any) error {
+func history(ctx context.Context, q *sqldb.Queries, t domain.Ticket, at time.Time, actor, op string, diff any) error {
 	d := []byte("{}")
 	if diff != nil {
 		var err error
@@ -265,7 +265,7 @@ func history(ctx context.Context, q sqldb.Querier, t domain.Ticket, at time.Time
 
 // mutate is the single write path for an existing ticket: load, apply fn,
 // write with a revision guard, record history.
-func (s *Store) mutate(ctx context.Context, q sqldb.Querier, id, actor, op string,
+func (s *Store) mutate(ctx context.Context, q *sqldb.Queries, id, actor, op string,
 	fn func(t *domain.Ticket) (diff any, err error),
 ) (domain.Ticket, error) {
 	return s.mutateWith(ctx, q, id, actor, op, fn, nil)
@@ -273,7 +273,7 @@ func (s *Store) mutate(ctx context.Context, q sqldb.Querier, id, actor, op strin
 
 // writeFn writes t (already at its new revision) over prev. It returns
 // the rows changed; 0 means the write's guard did not hold.
-type writeFn func(ctx context.Context, q sqldb.Querier, t domain.Ticket, prev int64, now time.Time) (int64, error)
+type writeFn func(ctx context.Context, q *sqldb.Queries, t domain.Ticket, prev int64, now time.Time) (int64, error)
 
 // errGuard is a guarded write that matched no row; callers turn it into
 // the error (or skip) that fits them.
@@ -281,7 +281,7 @@ var errGuard = errors.New("guard did not hold")
 
 // mutateWith is mutate with a custom write. With w non-nil, a write that
 // changes no row returns errGuard wrapped with ErrConflict.
-func (s *Store) mutateWith(ctx context.Context, q sqldb.Querier, id, actor, op string,
+func (s *Store) mutateWith(ctx context.Context, q *sqldb.Queries, id, actor, op string,
 	fn func(t *domain.Ticket) (diff any, err error), w writeFn,
 ) (domain.Ticket, error) {
 	t, err := s.get(ctx, q, id)
@@ -335,7 +335,7 @@ func (s *Store) mutateWith(ctx context.Context, q sqldb.Querier, id, actor, op s
 	return t, nil
 }
 
-func (s *Store) insert(ctx context.Context, q sqldb.Querier, actor string, nt store.NewTicket) (domain.Ticket, error) {
+func (s *Store) insert(ctx context.Context, q *sqldb.Queries, actor string, nt store.NewTicket) (domain.Ticket, error) {
 	if nt.Project == "" {
 		return domain.Ticket{}, fmt.Errorf("%w: project is required", domain.ErrInvalid)
 	}
@@ -421,7 +421,7 @@ func (s *Store) classify(err error, id string) error {
 // Apply checks Unclaimed, inserts tickets, re-parents, removes and adds
 // edges in one transaction.
 func (s *Store) Apply(ctx context.Context, actor string, g store.Graph) (out []domain.Ticket, err error) {
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		for _, id := range slices.Sorted(maps.Keys(g.Revisions)) {
 			t, err := s.get(ctx, q, id)
 			if err != nil {
@@ -514,7 +514,7 @@ func (s *Store) Apply(ctx context.Context, actor string, g store.Graph) (out []d
 // (seq bumps a counter).
 func (s *Store) NewID(project string) (string, error) {
 	var id string
-	err := s.tx(context.Background(), func(q sqldb.Querier) error {
+	err := s.tx(context.Background(), func(q *sqldb.Queries) error {
 		var err error
 		id, err = s.mint(context.Background(), q, project, "")
 		return err
@@ -523,7 +523,7 @@ func (s *Store) NewID(project string) (string, error) {
 }
 
 // mint returns a new id for project inside the write transaction q.
-func (s *Store) mint(ctx context.Context, q sqldb.Querier, project, tag string) (string, error) {
+func (s *Store) mint(ctx context.Context, q *sqldb.Queries, project, tag string) (string, error) {
 	var spec ids.Spec
 	if s.idSpec != nil {
 		spec = s.idSpec(project)
@@ -539,7 +539,7 @@ func (s *Store) mint(ctx context.Context, q sqldb.Querier, project, tag string) 
 
 // nextSeq bumps prefix's seq counter. The first use starts it past every
 // seq-shaped id already under the prefix.
-func nextSeq(ctx context.Context, q sqldb.Querier, prefix string) (int64, error) {
+func nextSeq(ctx context.Context, q *sqldb.Queries, prefix string) (int64, error) {
 	n, err := q.BumpSeq(ctx, prefix)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return n, err
@@ -587,7 +587,7 @@ func checkLease(holder string, lease time.Duration) error {
 
 // claimWrite is the guarded write of a claim: it holds only if the
 // ticket is still unblocked when written (#406).
-func claimWrite(ctx context.Context, q sqldb.Querier, t domain.Ticket, prev int64, now time.Time) (int64, error) {
+func claimWrite(ctx context.Context, q *sqldb.Queries, t domain.Ticket, prev int64, now time.Time) (int64, error) {
 	return q.ClaimWriteTicket(ctx, sqldb.ClaimWriteTicketParams{
 		Status: string(t.Status), Holder: t.Holder, LeaseUntil: ns(t.LeaseUntil), Fence: t.Fence,
 		Revision: t.Revision, UpdatedAt: ns(now), ID: t.ID, ExpectedRevision: prev,
@@ -650,7 +650,7 @@ func (s *Store) Claim(ctx context.Context, id, holder string, lease time.Duratio
 	if err := checkLease(holder, lease); err != nil {
 		return t, c, err
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		blocked, err := s.blocked(ctx, q, id)
 		if err != nil {
 			return err
@@ -681,7 +681,7 @@ func (s *Store) Claim(ctx context.Context, id, holder string, lease time.Duratio
 	return t, c, err
 }
 
-func (s *Store) blocked(ctx context.Context, q sqldb.Querier, id string) (bool, error) {
+func (s *Store) blocked(ctx context.Context, q *sqldb.Queries, id string) (bool, error) {
 	edges, err := q.ListEdges(ctx, id)
 	if err != nil {
 		return false, err
@@ -716,7 +716,7 @@ func (s *Store) Heartbeat(ctx context.Context, c store.Claim, lease time.Duratio
 	// Through tx so a lost race (Postgres 40001) is rerun and, at the
 	// limit, reported as ErrConflict, not a raw driver error (JOB-38).
 	var n int64
-	err := s.tx(ctx, func(q sqldb.Querier) error {
+	err := s.tx(ctx, func(q *sqldb.Queries) error {
 		var err error
 		n, err = q.Heartbeat(ctx, sqldb.HeartbeatParams{
 			LeaseUntil: ns(c.LeaseUntil), Now: ns(now), ID: c.TicketID, Holder: c.Holder, Fence: c.Fence,
@@ -770,7 +770,7 @@ func (s *Store) Expire(ctx context.Context, actor, holder, reason string) ([]str
 
 // release returns a held ticket to open and unassigned.
 func (s *Store) release(ctx context.Context, c store.Claim, reason string, until time.Time) (t domain.Ticket, err error) {
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		var note string
 		t, err = s.mutate(ctx, q, c.TicketID, c.Holder, "release", func(t *domain.Ticket) (any, error) {
 			d, n, err := storerules.Release(t, c, reason, until, s.now())
@@ -792,7 +792,7 @@ func (s *Store) handoff(ctx context.Context, actor, id string, c *store.Claim, p
 	if pool == "" {
 		return domain.Ticket{}, fmt.Errorf("%w: handoff needs a pool", domain.ErrInvalid)
 	}
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		t, err = s.mutate(ctx, q, id, actor, "handoff", func(t *domain.Ticket) (any, error) {
 			return storerules.Handoff(t, c, pool, note)
 		})
@@ -806,7 +806,7 @@ func (s *Store) handoff(ctx context.Context, actor, id string, c *store.Claim, p
 }
 
 // note adds a controller comment inside a transaction; empty is a no-op.
-func (s *Store) note(ctx context.Context, q sqldb.Querier, id, body string) error {
+func (s *Store) note(ctx context.Context, q *sqldb.Queries, id, body string) error {
 	if body == "" {
 		return nil
 	}
@@ -818,7 +818,7 @@ func (s *Store) note(ctx context.Context, q sqldb.Querier, id, body string) erro
 // request_changes close of a step within its round cap reopens o.Reopen
 // in the same transaction (JOB-98).
 func (s *Store) closeTicket(ctx context.Context, actor, id string, c *store.Claim, o store.Outcome) (t domain.Ticket, err error) {
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		var note string
 		t, err = s.mutate(ctx, q, id, actor, "close", func(t *domain.Ticket) (any, error) {
 			d, n, err := storerules.Close(t, c, o.Close, s.now(), o.StepResult)
@@ -852,14 +852,14 @@ func (s *Store) closeTicket(ctx context.Context, actor, id string, c *store.Clai
 }
 
 // reopen returns a closed ticket to open, keeping its holder unset.
-func (s *Store) reopen(ctx context.Context, q sqldb.Querier, actor, id string, ifRev int64) (domain.Ticket, error) {
+func (s *Store) reopen(ctx context.Context, q *sqldb.Queries, actor, id string, ifRev int64) (domain.Ticket, error) {
 	return s.mutate(ctx, q, id, actor, "reopen", func(t *domain.Ticket) (any, error) {
 		return nil, storerules.ReopenClosed(t, ifRev)
 	})
 }
 
-func (s *Store) reopenAll(ctx context.Context, actor, op string, ids func(q sqldb.Querier) ([]string, error), diff any, w writeFn) (out []string, err error) {
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+func (s *Store) reopenAll(ctx context.Context, actor, op string, ids func(q *sqldb.Queries) ([]string, error), diff any, w writeFn) (out []string, err error) {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		// tx reruns this after a lost write race: ids a rolled-back
 		// attempt reopened must not be reported (JOB-38).
 		out = nil
@@ -899,7 +899,7 @@ func (s *Store) releaseHolder(ctx context.Context, actor, holder, reason string)
 		return nil, fmt.Errorf("%w: holder is required", domain.ErrInvalid)
 	}
 	return s.reopenAll(ctx, actor, "release",
-		func(q sqldb.Querier) ([]string, error) { return q.HeldBy(ctx, holder) },
+		func(q *sqldb.Queries) ([]string, error) { return q.HeldBy(ctx, holder) },
 		map[string]any{"reason": reason}, nil)
 }
 
@@ -920,8 +920,8 @@ func (s *Store) sweepLeases(ctx context.Context, actor string) ([]string, error)
 		return nil, nil
 	}
 	return s.reopenAll(ctx, actor, "lease_expired",
-		func(q sqldb.Querier) ([]string, error) { return q.ExpiredLeases(ctx, ns(now)) }, nil,
-		func(ctx context.Context, q sqldb.Querier, t domain.Ticket, prev int64, at time.Time) (int64, error) {
+		func(q *sqldb.Queries) ([]string, error) { return q.ExpiredLeases(ctx, ns(now)) }, nil,
+		func(ctx context.Context, q *sqldb.Queries, t domain.Ticket, prev int64, at time.Time) (int64, error) {
 			return q.ExpireWriteTicket(ctx, sqldb.ExpireWriteTicketParams{
 				Status: string(t.Status), Resolution: t.Resolution, Holder: t.Holder,
 				LeaseUntil: ns(t.LeaseUntil), Fields: string(t.Fields), Revision: t.Revision,
@@ -942,7 +942,7 @@ func (s *Store) Update(ctx context.Context, actor, id string, u store.Update) (t
 	// alone, as those writes always have.
 	fields := !extras || u.IfRevision != 0 || u.Title != nil || u.Body != nil || u.Priority != nil ||
 		u.Pool != nil || u.Holder != nil || u.DeferUntil != nil || u.Fields != nil || u.Meta != nil
-	err = s.tx(ctx, func(q sqldb.Querier) error {
+	err = s.tx(ctx, func(q *sqldb.Queries) error {
 		if u.Reopen {
 			if t, err = s.reopen(ctx, q, actor, id, u.IfRevision); err != nil {
 				return err
@@ -1006,13 +1006,13 @@ func (s *Store) Update(ctx context.Context, actor, id string, u store.Update) (t
 	return t, err
 }
 
-func (s *Store) updateFields(ctx context.Context, q sqldb.Querier, actor, id string, u store.Update) (domain.Ticket, error) {
+func (s *Store) updateFields(ctx context.Context, q *sqldb.Queries, actor, id string, u store.Update) (domain.Ticket, error) {
 	return s.mutate(ctx, q, id, actor, "update", func(t *domain.Ticket) (any, error) {
 		return storerules.ApplyUpdate(t, u)
 	})
 }
 
-func (s *Store) addEdge(ctx context.Context, q sqldb.Querier, actor string, e domain.Edge) error {
+func (s *Store) addEdge(ctx context.Context, q *sqldb.Queries, actor string, e domain.Edge) error {
 	if !e.Kind.Valid() {
 		return fmt.Errorf("%w: edge kind %q", domain.ErrInvalid, e.Kind)
 	}
@@ -1041,7 +1041,7 @@ func (s *Store) addEdge(ctx context.Context, q sqldb.Querier, actor string, e do
 	return history(ctx, q, t, now, actor, "edge_add", map[string]any{"to": e.To, "kind": e.Kind})
 }
 
-func (s *Store) removeEdge(ctx context.Context, q sqldb.Querier, actor string, e domain.Edge) error {
+func (s *Store) removeEdge(ctx context.Context, q *sqldb.Queries, actor string, e domain.Edge) error {
 	n, err := q.DeleteEdge(ctx, sqldb.DeleteEdgeParams{FromID: e.From, ToID: e.To, Kind: string(e.Kind)})
 	if err != nil {
 		return err
@@ -1056,7 +1056,7 @@ func (s *Store) removeEdge(ctx context.Context, q sqldb.Querier, actor string, e
 	return history(ctx, q, t, s.now(), actor, "edge_remove", map[string]any{"to": e.To, "kind": e.Kind})
 }
 
-func (s *Store) addLabel(ctx context.Context, q sqldb.Querier, id, label string) error {
+func (s *Store) addLabel(ctx context.Context, q *sqldb.Queries, id, label string) error {
 	label = strings.TrimSpace(label)
 	if label == "" {
 		return fmt.Errorf("%w: empty label", domain.ErrInvalid)
@@ -1067,7 +1067,7 @@ func (s *Store) addLabel(ctx context.Context, q sqldb.Querier, id, label string)
 
 // Record adds a history row without changing the ticket.
 func (s *Store) Record(ctx context.Context, actor, id, op string, diff any) error {
-	return s.tx(ctx, func(q sqldb.Querier) error {
+	return s.tx(ctx, func(q *sqldb.Queries) error {
 		t, err := s.get(ctx, q, id)
 		if err != nil {
 			return err
@@ -1078,7 +1078,7 @@ func (s *Store) Record(ctx context.Context, actor, id, op string, diff any) erro
 
 // graphComment appends one Graph comment with its history row, as Update
 // does for its Comment.
-func (s *Store) graphComment(ctx context.Context, q sqldb.Querier, actor string, c store.GraphComment) error {
+func (s *Store) graphComment(ctx context.Context, q *sqldb.Queries, actor string, c store.GraphComment) error {
 	if strings.TrimSpace(c.Body) == "" {
 		return fmt.Errorf("%w: empty comment", domain.ErrInvalid)
 	}
