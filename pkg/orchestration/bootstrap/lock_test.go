@@ -1,4 +1,4 @@
-package control
+package bootstrap
 
 import (
 	"os"
@@ -16,7 +16,7 @@ import (
 func TestLockReleasedWhileFdShared(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "controller.lock")
-	unlock, err := lock(path)
+	unlock, err := Lock(path)
 	require.NoError(t, err)
 
 	// Dup the lock's fd, standing in for the forked child's copy.
@@ -35,7 +35,7 @@ func TestLockReleasedWhileFdShared(t *testing.T) {
 	defer func() { _ = unix.Close(shared) }()
 
 	unlock()
-	again, err := lock(path)
+	again, err := Lock(path)
 	require.NoError(t, err, "lock still held through the shared descriptor")
 	again()
 }

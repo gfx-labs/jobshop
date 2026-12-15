@@ -5,17 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/artifacts"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -27,15 +26,15 @@ import (
 // <root>/artifacts/<id>/, a dir sessions cannot write from the sandbox.
 
 const (
-	artifactLabel    = "artifact"
-	artifactMetaPack = "artifact"
+	artifactLabel    = artifacts.Label
+	artifactMetaPack = artifacts.Label
 	// resolutionAcknowledged closes an artifact a human read.
 	resolutionAcknowledged = "acknowledged"
 )
 
 // artifactDir is where an artifact's attachments live.
 func (c *Controller) artifactDir(id string) string {
-	return filepath.Join(c.root.Dir, "artifacts", id)
+	return artifacts.Dir(c.root.Dir, id)
 }
 
 func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.ArtifactDeliverParams) (any, error) {
@@ -74,7 +73,7 @@ func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.Artifa
 		return nil, err
 	}
 	if len(files) > 0 {
-		if am.Files, err = c.copyArtifactFiles(id, files); err != nil {
+		if am.Files, err = artifacts.Copy(c.root.Dir, id, files); err != nil {
 			return nil, err
 		}
 	}
@@ -147,17 +146,10 @@ func (c *Controller) artifactRun(ctx context.Context, t domain.Ticket) (run, tri
 	return run, metaString(r.Meta, triggerPack, "name")
 }
 
-// artifactFile is one attachment to copy.
-type artifactFile struct {
-	path string
-	name string
-	size int64
-}
-
 // artifactFiles checks the paths and the size cap before anything is
 // written. A session may only pass files inside its session dir or
 // worktree, after symlinks are resolved.
-func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string) ([]artifactFile, error) {
+func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string) ([]artifacts.File, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -173,110 +165,7 @@ func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string
 			sessionDir = dir
 		}
 	}
-	var out []artifactFile
-	var total int64
-	for _, p := range paths {
-		if !filepath.IsAbs(p) {
-			return nil, fmt.Errorf("%w: attachment %q must be an absolute path", domain.ErrInvalid, p)
-		}
-		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil {
-			return nil, fmt.Errorf("%w: attachment %s: %w", domain.ErrInvalid, p, err)
-		}
-		if !sc.admin && (sessionDir == "" || !sandbox.Within(resolved, sessionDir)) {
-			return nil, forbidden("attachment %s is outside the session dir", p)
-		}
-		fi, err := os.Stat(resolved)
-		if err != nil {
-			return nil, fmt.Errorf("%w: attachment %s: %w", domain.ErrInvalid, p, err)
-		}
-		if !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("%w: attachment %s is not a regular file", domain.ErrInvalid, p)
-		}
-		name := filepath.Base(p)
-		if !validArtifactName(name) {
-			return nil, fmt.Errorf("%w: attachment name %q is not allowed", domain.ErrInvalid, name)
-		}
-		if slices.ContainsFunc(out, func(f artifactFile) bool { return f.name == name }) {
-			return nil, fmt.Errorf("%w: two attachments are named %s", domain.ErrInvalid, name)
-		}
-		total += fi.Size()
-		out = append(out, artifactFile{path: resolved, name: name, size: fi.Size()})
-	}
-	if limit := c.config().Artifacts.MaxBytesOrDefault(); total > limit {
-		return nil, fmt.Errorf("%w: attachments total %d bytes, over artifacts.max_bytes %d; nothing was delivered", domain.ErrInvalid, total, limit)
-	}
-	return out, nil
-}
-
-// validArtifactName is a plain file name Desk can serve by name.
-func validArtifactName(name string) bool {
-	return name != "" && !strings.HasPrefix(name, ".") &&
-		!strings.ContainsAny(name, "/\\\x00") && len(name) <= 255
-}
-
-// copyArtifactFiles copies into a temp dir and renames it into place, so
-// a failed copy leaves nothing behind.
-func (c *Controller) copyArtifactFiles(id string, files []artifactFile) ([]rpc.ArtifactFile, error) {
-	base := filepath.Join(c.root.Dir, "artifacts")
-	if err := os.MkdirAll(base, 0o750); err != nil {
-		return nil, err
-	}
-	tmp, err := os.MkdirTemp(base, ".tmp-"+id+"-")
-	if err != nil {
-		return nil, err
-	}
-	out := make([]rpc.ArtifactFile, 0, len(files))
-	for _, f := range files {
-		n, err := copyFile(f.path, filepath.Join(tmp, f.name), f.size)
-		if err != nil {
-			_ = os.RemoveAll(tmp)
-			return nil, err
-		}
-		typ := mime.TypeByExtension(filepath.Ext(f.name))
-		out = append(out, rpc.ArtifactFile{Name: f.name, Size: n, Type: typ})
-	}
-	if err := os.Rename(tmp, c.artifactDir(id)); err != nil {
-		_ = os.RemoveAll(tmp)
-		return nil, err
-	}
-	return out, nil
-}
-
-// copyFile copies at most limit bytes: a file that grew after the size
-// check fails instead of passing the cap.
-func copyFile(src, dst string, limit int64) (int64, error) {
-	in, err := os.Open(src)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(out, io.LimitReader(in, limit+1))
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil && n > limit {
-		err = fmt.Errorf("%w: attachment %s changed size while copying", domain.ErrInvalid, filepath.Base(src))
-	}
-	return n, err
-}
-
-// artifactOf parses meta.artifact; ok is false for other tickets.
-func artifactOf(t domain.Ticket) (rpc.ArtifactMeta, bool) {
-	var am rpc.ArtifactMeta
-	if !slices.Contains(t.Labels, artifactLabel) || t.Kind != domain.KindMessage {
-		return am, false
-	}
-	_ = json.Unmarshal(domain.MetaMap(t.Meta)[artifactMetaPack], &am)
-	return am, true
-}
-
-func toArtifact(t domain.Ticket, am rpc.ArtifactMeta) rpc.Artifact {
-	return rpc.Artifact{Ticket: t, Meta: am, Read: t.Status == domain.StatusClosed}
+	return artifacts.Validate(paths, sc.admin, sessionDir, c.config().Artifacts.MaxBytesOrDefault())
 }
 
 // artifactList lists artifacts unread first, then newest first.
@@ -292,27 +181,7 @@ func (c *Controller) artifactList(ctx context.Context, sc scope, p rpc.ArtifactL
 	if err != nil {
 		return nil, err
 	}
-	out := []rpc.Artifact{}
-	for _, t := range ts {
-		am, ok := artifactOf(t)
-		if !ok || (p.Trigger != "" && am.Trigger != p.Trigger) || (p.Pool != "" && am.Pool != p.Pool) {
-			continue
-		}
-		out = append(out, toArtifact(t, am))
-	}
-	slices.SortStableFunc(out, func(a, b rpc.Artifact) int {
-		if a.Read != b.Read {
-			if a.Read {
-				return 1
-			}
-			return -1
-		}
-		return b.Ticket.CreatedAt.Compare(a.Ticket.CreatedAt)
-	})
-	if p.Limit > 0 && len(out) > p.Limit {
-		out = out[:p.Limit]
-	}
-	return out, nil
+	return artifacts.List(ts, p), nil
 }
 
 func (c *Controller) getArtifact(ctx context.Context, sc scope, id string) (domain.Ticket, rpc.ArtifactMeta, error) {
@@ -323,7 +192,7 @@ func (c *Controller) getArtifact(ctx context.Context, sc scope, id string) (doma
 	if !sc.admin && t.Project != sc.project {
 		return t, rpc.ArtifactMeta{}, domain.ErrNotFound
 	}
-	am, ok := artifactOf(t)
+	am, ok := artifacts.Meta(t)
 	if !ok {
 		return t, am, fmt.Errorf("%w: %s is not an artifact", domain.ErrInvalid, id)
 	}
@@ -335,7 +204,7 @@ func (c *Controller) artifactShow(ctx context.Context, sc scope, p rpc.IDParams)
 	if err != nil {
 		return nil, err
 	}
-	r := rpc.ArtifactShowResult{Artifact: toArtifact(t, am)}
+	r := rpc.ArtifactShowResult{Artifact: artifacts.View(t, am)}
 	th, err := c.store.Thread(ctx, t.ID, store.Parts{Comments: true, History: true})
 	if err != nil {
 		return nil, err
@@ -367,7 +236,7 @@ func (c *Controller) artifactAck(ctx context.Context, sc scope, p rpc.ArtifactAc
 	if t, err = store.Close(ctx, c.store, sc.actor, t.ID, nil, resolutionAcknowledged); err != nil {
 		return nil, err
 	}
-	return toArtifact(t, am), nil
+	return artifacts.View(t, am), nil
 }
 
 // artifactPruneEvery spaces attachment prunes; retention is days.
@@ -392,7 +261,7 @@ func (c *Controller) pruneArtifactsBefore(ctx context.Context, cutoff time.Time)
 	n := 0
 	var errs []error
 	for _, t := range ts {
-		am, ok := artifactOf(t)
+		am, ok := artifacts.Meta(t)
 		if !ok || t.ClosedAt.IsZero() || !t.ClosedAt.Before(cutoff) ||
 			!slices.ContainsFunc(am.Files, func(f rpc.ArtifactFile) bool { return !f.Pruned }) {
 			continue

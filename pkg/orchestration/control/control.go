@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/orchestration/bootstrap"
+
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -26,7 +28,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/sys/unix"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -49,7 +50,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/journal/compress"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal/ship"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/postgres"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/writekey"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
@@ -408,14 +408,14 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	if opt.Clock == nil {
 		opt.Clock = clock.Real{}
 	}
-	unlock, err := lock(root.Lock())
+	unlock, err := bootstrap.Lock(root.Lock())
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
 	ev := newHub(opt.EventBuffer)
-	st, err := openStore(ctx, root, cfg.Store, storeOptions{Now: opt.Clock.Now, OnCommit: ev.kick, Prefix: func(p string) string {
+	st, err := bootstrap.OpenStore(ctx, root, cfg.Store, bootstrap.StoreOptions{Now: opt.Clock.Now, OnCommit: ev.kick, Prefix: func(p string) string {
 		// Follows reloads, so a project added later gets its prefix.
 		return live.Load().cfg.Prefix(p)
 	}, IDs: func(p string) idgen.Spec {
@@ -501,50 +501,8 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	return c.serve()
 }
 
-func lock(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another controller holds %s", path)
-		}
-		return nil, err
-	}
-	// Unlock before close (#601): a flock belongs to the open file
-	// description, and a child forked by another goroutine holds a copy
-	// until its exec closes it, so close alone can leave the lock held and
-	// a restarted controller in the same process fails to take it.
-	return func() {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		_ = f.Close()
-	}, nil
-}
-
-// listen binds a unix socket, replacing a stale one. The controller lock
-// guarantees no live owner exists for any socket under the root.
-func listen(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-	return ln, nil
-}
-
 func (c *Controller) serve() error {
-	admin, err := listen(c.root.AdminSocket())
+	admin, err := bootstrap.Listen(c.root.AdminSocket())
 	if err != nil {
 		return err
 	}
@@ -818,7 +776,7 @@ func (c *Controller) openSession(t domain.Ticket) error {
 	if _, ok := c.sessions[t.ID]; ok {
 		return nil
 	}
-	ln, err := listen(c.socketPath(t.ID))
+	ln, err := bootstrap.Listen(c.socketPath(t.ID))
 	if err != nil {
 		return err
 	}
@@ -1046,25 +1004,4 @@ func init() {
 		rpc.MethodTicketUndefer:     bind((*Controller).ticketUndefer),
 		rpc.MethodDeskExec:          bind((*Controller).deskExec),
 	}
-}
-
-// storeOptions are the options both stores take.
-type storeOptions struct {
-	Now      func() time.Time
-	Prefix   func(string) string
-	IDs      func(string) idgen.Spec
-	OnCommit func()
-}
-
-// openStore opens the configured ticket store (#493): SQLite at
-// root.DB() unless store.driver is postgres.
-func openStore(ctx context.Context, root config.Root, sc config.Store, opt storeOptions) (store.Store, error) {
-	if sc.DriverName() != config.StorePostgres {
-		return sqlite.Open(ctx, root.DB(), sqlite.Options{Now: opt.Now, Prefix: opt.Prefix, IDs: opt.IDs, OnCommit: opt.OnCommit})
-	}
-	dsn, err := sc.DSN(ctx, root.Dir)
-	if err != nil {
-		return nil, err
-	}
-	return postgres.Open(ctx, dsn, postgres.Options{Now: opt.Now, Prefix: opt.Prefix, IDs: opt.IDs, OnCommit: opt.OnCommit})
 }
