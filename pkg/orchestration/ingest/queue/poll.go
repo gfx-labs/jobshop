@@ -134,6 +134,7 @@ type Batch struct {
 	Comments, Activity, Webhooks []domain.InboxItem
 }
 
+// Add groups an admitted item with its delivery batch.
 func (b *Batch) Add(it domain.InboxItem) {
 	switch {
 	case strings.HasPrefix(it.DeliveryID, activityPrefix):

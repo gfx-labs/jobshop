@@ -20,8 +20,10 @@ const (
 	QuarantineLabel   = "quarantined"
 	quarantineCrashes = 3
 	quarantineFor     = time.Hour
-	PoolMetaPack      = "pool"
-	PoolPause         = 15 * time.Minute
+	// PoolMetaPack identifies pool escalation metadata.
+	PoolMetaPack = "pool"
+	// PoolPause is the cooldown after repeated crashes.
+	PoolPause = 15 * time.Minute
 )
 
 // TicketCrashes tracks crash releases since the last quarantine label change.

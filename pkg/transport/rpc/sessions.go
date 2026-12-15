@@ -33,6 +33,7 @@ type SessionSelection struct {
 	cutoff    time.Time
 }
 
+// Selection validates session filters and resolves relative times.
 func (p SessionListParams) Selection(now time.Time) (SessionSelection, error) {
 	if p.Since < 0 {
 		return SessionSelection{}, fmt.Errorf("%w: since must not be negative", domain.ErrInvalid)
@@ -52,6 +53,7 @@ func (p SessionListParams) Selection(now time.Time) (SessionSelection, error) {
 	return q, nil
 }
 
+// Matches applies the resolved filters to a session ticket.
 func (q SessionSelection) Matches(t domain.Ticket) bool {
 	return (q.state == "" || q.state == t.Resolution) && (q.cutoff.IsZero() || !t.ClosedAt.Before(q.cutoff))
 }
