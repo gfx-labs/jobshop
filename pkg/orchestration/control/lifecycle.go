@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -57,7 +56,7 @@ func (c *Controller) orphansWith(ctx context.Context, open []domain.Ticket, clos
 			probe = append(probe, id)
 		}
 	}
-	alive, took := c.probeHosts(probe)
+	alive, took := session.ProbeHosts(probe, c.root.SessionDir, c.hostAliveFn(), c.now)
 	var out []string
 	p := 0
 	for _, e := range entries {
@@ -79,48 +78,7 @@ func (c *Controller) orphansWith(ctx context.Context, open []domain.Ticket, clos
 	return out
 }
 
-// parallelProbeMin is how many directories a walk must probe before it
-// probes them from several goroutines. Each probe opens two files; on the
-// first scan after a start (thousands of directories, cold inode cache)
-// the opens wait on the disk, and overlapping them cuts the walk (#1354).
-// A steady-state scan probes a few new directories, which stay in order.
-const parallelProbeMin = 64
-
-// probeWorkers bounds the goroutines of one parallel probe.
-const probeWorkers = 8
-
-// probeHosts reports, for each id, whether its host runs and how long the
-// probe took, in the order of ids.
-func (c *Controller) probeHosts(ids []string) (alive []bool, took []time.Duration) {
-	alive, took = make([]bool, len(ids)), make([]time.Duration, len(ids))
-	fn := c.hostAliveFn()
-	one := func(i int) {
-		start := c.now()
-		alive[i] = fn(c.root.SessionDir(ids[i]))
-		took[i] = c.since(start)
-	}
-	if len(ids) < parallelProbeMin {
-		for i := range ids {
-			one(i)
-		}
-		return alive, took
-	}
-	var wg sync.WaitGroup
-	var next atomic.Int64
-	for range probeWorkers {
-		wg.Go(func() {
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= len(ids) {
-					return
-				}
-				one(i)
-			}
-		})
-	}
-	wg.Wait()
-	return alive, took
-}
+const parallelProbeMin = session.ParallelProbeMin
 
 // hostAliveFn is session.HostAlive; tests replace hostAlive to count probes.
 func (c *Controller) hostAliveFn() func(dir string) bool {

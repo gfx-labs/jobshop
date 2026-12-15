@@ -2,8 +2,6 @@ package control
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +10,6 @@ import (
 	"maps"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,7 +28,6 @@ import (
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
-	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
@@ -47,7 +43,6 @@ const (
 	defaultIdle       = 5 * time.Minute
 	defaultChatIdle   = time.Hour
 	defaultTurn       = 2 * time.Hour
-	hostLease         = 30 * time.Minute
 	unclosedDeferral  = 10 * time.Minute
 	resolutionIdle    = "idle"
 	resolutionCrashed = "crashed"
@@ -1400,63 +1395,14 @@ func (c *Controller) hostSpec(t domain.Ticket, f domain.SessionFields) (session.
 	if err != nil {
 		return session.Spec{}, "", err
 	}
-	dir := c.root.SessionDir(t.ID)
-	env := []string{
-		"JOBSHOP_SOCKET=" + c.socketPath(t.ID),
-		"JOBSHOP_SESSION=" + t.ID,
-		"PATH=" + filepath.Dir(exe) + string(os.PathListSeparator) + os.Getenv("PATH"),
-		// Agents may run tools in a login shell (jcode does after a resume:
-		// `bash -lc`). On NixOS /etc/profile then sources set-environment,
-		// which overwrites PATH with the system one, so jobshop and gh
-		// vanish (#253). This marker makes it skip that and keep ours.
-		"__NIXOS_SET_ENVIRONMENT_DONE=1",
-	}
-	for k, v := range agent.Env {
-		env = append(env, k+"="+v)
-	}
-	if f.TraceParent != "" {
-		// The agent's `jobshop` calls join the session's trace.
-		env = append(env, "JOBSHOP_TRACEPARENT="+f.TraceParent)
-	}
-	// ${SESSION_DIR} lets an agent keep per-session state, e.g.
-	// `jcode acp --socket ${SESSION_DIR}/jcode.sock` for a private daemon
-	// whose tool shells inherit this env.
-	args := make([]string, len(agent.Args))
-	for i, a := range agent.Args {
-		args[i] = strings.ReplaceAll(a, "${SESSION_DIR}", dir)
-	}
-	// The sandbox config is hashed with the env, so a reload that changes
-	// it refreshes idle sessions like an env change (#262).
-	spec := session.Spec{Spec: host.Spec{
-		Protocol: host.Protocol, Session: t.ID, Command: agent.Command, Args: args,
-		Env: env, EnvHash: envHash(hostInheritedEnv(), slices.Concat(env, c.sandboxKey(t.Pool), c.isolationKey(t.Pool))), Dir: c.sessionCwd(t),
-		LeaseMS: hostLease.Milliseconds(),
-	}}
-	return spec, exe, nil
+	return session.BuildSpec(agent, session.Launch{
+		ID: t.ID, HostDir: c.root.SessionDir(t.ID), Socket: c.socketPath(t.ID),
+		Exe: exe, Cwd: c.sessionCwd(t), TraceParent: f.TraceParent,
+		SandboxKey: c.sandboxKey(t.Pool), IsolationKey: c.isolationKey(t.Pool),
+	}), exe, nil
 }
 
-// hostInheritedEnv is the controller env a spawned host starts with.
-func hostInheritedEnv() []string {
-	// systemd sets these per service start; hashing them would refresh
-	// every session on each controller restart.
-	return withoutEnv(os.Environ(), "JOBSHOP_ROOT", "JOBSHOP_SOCKET",
-		"INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE")
-}
-
-// envHash hashes the agent's final env (inherited, overridden by env),
-// sorted so agent.Env map order does not matter.
-func envHash(inherited, env []string) string {
-	m := map[string]string{}
-	for _, kv := range slices.Concat(inherited, env) {
-		k, v, _ := strings.Cut(kv, "=")
-		m[k] = v
-	}
-	h := sha256.New()
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		_, _ = fmt.Fprintf(h, "%s=%s\x00", k, m[k])
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
+func hostInheritedEnv() []string { return session.InheritedEnv() }
 
 // spawnHost prepares the session directory and starts a detached host.
 func (c *Controller) spawnHost(t domain.Ticket, f domain.SessionFields) error {
@@ -1482,55 +1428,21 @@ func (c *Controller) spawnHost(t domain.Ticket, f domain.SessionFields) error {
 	if err := c.checkSandboxDNS(t.Pool, spec.Sandbox); err != nil {
 		return err
 	}
-	if home != "" {
-		// Sandboxed, "~/" binds land at the controller's HOME path, so
-		// HOME stays that path; unsandboxed it is the mapped home itself.
-		h := home
-		if spec.Sandbox != nil {
-			h, _ = os.UserHomeDir()
-		}
-		if h != "" {
-			spec.Env = append(spec.Env, "HOME="+h)
-		}
-	}
+	spec.SetHome(home)
 	if err := c.applyIsolation(&spec.Spec, t.Pool); err != nil {
 		return err
 	}
-	if u := c.config().IsolationFor(t.Pool).User; u != nil && u.Slots() > 0 {
-		if err := sandbox.RestrictSession(spec.User, spec.Dir, *u, f.Slot, dir); err != nil {
-			return err
-		}
-	} else if u := spec.User; u != nil && len(u.Groups) > 0 {
-		// The mapped user reaches cli.sock and writes the worktree through
-		// the first shared group, so the controller and refinery can still
-		// read and remove what it leaves.
-		if err := sandbox.ShareDir(dir, u.Groups[0], false); err != nil {
-			return host.Permanentf("isolation: share session dir: %w", err)
-		}
-		if err := sandbox.ShareDir(spec.Dir, u.Groups[0], true); err != nil {
-			return host.Permanentf("isolation: share worktree: %w", err)
-		}
+	if err := spec.Restrict(dir, c.config().IsolationFor(t.Pool).User, f.Slot); err != nil {
+		return err
 	}
 	if home != "" {
 		if err := c.checkMappedAccess(spec.Spec, f.Slot, t.Pool); err != nil {
 			return err
 		}
 	}
-	// A worktree was just made; any other cwd must already exist. The
-	// host dir check rejects a session whose acp.sock would pass the unix
-	// socket path limit before the host starts and fails at bind (acphost#79).
-	if err := host.CheckSpawn(spec.Spec, worktree, host.WithHostDir(dir)); err != nil {
+	if err := spec.Prepare(dir, worktree, c.opt.ShellProbe); err != nil {
 		return err
 	}
-	if err := session.ProbeShell(spec.Spec, hostInheritedEnv(), c.opt.ShellProbe); err != nil {
-		return err
-	}
-	if err := session.Write(dir, spec); err != nil {
-		return err
-	}
-	// The previous host's exit record would make connect() report this
-	// host as exited before it has taken the lock.
-	_ = os.Remove(filepath.Join(dir, host.ExitFile))
 	if c.opt.Hosts != nil {
 		if err := c.opt.Hosts.Start(dir); err != nil {
 			return err
@@ -1553,16 +1465,6 @@ func (c *Controller) hostExe() (string, error) {
 	// The host runs the exact build of this controller even if the release
 	// symlink moves later.
 	return os.Readlink("/proc/self/exe")
-}
-
-func withoutEnv(env []string, keys ...string) []string {
-	out := env[:0:0]
-	for _, kv := range env {
-		if k, _, ok := strings.Cut(kv, "="); !ok || !slices.Contains(keys, k) {
-			out = append(out, kv)
-		}
-	}
-	return out
 }
 
 // ensureWorktree makes the session's worktree of the pool repo. It reports
@@ -1627,55 +1529,11 @@ func (c *Controller) sessionRepo(ctx context.Context, id string) string {
 	return f.Repo
 }
 
-// addWorktree makes a locked, detached worktree of repo at ref (default
-// HEAD) in cwd unless cwd exists. what names the owner in errors.
+// Serialize git changes with removals and other sessions sharing this checkout.
 func (c *Controller) addWorktree(repo, ref, cwd, reason, what string) error {
 	c.gitMu.Lock()
 	defer c.gitMu.Unlock()
-	if _, err := os.Stat(cwd); err == nil {
-		return nil
-	}
-	if st, err := os.Stat(repo); err != nil {
-		return host.Permanentf("%s repo %s: %w", what, repo, err)
-	} else if !st.IsDir() {
-		return host.Permanentf("%s repo %s is not a directory", what, repo)
-	}
-	if ref == "" {
-		ref = "HEAD"
-	}
-	// Start from the latest remote state; a failed fetch (offline, no
-	// remote) still allows a worktree from what is there.
-	if out, err := exec.Command("git", "-C", repo, "fetch", "--quiet", "--prune").CombinedOutput(); err != nil {
-		c.log.Warn("git fetch", "repo", repo, "err", err, "out", strings.TrimSpace(string(out)))
-	}
-	// A worktree deleted without git (rm -rf) stays registered and makes
-	// `worktree add` refuse the same path. It is locked (below) and prune
-	// skips locked entries, so unlock it first.
-	_ = exec.Command("git", "-C", repo, "worktree", "unlock", cwd).Run()
-	if out, err := exec.Command("git", "-C", repo, "worktree", "prune").CombinedOutput(); err != nil {
-		c.log.Warn("git worktree prune", "repo", repo, "err", err, "out", strings.TrimSpace(string(out)))
-	}
-	out, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach",
-		"--lock", "--reason", reason, cwd, ref).CombinedOutput()
-	if err != nil {
-		err = fmt.Errorf("git worktree add: %w: %s", err, strings.TrimSpace(string(out)))
-		if worktreeAddPermanent(string(out)) {
-			err = &host.PermanentError{Err: err}
-		}
-		return err
-	}
-	return nil
-}
-
-// worktreeAddPermanent matches git's messages for a repo or ref that is
-// not there; lock and transient I/O failures are not matched.
-func worktreeAddPermanent(out string) bool {
-	for _, s := range []string{"not a git repository", "invalid reference", "not a valid object name", "Permission denied", "No such file or directory"} {
-		if strings.Contains(out, s) {
-			return true
-		}
-	}
-	return false
+	return session.AddWorktree(c.log, repo, ref, cwd, reason, what)
 }
 
 // removeWorktree deletes a session's worktree. caller names the code path
@@ -1699,12 +1557,7 @@ func (c *Controller) removeWorktree(cfg *config.Config, t domain.Ticket, caller 
 	c.log.Info("removing session worktree", "session", t.ID, "caller", caller, "cwd", cwd)
 	c.gitMu.Lock()
 	defer c.gitMu.Unlock()
-	// The worktree is locked so outside `git worktree remove` (gh pr merge
-	// removing the worktree of a deleted branch) fails; two --force
-	// override the lock.
-	if out, err := exec.Command("git", "-C", repo, "worktree", "remove", "--force", "--force", cwd).CombinedOutput(); err != nil {
-		c.log.Warn("git worktree remove", "session", t.ID, "err", err, "out", strings.TrimSpace(string(out)))
-	}
+	session.RemoveWorktree(c.log, t.ID, repo, cwd)
 }
 
 // supervise runs once per tick: heartbeats claims held by live sessions and
