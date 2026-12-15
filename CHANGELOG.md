@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.0](https://github.com/gfx-labs/jobshop/compare/v0.11.0...v0.12.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* use standard cron, provider auth and concurrency libraries ([#1445](https://github.com/gfx-labs/jobshop/issues/1445))
+
+### Refactors
+
+* use standard cron, provider auth and concurrency libraries ([#1445](https://github.com/gfx-labs/jobshop/issues/1445)) ([64506b0](https://github.com/gfx-labs/jobshop/commit/64506b0e7a7dd39e8b925dc22f9f1966ccb542aa))
+
 ## [0.11.0](https://github.com/gfx-labs/jobshop/compare/v0.10.74...v0.11.0) (2026-12-15)
 
 
