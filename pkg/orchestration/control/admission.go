@@ -19,13 +19,6 @@ import (
 // pkg/orchestration/ingest/queue; this file claims pending items, stores a
 // run's outcome and files the hold ticket, all store writes.
 
-// pumpAdmission admits pending items and dispatches admitted ones (#442)
-// until the controller stops. The queue wakes it on an inbox change
-// (#679) and on a backstop timer.
-func (c *Controller) pumpAdmission() {
-	c.queue().RunPass(c.ctx, c.ingestPass)
-}
-
 // releaseAnswered moves held items whose needs-human ticket is closed
 // back to pending (#353). Admission only claims pending items; on the
 // next claim admit reads the answer through askedHuman: done admits,

@@ -33,9 +33,6 @@ func (c *Controller) activitySvc() *activity.Service {
 	return c.activity
 }
 
-// pumpActivity polls until the controller stops.
-func (c *Controller) pumpActivity() { c.activitySvc().Run(c.ctx, c.activitySource()) }
-
 // activityHost is the controller as activity.Host.
 type activityHost struct{ c *Controller }
 

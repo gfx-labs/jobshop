@@ -33,15 +33,7 @@ func (c *Controller) wakeWaitsFor(items []domain.InboxItem) {
 	}
 }
 
-func (c *Controller) signalWaits() {
-	if c.waitWake == nil {
-		return
-	}
-	select {
-	case c.waitWake <- struct{}{}:
-	default:
-	}
-}
+func (c *Controller) signalWaits() { notify(c.waitWake) }
 
 // pumpWaits evaluates waits: all of them on the interval, at the
 // earliest time condition and on a full wake; only the named ones on a

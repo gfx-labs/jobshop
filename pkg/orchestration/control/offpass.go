@@ -109,15 +109,7 @@ func (c *Controller) offFinish(key string, keep bool, v any) {
 // tick (JOB-193). The channel holds one wake, so wakes that arrive before
 // the loop takes one, or while a pass runs, cost one further pass in all.
 // A controller built by hand in a test has no channel.
-func (c *Controller) wakePass() {
-	if c.offWake == nil {
-		return
-	}
-	select {
-	case c.offWake <- struct{}{}:
-	default:
-	}
-}
+func (c *Controller) wakePass() { notify(c.offWake) }
 
 // offTimedOut logs and counts a call whose ctx ran out its timeout.
 func (c *Controller) offTimedOut(ctx context.Context, poller, key string, timeout time.Duration) {
@@ -127,5 +119,13 @@ func (c *Controller) offTimedOut(ctx context.Context, poller, key string, timeou
 	c.log.WarnContext(c.ctx, "off-pass call exceeded its timeout", "poller", poller, "timeout", timeout, "key", strings.ReplaceAll(key, "\x00", " "))
 	if c.metrics != nil {
 		c.metrics.PollerTimeouts.Add(c.ctx, 1, metric.WithAttributes(telemetry.AttrPoller.String(poller)))
+	}
+}
+
+// A pending notification already schedules a pass. A nil channel disables it.
+func notify(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
 	}
 }
