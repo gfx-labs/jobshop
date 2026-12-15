@@ -102,10 +102,10 @@ func (s attentionSource) Health() attention.Health {
 	c := s.c
 	c.sched.mu.Lock()
 	defer c.sched.mu.Unlock()
-	c.configHealthMu.Lock()
-	defer c.configHealthMu.Unlock()
+	configHealth := c.configWatch.Health()
 	h := attention.Health{
-		Started: c.started, ConfigErr: c.configErr, ConfigErrAt: c.configErrAt, WatchErr: c.watchErr, WatchErrAt: c.watchErrAt,
+		Started: c.started, ConfigErr: configHealth.ConfigErr, ConfigErrAt: configHealth.ConfigErrAt,
+		WatchErr: configHealth.WatchErr, WatchErrAt: configHealth.WatchErrAt,
 		Quarantined: maps.Clone(c.sched.poolQuarantined), PausedFor: poolPause,
 	}
 

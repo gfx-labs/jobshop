@@ -58,20 +58,18 @@ packs: p: ppack.#Pack
 `)
 	c.root.Dir = dir
 	c.metrics = testMetrics(t)
-	c.configSwapped = make(chan struct{}, 1)
 	require.NoError(t, c.reload())
-	<-c.configSwapped
 	c.sched.poolQuarantined = map[string]string{}
 	res := make(chan watchResult, 4)
-	c.watcher = newConfigWatcher(c)
-	c.watcher.reloaded = func(files []string, err error) { res <- watchResult{files, err} }
-	ready := make(chan struct{})
-	go func() {
-		c.watcher.sync()
-		close(ready)
-		c.watcher.run()
-	}()
-	<-ready
+	watcher := c.configWatch.Watch(c.log, c.clk(), c.config)
+	c.wg.Go(func() {
+		for files := range watcher.Changes(c.ctx) {
+			err := c.reloadWith(c.ctx, "watch", files)
+			watcher.Sync()
+			res <- watchResult{files, err}
+		}
+	})
+	t.Cleanup(c.wg.Wait)
 	return c, clk, dir, res
 }
 
@@ -128,6 +126,13 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, rpc.AttentionConfigInvalid, items[0].Kind)
+	assert.False(t, items[0].Since.IsZero())
+	clk.advance(time.Second) // shorter than the debounce
+	require.Error(t, c.reload())
+	after, err := c.attentionItems(t.Context(), c.config())
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	assert.Equal(t, items[0].Since, after[0].Since, "a manual failure leaves the watch failure in place")
 
 	testutil.WriteText(t, pack, `package p
 #Pack: {path: "p", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "fixed"}}
@@ -197,7 +202,6 @@ func TestReloadPublishesStateForDesk(t *testing.T) {
 	c, _, dir := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  a: {command: x}\n# %[1]s\n")
 	c.metrics = testMetrics(t)
 	c.sched.poolQuarantined = map[string]string{}
-	c.configSwapped = make(chan struct{}, 1)
 	c.events = eventstream.New(8)
 	changes, _, stop := c.events.Watch()
 	defer stop()

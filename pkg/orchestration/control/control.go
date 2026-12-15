@@ -152,7 +152,7 @@ type Controller struct {
 	started        time.Time // base for cron triggers that never fired
 	ctx            context.Context
 	cancel         context.CancelFunc
-	configHealthMu sync.Mutex
+	configWatch    configwatch.State
 	super          supervisor
 	sched          scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
@@ -175,18 +175,6 @@ type Controller struct {
 	// dnsChecks holds the pool and DNS settings whose sandbox DNS check
 	// passed (JOB-20); it has its own lock.
 	dnsChecks sandbox.DNSChecks
-	// configErr is the pack load error the controller started past,
-	// serving the last good config (#227); cleared by a good reload.
-	configErr   string
-	configErrAt time.Time
-	// watchErr is the last failed watch reload (#533), cleared by a good
-	// reload.
-	watchErr   string
-	watchErrAt time.Time
-	// configSwapped tells the config watcher a reload swapped the config.
-	configSwapped chan struct{}
-	// watcher is the config watcher (#533); nil until Run starts it.
-	watcher *configWatcher
 	// orphanWarned maps orphaned ticket id -> reason already logged.
 	orphanMu     sync.Mutex
 	orphanWarned map[string]string
@@ -389,7 +377,7 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	c.ctx, c.cancel = context.WithCancel(telemetry.WithMetrics(ctx, m))
 	c.started = c.now()
 	if loadErr != nil {
-		c.configErr, c.configErrAt = loadErr.Error(), c.started
+		c.configWatch.ServingLastGood(loadErr, c.started)
 		c.log.ErrorContext(ctx, "config load failed in a pack, serving the last good config", "err", loadErr, "last_good", root.LastGood())
 	} else {
 		c.saveLastGood(lc.cfg)
@@ -410,8 +398,13 @@ func (c *Controller) serve() error {
 	if err != nil {
 		return err
 	}
-	c.watcher = newConfigWatcher(c)
-	c.wg.Go(c.watcher.run)
+	c.wg.Go(func() {
+		watcher := c.configWatch.Watch(c.log, c.clk(), c.config)
+		for files := range watcher.Changes(c.ctx) {
+			_ = c.reloadWith(c.ctx, "watch", files)
+			watcher.Sync()
+		}
+	})
 	c.wg.Go(func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) })
 	c.wg.Go(c.pumpSubscriptions)
 	c.wg.Go(func() { c.waits.Run(c.ctx, c.waitHost(github.CLI{}, c.threadSrc())) })
