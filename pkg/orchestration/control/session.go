@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
@@ -203,9 +204,9 @@ func (c *Controller) startRunner(cfg *config.Config, t domain.Ticket, f domain.S
 	if _, ok := cfg.Agents[f.Agent]; !ok {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.runners[t.ID]; ok {
+	c.super.mu.Lock()
+	defer c.super.mu.Unlock()
+	if _, ok := c.super.runners[t.ID]; ok {
 		return
 	}
 	// Session and pool ride in ctx (JOB-49): every log call, store write
@@ -235,25 +236,16 @@ func (c *Controller) startRunner(cfg *config.Config, t domain.Ticket, f domain.S
 	if f.Delivered != nil {
 		r.delivered = *f.Delivered
 	}
-	c.runners[t.ID] = r
+	c.super.runners[t.ID] = r
 	c.wg.Go(func() {
 		defer close(r.done)
 		r.run()
 	})
 }
 
-// Snapshot the drivers before checking backoffs or heartbeating claims.
-func (c *Controller) liveRunners() map[string]*runner {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return maps.Clone(c.runners)
-}
-
 // stopRunner ends a session's driver, agent and host, and waits for them.
 func (c *Controller) stopRunner(id string) {
-	c.mu.Lock()
-	r := c.runners[id]
-	c.mu.Unlock()
+	r := c.super.lookup(id)
 	if r != nil {
 		r.mu.Lock()
 		r.stopping = true
@@ -266,9 +258,9 @@ func (c *Controller) stopRunner(id string) {
 
 func (r *runner) run() {
 	defer func() {
-		r.c.mu.Lock()
-		delete(r.c.runners, r.id)
-		r.c.mu.Unlock()
+		r.c.super.mu.Lock()
+		delete(r.c.super.runners, r.id)
+		r.c.super.mu.Unlock()
 	}()
 	for r.ctx.Err() == nil {
 		err := r.session()
@@ -614,7 +606,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 		// Taken before anything below reads the store (messages, then the
 		// claim): work committed after it closes this channel, so the wait
 		// at the end of the loop ends at once (JOB-197).
-		wake := r.c.readyChan(r.pool)
+		wake := r.c.sched.readyChan(r.pool)
 		if r.wantsRestart() {
 			return r.restart(nc)
 		}
@@ -652,7 +644,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 		if r.currentEnvStale() {
 			return r.refresh(nc)
 		}
-		if r.c.poolDrained(r.pool) && r.idle() {
+		if r.c.sched.poolDrained(r.pool) && r.idle() {
 			return sessionrun.End{Resolution: resolutionDrained}
 		}
 		// A cordoned session (#281) finishes what it holds and claims
@@ -1124,7 +1116,7 @@ func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease ti
 	var held map[string]bool
 	if listErr == nil {
 		held = holdersOf(inProgress)
-		live := c.liveRunners()
+		live := c.super.liveRunners()
 		for _, t := range inProgress {
 			if _, ok := live[t.Holder]; !ok {
 				continue
@@ -1138,7 +1130,7 @@ func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease ti
 	if c.metricsServing {
 		c.recordGauges(ctx, cfg, held)
 	}
-	if c.draining() {
+	if c.super.drain.Load() {
 		return
 	}
 	// Without the held set the plan would see every session idle and
@@ -1154,13 +1146,11 @@ func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease ti
 // holders of the in-progress tickets; nil skips the session gauges.
 func (c *Controller) recordGauges(ctx context.Context, cfg *config.Config, held map[string]bool) {
 	backoff := map[string]bool{}
-	c.mu.Lock()
-	for id, r := range c.runners {
+	for id, r := range c.super.liveRunners() {
 		if !r.backoff().IsZero() {
 			backoff[id] = true
 		}
 	}
-	c.mu.Unlock()
 	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
 	if err != nil {
 		return
@@ -1204,18 +1194,12 @@ func (c *Controller) recordGauges(ctx context.Context, cfg *config.Config, held 
 // backingOffPools returns pools with a session waiting out a rate limit.
 func (c *Controller) backingOffPools() map[string]bool {
 	out := map[string]bool{}
-	for _, r := range c.liveRunners() {
+	for _, r := range c.super.liveRunners() {
 		if !r.backoff().IsZero() {
 			out[r.pool] = true
 		}
 	}
 	return out
-}
-
-func (c *Controller) draining() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.drain
 }
 
 // sessionTrace starts the trace a new session's lifecycle spans and its
@@ -1303,7 +1287,7 @@ func (r *runner) client() *session.Client {
 		Traffic: &r.traffic,
 		TurnEnd: r.turnEnd,
 		Refuse: func(kind *acp.ToolKind) bool {
-			return r.c.isReadOnly(r.id) && !conversation.ReadOnlyTool(kind)
+			return r.c.super.isReadOnly(r.id) && !conversation.ReadOnlyTool(kind)
 		},
 	}
 }

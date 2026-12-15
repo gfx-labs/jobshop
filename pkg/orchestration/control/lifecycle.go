@@ -172,9 +172,7 @@ func (c *Controller) forgetDead(id string) {
 
 // stopAll is the full shutdown: end every session, then stop.
 func (c *Controller) stopAll() {
-	c.mu.Lock()
-	c.drain = true
-	c.mu.Unlock()
+	c.super.drain.Store(true)
 	ctx := context.WithoutCancel(c.ctx)
 	cfg := c.config()
 	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})

@@ -73,7 +73,7 @@ func (c *Controller) ensureAttentionChat(ctx context.Context, cfg *config.Config
 	res.Started = true
 	// Read-only until a human writes: the first turn reads the item and
 	// proposes, it does not act (#606).
-	c.setReadOnly(sess.ID, true)
+	c.super.setReadOnly(sess.ID, true)
 	if err := c.updateSessionFields(ctx, sess.ID, func(f *domain.SessionFields) {
 		f.ReadOnly, f.Prestart = true, prestart
 	}); err != nil {
@@ -155,7 +155,7 @@ func (c *Controller) attentionPrompt(ctx context.Context, it rpc.AttentionItem, 
 // to attention.prestart_max open at once, oldest item first, and closes
 // attention chats whose item left (#606).
 func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config) {
-	if c.draining() {
+	if c.super.drain.Load() {
 		return
 	}
 	c.sweepQuestionFollows(ctx)
@@ -220,27 +220,10 @@ func (c *Controller) closeAttentionChat(ctx context.Context, cfg *config.Config,
 	}
 }
 
-// setReadOnly records a session's read-only state for the socket gate.
-func (c *Controller) setReadOnly(id string, on bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if on {
-		c.readOnly[id] = true
-	} else {
-		delete(c.readOnly, id)
-	}
-}
-
-func (c *Controller) isReadOnly(id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.readOnly[id]
-}
-
 // checkReadOnly refuses a write from a read-only session. Which methods
 // count as reads is conversation.ReadOnlyMethods.
 func (c *Controller) checkReadOnly(sc scope, method string) error {
-	if sc.admin || sc.session == "" || !c.isReadOnly(sc.session) || conversation.ReadOnlyMethod(method) {
+	if sc.admin || sc.session == "" || !c.super.isReadOnly(sc.session) || conversation.ReadOnlyMethod(method) {
 		return nil
 	}
 	return forbidden("session %s is read-only until the operator sends a message (%s)", sc.session, method)
@@ -248,10 +231,10 @@ func (c *Controller) checkReadOnly(sc scope, method string) error {
 
 // humanWrote lifts a session's read-only state: a human sent it a message.
 func (c *Controller) humanWrote(ctx context.Context, id string) {
-	if !c.isReadOnly(id) {
+	if !c.super.isReadOnly(id) {
 		return
 	}
-	c.setReadOnly(id, false)
+	c.super.setReadOnly(id, false)
 	if err := c.updateSessionFields(ctx, id, func(f *domain.SessionFields) { f.ReadOnly = false }); err != nil {
 		c.log.WarnContext(ctx, "clear read-only", "session", id, "err", err)
 	}
@@ -266,7 +249,7 @@ func (c *Controller) resumeSession(ctx context.Context, id string) {
 	if err := c.updateSessionFields(ctx, id, func(f *domain.SessionFields) { f.Suspended = false }); err != nil {
 		c.log.WarnContext(ctx, "resume session", "session", id, "err", err)
 	}
-	c.wakeRunner(id)
+	c.super.wakeRunner(id)
 }
 
 // errSuspended: a pre-started chat's host was stopped while idle; the

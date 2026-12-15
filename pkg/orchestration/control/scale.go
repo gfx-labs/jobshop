@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"go.opentelemetry.io/otel/metric"
 
@@ -40,47 +39,41 @@ type scaleState struct {
 	Drained []string       `json:"drained,omitempty"`
 }
 
-// loadScale reads scaleFile into c.scaleTargets and c.drained.
+// loadScale reads scaleFile into c.sched.scaleTargets and c.sched.drained.
 func (c *Controller) loadScale() {
 	path := filepath.Join(c.root.Dir, scaleFile)
 	b, err := os.ReadFile(path)
+	var st scaleState
+	if err == nil {
+		err = json.Unmarshal(b, &st)
+	}
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			c.log.Warn("scale: state unreadable, starting with none", "file", path, "err", err)
 		}
 		return
 	}
-	var st scaleState
-	if err := json.Unmarshal(b, &st); err != nil {
-		c.log.Warn("scale: state unreadable, starting with none", "file", path, "err", err)
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	maps.Copy(c.scaleTargets, st.Targets)
+	c.sched.mu.Lock()
+	defer c.sched.mu.Unlock()
+	maps.Copy(c.sched.scaleTargets, st.Targets)
 	for _, p := range st.Drained {
-		c.drained[p] = true
+		c.sched.drained[p] = true
 	}
 }
 
 // saveScaleLocked writes scaleFile. Caller holds c.mu.
-func (c *Controller) saveScaleLocked() error {
+func (c *scheduler) saveScaleLocked(root string) error {
 	st := scaleState{Targets: c.scaleTargets, Drained: slices.Sorted(maps.Keys(c.drained))}
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(c.root.Dir, scaleFile)
+	path := filepath.Join(root, scaleFile)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// poolScaleView is one pool's state from the last reconcile, for pool list.
-type poolScaleView struct {
-	desired int
 }
 
 // reconcile is the desired-state loop: per ticket pool, compute desired,
@@ -101,7 +94,7 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		// Suspended single-use sessions (JOB-189) have no host and take no
 		// slot. Resume the ready ones, oldest first. A resume may take the
 		// pool one over max_sessions, never past the host limit.
-		if len(parked) > 0 && !c.poolDrained(name) {
+		if len(parked) > 0 && !c.sched.poolDrained(name) {
 			hostFree := -1
 			if cfg.Limits.MaxSessions > 0 {
 				hostFree = max(cfg.Limits.MaxSessions-c.hostCounted(ctx, cfg), 0)
@@ -120,11 +113,11 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if err != nil {
 			continue
 		}
-		desired := c.desired(name, p, ready+working, len(sessions), now)
+		desired := c.sched.desired(name, p, ready+working, len(sessions), now)
 		c.metrics.PoolDesired.Record(ctx, int64(desired), metric.WithAttributes(telemetry.AttrPool.String(name)))
 		cordoned, _ := scaleplan.Rotation(sessions)
 		c.metrics.PoolCordoned.Record(ctx, int64(cordoned), metric.WithAttributes(telemetry.AttrPool.String(name)))
-		if c.poolDrained(name) {
+		if c.sched.poolDrained(name) {
 			continue // the drain path ends its sessions as drained
 		}
 		plan, keys := scaleplan.Reconcile(desired, keyReady, sessions)
@@ -141,7 +134,7 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		apply("uncordon", plan.Uncordon, nil)
 		// Backoff (rate limit), a crash-loop pause, a host outage and spawn
 		// quarantine block scale up only: they never cordon.
-		if plan.Start > 0 && !backingOff[name] && !c.poolPaused(name) && !c.poolOutaged(name) {
+		if plan.Start > 0 && !backingOff[name] && !c.sched.poolPaused(name, c.now()) && !c.poolOutaged(name) {
 			starts.Request(name, p.Priority, plan.Start, c.slotCapacity(ctx, cfg, name), keys)
 		}
 	}
@@ -153,7 +146,7 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 				c.log.ErrorContext(ctx, "start session", "pool", name, "err", err)
 				break
 			}
-			c.scaleEvent(ctx, name, "up", "", c.poolScale(name).desired)
+			c.scaleEvent(ctx, name, "up", "", c.sched.poolScale(name))
 		}
 	}
 }
@@ -181,28 +174,6 @@ func (c *Controller) scaleSessions(ctx context.Context, pool string, held map[st
 	return sessions, working, parked, nil
 }
 
-// desired updates the recommendation and history under the same lock.
-func (c *Controller) desired(name string, p config.Pool, demand, open int, now time.Time) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	d, hist := c.scaleOverrideLocked(name, p).Recommend(p, demand, open, now, c.scaleHist[name])
-	c.scaleHist[name] = hist
-	c.scaleViews[name] = poolScaleView{desired: d}
-	return d
-}
-
-// A drain or manual target overrides both automatic scaling and the idle floor.
-func (c *Controller) scaleOverrideLocked(pool string, p config.Pool) scaleplan.Target {
-	t, ok := c.scaleTargets[pool]
-	return scaleplan.Override(p, c.drained[drainAll] || c.drained[pool], t, ok)
-}
-
-func (c *Controller) poolScale(name string) poolScaleView {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.scaleViews[name]
-}
-
 // warmFloor is how many open sessions of pool are kept past idle_timeout:
 // the manual target when set, else min_sessions. 0 when drained.
 func (c *Controller) warmFloor(pool string) int {
@@ -210,9 +181,9 @@ func (c *Controller) warmFloor(pool string) int {
 	if !ok {
 		return 0
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.scaleOverrideLocked(pool, p).WarmFloor(p)
+	c.sched.mu.Lock()
+	defer c.sched.mu.Unlock()
+	return c.sched.scaleOverrideLocked(pool, p).WarmFloor(p)
 }
 
 // keepWarm reports whether an idle session of pool should outlive its
@@ -235,18 +206,15 @@ func (c *Controller) keepWarm(ctx context.Context, pool string) bool {
 func (c *Controller) setCordon(ctx context.Context, actor, id string, cd *domain.Cordon) error {
 	err := c.editSession(ctx, ctx, actor, id, func(f *domain.SessionFields) { f.Cordoned = cd })
 	if err == nil {
-		c.wakeRunner(id)
+		c.super.wakeRunner(id)
 	}
 	return err
 }
 
 // wakeRunner ends a runner's idle wait so it sees a cordon change, or a
 // new message (#603), now instead of at its next poll.
-func (c *Controller) wakeRunner(id string) {
-	c.mu.Lock()
-	r := c.runners[id]
-	c.mu.Unlock()
-	if r != nil {
+func (c *supervisor) wakeRunner(id string) {
+	if r := c.lookup(id); r != nil {
 		notify(r.restartWake)
 	}
 }
@@ -283,14 +251,14 @@ func (c *Controller) poolScaleRPC(ctx context.Context, sc scope, p rpc.PoolScale
 	if !p.Auto && (p.Target == nil || *p.Target < 0) {
 		return nil, fmt.Errorf("%w: give a target >= 0 or auto", domain.ErrInvalid)
 	}
-	c.mu.Lock()
+	c.sched.mu.Lock()
 	if p.Auto {
-		delete(c.scaleTargets, p.Pool)
+		delete(c.sched.scaleTargets, p.Pool)
 	} else {
-		c.scaleTargets[p.Pool] = *p.Target
+		c.sched.scaleTargets[p.Pool] = *p.Target
 	}
-	err := c.saveScaleLocked()
-	c.mu.Unlock()
+	err := c.sched.saveScaleLocked(c.root.Dir)
+	c.sched.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("save %s: %w", scaleFile, err)
 	}
@@ -326,7 +294,7 @@ func (c *Controller) sessionCordonRPC(ctx context.Context, sc scope, p rpc.Sessi
 	if err := c.setCordon(ctx, sc.actor, p.ID, cd); err != nil {
 		return nil, err
 	}
-	c.scaleEvent(ctx, t.Pool, op, p.ID, c.poolScale(t.Pool).desired)
+	c.scaleEvent(ctx, t.Pool, op, p.ID, c.sched.poolScale(t.Pool))
 	return c.sessionInfo(ctx, p.ID)
 }
 
@@ -341,13 +309,14 @@ func (c *Controller) poolStatusCtx(ctx context.Context) rpc.PoolStatusResult {
 		}
 		row := rpc.PoolScale{
 			Name: name, Project: p.Project, Labels: p.Labels, Min: p.MinSessions, Max: p.MaxSessions, Priority: p.Priority,
-			Desired: c.poolScale(name).desired, Drained: c.poolDrained(name),
 		}
-		c.mu.Lock()
-		if t, ok := c.scaleTargets[name]; ok {
+		c.sched.mu.Lock()
+		row.Desired = c.sched.scaleViews[name]
+		row.Drained = c.sched.drained[drainAll] || c.sched.drained[name]
+		if t, ok := c.sched.scaleTargets[name]; ok {
 			row.Target = &t
 		}
-		c.mu.Unlock()
+		c.sched.mu.Unlock()
 		if sessions, working, parked, err := c.scaleSessions(ctx, name, nil); err == nil {
 			row.Open, row.Working, row.Parked = len(sessions), working, len(parked)
 			row.Cordoned, row.Idle = scaleplan.Rotation(sessions)

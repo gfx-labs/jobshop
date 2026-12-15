@@ -32,28 +32,21 @@ func (c *Controller) drainPools(ctx context.Context, sc scope, p rpc.DrainParams
 	if key == "" {
 		key = drainAll
 	}
-	c.mu.Lock()
+	c.sched.mu.Lock()
 	switch {
 	case !p.Undrain:
-		c.drained[key] = true
+		c.sched.drained[key] = true
 	case p.Pool == "":
-		clear(c.drained)
+		clear(c.sched.drained)
 	default:
-		delete(c.drained, key)
+		delete(c.sched.drained, key)
 	}
-	out := slices.Sorted(maps.Keys(c.drained))
-	err := c.saveScaleLocked()
-	c.mu.Unlock()
+	out := slices.Sorted(maps.Keys(c.sched.drained))
+	err := c.sched.saveScaleLocked(c.root.Dir)
+	c.sched.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("save %s: %w", scaleFile, err)
 	}
 	c.log.InfoContext(ctx, "drain changed", "pool", key, "undrain", p.Undrain, "drained", out)
 	return rpc.DrainResult{Drained: out}, nil
-}
-
-// poolDrained reports whether sessions of pool should take no new work.
-func (c *Controller) poolDrained(pool string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.drained[drainAll] || (pool != "" && c.drained[pool])
 }

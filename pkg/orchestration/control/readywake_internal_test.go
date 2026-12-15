@@ -67,8 +67,8 @@ func TestSuperviseQueriesDoNotGrowWithSessions(t *testing.T) {
 func TestReadyWake(t *testing.T) {
 	t.Parallel()
 	c := &Controller{}
-	a1, a2, b := c.readyChan("a"), c.readyChan("a"), c.readyChan("b")
-	c.wakePool("a")
+	a1, a2, b := c.sched.readyChan("a"), c.sched.readyChan("a"), c.sched.readyChan("b")
+	c.sched.wakePool("a")
 	for _, ch := range []<-chan struct{}{a1, a2} {
 		select {
 		case <-ch:
@@ -82,11 +82,11 @@ func TestReadyWake(t *testing.T) {
 	default:
 	}
 	select {
-	case <-c.readyChan("a"):
+	case <-c.sched.readyChan("a"):
 		t.Fatal("a channel taken after the wake is already closed")
 	default:
 	}
-	c.wakeAllPools()
+	c.sched.wakeAllPools()
 	select {
 	case <-b:
 	default:
@@ -117,8 +117,8 @@ func TestNoteChangeWakes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Controller{runners: map[string]*runner{}}
-			ch := c.readyChan("dev")
+			c := &Controller{super: newSupervisor()}
+			ch := c.sched.readyChan("dev")
 			c.noteChange(store.HistoryEntry{Op: tc.op}, &tc.t)
 			select {
 			case <-ch:
@@ -130,8 +130,8 @@ func TestNoteChangeWakes(t *testing.T) {
 	}
 
 	// A close can ready a dependent in any pool.
-	c := &Controller{runners: map[string]*runner{}}
-	other := c.readyChan("other")
+	c := &Controller{super: newSupervisor()}
+	other := c.sched.readyChan("other")
 	c.noteChange(store.HistoryEntry{Op: "close"}, &domain.Ticket{Kind: domain.KindTask, Status: domain.StatusClosed, Pool: "dev"})
 	select {
 	case <-other:
@@ -140,8 +140,8 @@ func TestNoteChangeWakes(t *testing.T) {
 	}
 
 	// A message to a pool wakes it.
-	c = &Controller{runners: map[string]*runner{}}
-	ch := c.readyChan("dev")
+	c = &Controller{super: newSupervisor()}
+	ch := c.sched.readyChan("dev")
 	c.noteChange(store.HistoryEntry{Op: "create"}, &domain.Ticket{Kind: domain.KindMessage, Fields: []byte(`{"to":"pool:dev"}`)})
 	select {
 	case <-ch:

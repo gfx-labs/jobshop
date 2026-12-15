@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
@@ -21,8 +24,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // ghCall is one request the fake GitHub saw.
@@ -230,7 +231,7 @@ func TestSendWakesRunner(t *testing.T) {
 	c, _, _ := subController(t)
 	sess := mkSession(t, c)
 	r := &runner{restartWake: make(chan struct{}, 1)}
-	c.runners[sess.ID] = r
+	c.super.runners[sess.ID] = r
 	_, err := c.sessionSend(t.Context(), scope{admin: true, actor: "desk:alice"}, rpc.SessionSendParams{ID: sess.ID, Text: "hi"})
 	require.NoError(t, err)
 	select {

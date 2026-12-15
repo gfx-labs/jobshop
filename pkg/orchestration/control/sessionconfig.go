@@ -77,6 +77,6 @@ func (c *Controller) sessionConfigRPC(ctx context.Context, sc scope, p rpc.Sessi
 		return nil, err
 	}
 	c.log.InfoContext(ctx, "session config override", "session", p.ID, "options", opts, "reset", p.Reset, "by", sc.actor)
-	c.wakeRunner(p.ID)
+	c.super.wakeRunner(p.ID)
 	return c.sessionInfo(ctx, p.ID)
 }

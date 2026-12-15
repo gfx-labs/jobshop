@@ -111,7 +111,7 @@ func (r *runner) parkEnd(ctx context.Context, f domain.SessionFields) (sessionru
 	if !f.Suspended || f.Parked == "" {
 		return sessionrun.End{}, false
 	}
-	if r.c.poolDrained(r.pool) {
+	if r.c.sched.poolDrained(r.pool) {
 		return sessionrun.End{Resolution: resolutionDrained}, true
 	}
 	t, err := r.c.store.Get(ctx, f.Parked)
@@ -129,7 +129,7 @@ func (c *Controller) resumeParked(ctx context.Context, id string) error {
 		f.Suspended, f.Parked, f.Resumed = false, "", true
 	})
 	if err == nil {
-		c.wakeRunner(id)
+		c.super.wakeRunner(id)
 	}
 	return err
 }
@@ -155,7 +155,7 @@ func (c *Controller) resumeReady(ctx context.Context, name string, p config.Pool
 			c.log.WarnContext(ctx, "resume parked session", "pool", name, "session", rp.ID, "err", err)
 			continue
 		}
-		c.scaleEvent(ctx, name, "resume", rp.ID, c.poolScale(name).desired)
+		c.scaleEvent(ctx, name, "resume", rp.ID, c.sched.poolScale(name))
 		n++
 	}
 	return n

@@ -11,16 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
-	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 // tracingYAML has a trigger with a check command and a Linear intake
@@ -333,7 +334,7 @@ func TestTickGaugeReadsWithoutListener(t *testing.T) {
 			c.store = reads
 			// A drained pass still heartbeats and sweeps runs, but does not
 			// read ready work for scale decisions. Any ready read is a gauge.
-			c.drain = true
+			c.super.drain.Store(true)
 			cfg := c.config()
 			c.supervise(t.Context(), cfg, time.Minute)
 			c.sweepRuns(t.Context(), cfg)

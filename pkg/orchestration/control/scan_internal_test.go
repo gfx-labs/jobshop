@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
@@ -187,7 +188,7 @@ func TestPoolPauseNamesSpawnError(t *testing.T) {
 	assert.Contains(t, pool[0].Title, spawnErr)
 	assert.Contains(t, pool[0].Summary, spawnErr)
 
-	c.unquarantinePools("dev")
+	c.sched.unquarantineExcept("dev", nil)
 	items, err = c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	for _, it := range items {

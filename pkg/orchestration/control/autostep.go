@@ -50,7 +50,7 @@ func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
 	for _, t := range held {
 		c.startAutoStep(ctx, cfg, t, true)
 	}
-	if c.draining() {
+	if c.super.drain.Load() {
 		return
 	}
 	for proj := range cfg.Projects {

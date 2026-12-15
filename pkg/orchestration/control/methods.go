@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
@@ -435,7 +436,7 @@ func (c *Controller) checkStepResolution(ctx context.Context, sc scope, id, res 
 // its worktree.
 func (c *Controller) endSession(ctx context.Context, cfg *config.Config, id, reason string) {
 	c.closeSession(id)
-	c.setReadOnly(id, false)
+	c.super.setReadOnly(id, false)
 	// Every caller stopped the host first, so exit.json is written.
 	c.saveEnded(ctx, id)
 	if t, err := c.store.Get(ctx, id); err == nil {
@@ -793,8 +794,7 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 	dir := c.root.SessionDir(id)
 	info := rpc.LiveSessionInfo(id, sess, held)
 	info.Alive, info.HostPid = session.HostAlive(dir), session.HostPid(dir)
-	c.mu.Lock()
-	r := c.runners[id]
+	r := c.super.lookup(id)
 	if r != nil {
 		r.mu.Lock()
 		info.AgentPid = r.agentPid
@@ -812,13 +812,12 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 			info.Tool, info.ToolTarget, info.ToolIntent = t.Title, t.Target, t.Intent
 		}
 	}
-	c.mu.Unlock()
 	if info.ToolTarget != "" || info.ToolIntent != "" {
 		// A command line can carry a secret: redact as the journal is.
 		red := c.redactor(sessionEnv(dir))
 		info.ToolTarget, info.ToolIntent = red.Text(info.ToolTarget), red.Text(info.ToolIntent)
 	}
-	info.Drained = r != nil && c.poolDrained(r.pool)
+	info.Drained = r != nil && c.sched.poolDrained(r.pool)
 	if !info.Alive {
 		info.AgentPid = 0
 		if ex, ok := host.ReadExit(dir); ok {
@@ -831,10 +830,8 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 	return info
 }
 
-func (c *Controller) requireRunner(id string) (*runner, error) {
-	c.mu.Lock()
-	r := c.runners[id]
-	c.mu.Unlock()
+func (c *supervisor) requireRunner(id string) (*runner, error) {
+	r := c.lookup(id)
 	if r == nil {
 		return nil, fmt.Errorf("%w: session %s has no controller-driven host", domain.ErrInvalid, id)
 	}
@@ -854,7 +851,7 @@ func (c *Controller) sessionRestart(ctx context.Context, sc scope, p rpc.Session
 	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
 		return nil, err
 	}
-	r, err := c.requireRunner(p.ID)
+	r, err := c.super.requireRunner(p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -872,7 +869,7 @@ func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
 	}
-	r, err := c.requireRunner(p.ID)
+	r, err := c.super.requireRunner(p.ID)
 	if err != nil {
 		return nil, err
 	}

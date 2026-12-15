@@ -61,7 +61,7 @@ packs: p: ppack.#Pack
 	c.configSwapped = make(chan struct{}, 1)
 	require.NoError(t, c.reload())
 	<-c.configSwapped
-	c.poolQuarantined = map[string]string{}
+	c.sched.poolQuarantined = map[string]string{}
 	res := make(chan watchResult, 4)
 	c.watcher = newConfigWatcher(c)
 	c.watcher.reloaded = func(files []string, err error) { res <- watchResult{files, err} }
@@ -196,7 +196,7 @@ func TestConfigWatchCUEPackages(t *testing.T) {
 func TestReloadPublishesStateForDesk(t *testing.T) {
 	c, _, dir := scanControllerYAML(t, "projects:\n  js: {}\nagents:\n  a: {command: x}\n# %[1]s\n")
 	c.metrics = testMetrics(t)
-	c.poolQuarantined = map[string]string{}
+	c.sched.poolQuarantined = map[string]string{}
 	c.configSwapped = make(chan struct{}, 1)
 	c.events = eventstream.New(8)
 	changes, _, stop := c.events.Watch()

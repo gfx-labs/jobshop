@@ -190,7 +190,7 @@ func (h linearHost) RunTriggers(ctx context.Context) {
 	c := h.c
 	unlock := c.lockTick(ctx, "webhook")
 	defer unlock()
-	if !c.draining() {
+	if !c.super.drain.Load() {
 		c.passStep(ctx, c.config(), "run_triggers", c.runTriggers)
 	}
 }

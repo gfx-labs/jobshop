@@ -130,7 +130,7 @@ func (c *Controller) notifySession(ctx context.Context, actor string, msg store.
 	msg.Kind, msg.Fields = domain.KindMessage, fields
 	m, err := store.Create(ctx, c.store, actor, msg)
 	if err == nil {
-		c.wakeRunner(f.To)
+		c.super.wakeRunner(f.To)
 	}
 	return m, err
 }

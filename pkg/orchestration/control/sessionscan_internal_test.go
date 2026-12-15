@@ -17,6 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
@@ -24,9 +28,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // TestScanSessionsOffTick (JOB-221): scan_sessions walks every session
@@ -415,8 +416,7 @@ func runScanTiming(t *testing.T, dbPath, sessionsDir string, runs int, out io.Wr
 	ts := &timedStore{Store: st}
 	c := &Controller{
 		root: config.Root{Dir: rootDir}, store: ts, log: slog.New(slog.DiscardHandler),
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{},
-		drained: map[string]bool{}, poolCrashLog: map[string][]time.Time{}, poolPausedUntil: map[string]time.Time{},
+		super: newSupervisor(), sched: newScheduler(),
 	}
 	c.ctx = ctx
 

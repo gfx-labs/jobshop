@@ -119,29 +119,5 @@ func (c *Controller) threadQuestion(ctx context.Context, q domain.Ticket, qm que
 // questionChatOpen: a question chat stays open while its follow-up or a
 // threaded question is unsettled, or while a Desk client watches it.
 func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f domain.SessionFields) bool {
-	return conversation.QuestionChatOpen(ctx, c.store, f, c.watched(s.ID))
-}
-
-// watch counts a Desk client streaming session id; the returned func
-// ends it.
-func (c *Controller) watch(id string) func() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.watchers == nil {
-		c.watchers = map[string]int{}
-	}
-	c.watchers[id]++
-	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.watchers[id]--; c.watchers[id] <= 0 {
-			delete(c.watchers, id)
-		}
-	}
-}
-
-func (c *Controller) watched(id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.watchers[id] > 0
+	return conversation.QuestionChatOpen(ctx, c.store, f, c.super.watched(s.ID))
 }

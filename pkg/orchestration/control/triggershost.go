@@ -76,7 +76,7 @@ func (h triggerHost) Store() store.Store       { return h.c.store }
 func (h triggerHost) Background() bool         { return h.c.backgroundChecks }
 func (h triggerHost) Context() context.Context { return h.c.ctx }
 func (h triggerHost) Go(fn func())             { h.c.wg.Go(fn) }
-func (h triggerHost) Draining() bool           { return h.c.draining() }
+func (h triggerHost) Draining() bool           { return h.c.super.drain.Load() }
 func (h triggerHost) KickHooks()               { h.c.kickHooks() }
 
 func (h triggerHost) TriggerTook(ctx context.Context, name string, took time.Duration) {
@@ -167,13 +167,13 @@ func (h triggerHost) Script(ctx context.Context, cfg *config.Config, name, entry
 // max_runs does not carry over from the last one.
 func (c *Controller) signalPoolQuarantined(cfg *config.Config) []triggers.Finding {
 	var out []triggers.Finding
+	c.sched.mu.Lock()
+	defer c.sched.mu.Unlock()
 	for _, p := range slices.Sorted(maps.Keys(cfg.Pools)) {
-		if c.poolPaused(p) {
-			c.mu.Lock()
-			until := c.poolPausedUntil[p]
-			_, permanent := c.poolQuarantined[p]
-			why := c.poolPauseWhy(p)
-			c.mu.Unlock()
+		if c.now().Before(c.sched.poolPausedUntil[p]) {
+			until := c.sched.poolPausedUntil[p]
+			_, permanent := c.sched.poolQuarantined[p]
+			why := c.sched.poolPauseWhy(p)
 			if permanent {
 				continue // already escalated as "Pool <p> quarantined" (#146)
 			}

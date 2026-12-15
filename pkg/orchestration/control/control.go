@@ -40,7 +40,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
@@ -157,27 +156,8 @@ type Controller struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	mu             sync.Mutex
-	sessions       map[string]context.CancelFunc // open session id -> stops its cli.sock
-	runners        map[string]*runner
-	// readOnly are sessions limited to read methods until a human
-	// writes (#606); mirrors SessionFields.ReadOnly.
-	readOnly map[string]bool
-	// watchers counts Desk streams per session: a watched question chat
-	// stays open (JOB-52).
-	watchers map[string]int
-	drain    bool            // full shutdown in progress: start nothing new
-	drained  map[string]bool // drained pools (drainAll for every pool); persisted in scale.json
-	// Pool scaling (#281): manual targets (persisted with drains), the
-	// stabilization samples and each pool's last desired count.
-	scaleTargets map[string]int
-	scaleHist    map[string][]scaleplan.Sample
-	scaleViews   map[string]poolScaleView
-	// Pool crash-loop quarantine, memory only (see quarantine.go).
-	poolCrashLog    map[string][]time.Time
-	poolPausedUntil map[string]time.Time
-	// poolPauseReason is the last session error and failed preflight
-	// checks behind a crash-loop pause (JOB-27); nil until first set.
-	poolPauseReason map[string]string
+	super          supervisor
+	sched          scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
 	outages map[string]*hostOutage
@@ -205,13 +185,7 @@ type Controller struct {
 	// housekeepMu serializes housekeeping runs (housekeeping.go), which
 	// own the *At fields above and do not take tickMu.
 	housekeepMu sync.Mutex
-	// readyWakes are the per-pool wake channels idle runners wait on
-	// (readywake.go, JOB-197); a wake closes and removes a pool's.
-	readyMu    sync.Mutex
-	readyWakes map[string]chan struct{}
-	// poolQuarantined maps a pool to the permanent spawn error that
-	// stopped it; cleared by reload or pool unquarantine (#146).
-	poolQuarantined map[string]string
+
 	// dnsChecks holds the pool and DNS settings whose sandbox DNS check
 	// passed (JOB-20); it has its own lock.
 	dnsChecks sandbox.DNSChecks
@@ -458,17 +432,13 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 
 	c := &Controller{
 		root: root, live: live, store: st, opt: opt, log: log, metrics: m, incidents: incidents,
-		tracer:   opt.Tracer,
-		probe:    probe,
-		sessions: map[string]context.CancelFunc{}, runners: map[string]*runner{}, readOnly: map[string]bool{},
-		minter:       identity.NewMinter(),
-		waitWake:     make(chan struct{}, 1),
-		drained:      map[string]bool{},
-		scaleTargets: map[string]int{}, scaleHist: map[string][]scaleplan.Sample{}, scaleViews: map[string]poolScaleView{},
-		poolCrashLog: map[string][]time.Time{}, poolPausedUntil: map[string]time.Time{},
-		poolQuarantined: map[string]string{},
-		events:          ev,
-		configSwapped:   make(chan struct{}, 1),
+		tracer: opt.Tracer,
+		probe:  probe,
+		super:  newSupervisor(), sched: newScheduler(),
+		minter:        identity.NewMinter(),
+		waitWake:      make(chan struct{}, 1),
+		events:        ev,
+		configSwapped: make(chan struct{}, 1),
 	}
 	c.hooks().Remember(lc.runtime)
 	// The stream starts at the current end of history; older rows are
@@ -543,7 +513,7 @@ func (c *Controller) serve() error {
 	for _, t := range open {
 		f, decodeErr := domain.DecodeFields[domain.SessionFields](t)
 		if decodeErr == nil && f.ReadOnly {
-			c.setReadOnly(t.ID, true)
+			c.super.setReadOnly(t.ID, true)
 		}
 		if err := c.openSession(t); err != nil {
 			c.log.Warn("session socket", "session", t.ID, "err", err)
@@ -626,7 +596,7 @@ func (c *Controller) tick() {
 	// Before supervise, so a recovered host starts sessions this pass.
 	c.passStep(ctx, cfg, "probe_outages", c.probeOutages)
 	// Before supervise, so a created ticket can get a session this tick.
-	if !c.draining() {
+	if !c.super.drain.Load() {
 		c.passStep(ctx, cfg, "run_triggers", c.runTriggers)
 	}
 	// Placement moves steps between pools before sessions are sized (#409).
@@ -767,13 +737,13 @@ func (c *Controller) socketPath(session string) string {
 
 // openSession binds a session's cli.sock once. The admin socket serves
 // before startup reopens the open sessions, so a session created in that
-// window reaches here twice; binding under c.mu and skipping an open
+// window reaches here twice; binding under the supervisor lock and skipping an open
 // session keeps the second call from removing or rebinding the live
 // socket (#479).
 func (c *Controller) openSession(t domain.Ticket) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.sessions[t.ID]; ok {
+	c.super.mu.Lock()
+	defer c.super.mu.Unlock()
+	if _, ok := c.super.sessions[t.ID]; ok {
 		return nil
 	}
 	ln, err := bootstrap.Listen(c.socketPath(t.ID))
@@ -781,15 +751,15 @@ func (c *Controller) openSession(t domain.Ticket) error {
 		return err
 	}
 	sc := scope{actor: t.ID, session: t.ID, project: t.Project, pool: t.Pool}
-	c.sessions[t.ID] = c.start(ln, sc)
+	c.super.sessions[t.ID] = c.start(ln, sc)
 	return nil
 }
 
 func (c *Controller) closeSession(id string) {
-	c.mu.Lock()
-	stop := c.sessions[id]
-	delete(c.sessions, id)
-	c.mu.Unlock()
+	c.super.mu.Lock()
+	stop := c.super.sessions[id]
+	delete(c.super.sessions, id)
+	c.super.mu.Unlock()
 	if stop != nil {
 		stop()
 		_ = os.Remove(c.socketPath(id))

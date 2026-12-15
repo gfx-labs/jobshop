@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"maps"
 	"math"
 	"time"
 
@@ -99,19 +100,19 @@ func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error)
 
 func (s attentionSource) Health() attention.Health {
 	c := s.c
+	c.sched.mu.Lock()
+	defer c.sched.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h := attention.Health{
 		Started: c.started, ConfigErr: c.configErr, ConfigErrAt: c.configErrAt, WatchErr: c.watchErr, WatchErrAt: c.watchErrAt,
-		Quarantined: make(map[string]string, len(c.poolQuarantined)), PausedFor: poolPause,
+		Quarantined: maps.Clone(c.sched.poolQuarantined), PausedFor: poolPause,
 	}
-	for p, why := range c.poolQuarantined {
-		h.Quarantined[p] = why
-	}
+
 	now := c.now()
-	for p, until := range c.poolPausedUntil {
+	for p, until := range c.sched.poolPausedUntil {
 		if now.Before(until) {
-			h.Paused = append(h.Paused, attention.Pause{Pool: p, Until: until, Why: c.poolPauseWhy(p)})
+			h.Paused = append(h.Paused, attention.Pause{Pool: p, Until: until, Why: c.sched.poolPauseWhy(p)})
 		}
 	}
 	h.Outages = c.outageHealthLocked()
