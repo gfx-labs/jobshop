@@ -35,8 +35,7 @@ gfx-labs/jobshop turn, alongside AGENTS.md.
   pasta or nft on PATH: run them under `PATH=$PATH:/run/wrappers/bin nix
   shell nixpkgs#bubblewrap nixpkgs#passt nixpkgs#nftables -c go test -v
   ...` and check the output for SKIP.
-- npm is not on agent PATH: in ui/ run `nix shell nixpkgs#nodejs_22 -c sh
-  -c 'npm ci && npm run check && npm run build'`.
+- The UI and browser checks live in gfx-labs/jobshop-ui-p9.
 - Bash calls background after about 3s, and redirects into the work tree,
   scratch and session dirs are blocked: write files with the Write tool,
   send logs to /tmp/<dir>/ or pipe to tail.

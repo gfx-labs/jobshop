@@ -79,8 +79,7 @@ jobshop init ./root
 ```
 
 This writes `root/jobshop.yaml` and `root/pack.yaml`. To install from source,
-follow [Develop](#develop). `go install ...@latest` alone cannot build the Desk
-assets, which are generated rather than stored in Git.
+follow [Develop](#develop). For the browser UI, build [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) separately or use `nix build .#desk-ui`.
 
 `root/jobshop.yaml` selects the root pack with `pack: pack.yaml`.
 In `root/pack.yaml`, load one reusable pack ([`packs/agent`](packs/agent/pack.yaml)):
@@ -98,7 +97,7 @@ packs:
 ```
 cd root && jobshop serve
 jobshop run start pr-work --var task="add a --verbose flag" --key verbose
-jobshop desk                 # web UI on 127.0.0.1:7480
+jobshop desk --ui-dir ./result  # web UI on 127.0.0.1:7480
 ```
 
 The rest is in [docs/running.md](docs/running.md).
@@ -123,19 +122,15 @@ The rest is in [docs/running.md](docs/running.md).
 
 ## Develop
 
-Use Go and Node.js 22.12+ (or `nix develop`), then build the embedded frontend
-before Go:
+Use Go or `nix develop`. The Go binary needs no frontend build.
 
 ```sh
-npm --prefix ui ci
-npm --prefix ui run build
 go build ./... && go vet ./... && go test ./... && golangci-lint run ./...
 go install ./cmd/jobshop
 ```
 
-Rebuild the frontend after UI changes. `pkg/transport/desk/dist` is ignored build output.
-`nix build .#jobshop` builds both parts with a cached frontend derivation.
-Contributor rules for people and agents (plain SQL store queries, Desk `dist`, Nix
+`jobshop desk` alone serves only the API. Pass `--ui-dir` a trusted build directory, not the source tree. NixOS and Home Manager select the pinned UI by default. Set `services.jobshop.desk.uiPackage = null` for API only.
+Contributor rules for people and agents (plain SQL store queries, Nix
 `vendorHash`) are in [AGENTS.md](AGENTS.md); PR titles are conventional
 commits ([CONTRIBUTING.md](CONTRIBUTING.md)).
 

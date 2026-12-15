@@ -94,7 +94,7 @@ func (c deskCmd) Run(g *Globals) error {
 		if err != nil {
 			return fmt.Errorf("desk: --ui-dir: %w", err)
 		}
-		defer root.Close()
+		defer func() { _ = root.Close() }()
 		if err := d.MountUI(root.FS()); err != nil {
 			return fmt.Errorf("desk: --ui-dir: %w", err)
 		}

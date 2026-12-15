@@ -9,9 +9,7 @@ the pinned decision log issue (#569). Progress: open `target` issues.
 - Fixed JSON envelopes use Go structs with JSON tags. Maps are for dynamic keys
   and arbitrary payload data.
 - Every write goes through the controller; the CLI never opens the database.
-- Generate Desk assets first: `npm --prefix ui ci && npm --prefix ui run build`.
-  `pkg/transport/desk/dist` is ignored build output, not committed source. Rebuild it after
-  frontend changes, then check:
+- Build and check Go without a frontend checkout:
   `go build ./... && go vet ./... && go test ./... && golangci-lint run ./...`,
   plus `nix fmt -- --check $(git ls-files '*.nix')` (CI runs it; `nix fmt` fixes it).
 - Tests must not depend on wall time: no `time.Sleep` (lint bans it),
@@ -36,8 +34,7 @@ the pinned decision log issue (#569). Progress: open `target` issues.
   Never add a numbered section to gasserver-verify.md (#131).
   Do not append long paragraphs to other docs.
 - Plain names, short comments explaining why, no marketing language.
-- Desk UI work: read `ui/AGENTS.md` and `docs/desk-design.md` before changing
-  layout, styling, interaction or user-facing copy.
+- Desk UI and browser checks live in `gfx-labs/jobshop-ui-p9`.
 
 ## Nix
 
@@ -61,11 +58,7 @@ one derivation per Go package; without it, one `buildGo127Module` derivation.
 - The package source is a fileset of `go.mod`, `go.sum`, `cmd/` and `pkg/`.
   A new top-level directory the binary needs (embedded files, testdata used
   by the build) must be added to that fileset.
-- Desk assets are built by `nix/desk-ui.nix`, then supplied through go2nix's
-  `srcOverlay` or the fallback's `postPatch`. Changes to `ui/package-lock.json`
-  require updating its `npmDepsHash`: set `lib.fakeHash`, run
-  `nix build .#desk-ui`, and use the reported hash. Keep new frontend build inputs
-  in that derivation's fileset.
+- Update the optional Desk package with `nix flake update p9`.
 - The build has `CGO_ENABLED=0`; do not add cgo dependencies.
 - `nix/module.nix` is the NixOS module. If you add a config field the host
   sets through Nix, check the module still evaluates:

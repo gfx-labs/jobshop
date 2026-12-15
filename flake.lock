@@ -58,11 +58,32 @@
         "type": "github"
       }
     },
+    "p9": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797305730,
+        "narHash": "sha256-6N/3T5YVrtu/p/J63SIJDvc09v21HLEzJhQ1Um8FAFM=",
+        "owner": "gfx-labs",
+        "repo": "jobshop-ui-p9",
+        "rev": "23d9b7215252cafd540054b361c8938ac4dd3428",
+        "type": "github"
+      },
+      "original": {
+        "owner": "gfx-labs",
+        "repo": "jobshop-ui-p9",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "go2nix": "go2nix",
         "home-manager": "home-manager",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "p9": "p9"
       }
     },
     "treefmt-nix": {
