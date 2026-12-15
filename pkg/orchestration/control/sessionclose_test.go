@@ -188,10 +188,7 @@ func TestSessionConfigRejected(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrNotExist, "no turn on the wrong model")
 }
 
-// TestSessionRename (#626): a session renames itself, names need not be
-// unique, empty restores the default, and renaming another session needs
-// a grant.
-func TestSessionRename(t *testing.T) {
+func TestSessionNamesAndHistory(t *testing.T) {
 	t.Parallel()
 	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
 	admin := startAdmin(t, root)
@@ -200,27 +197,51 @@ func TestSessionRename(t *testing.T) {
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", DisplayName: "fix ci"}, &a))
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", Title: "dev jcode"}, &b))
 
-	list := func() map[string]string {
-		infos := listSessions(t, admin, rpc.SessionListParams{})
-		out := map[string]string{}
-		for _, in := range infos {
-			out[in.ID] = in.DisplayName
+	t.Run("rename", func(t *testing.T) {
+		list := func() map[string]string {
+			infos := listSessions(t, admin, rpc.SessionListParams{})
+			out := map[string]string{}
+			for _, in := range infos {
+				out[in.ID] = in.DisplayName
+			}
+			return out
 		}
-		return out
-	}
-	assert.Equal(t, map[string]string{a.Ticket.ID: "fix ci", b.Ticket.ID: "dev jcode"}, list(), "set at spawn; default is the session title")
+		assert.Equal(t, map[string]string{a.Ticket.ID: "fix ci", b.Ticket.ID: "dev jcode"}, list(), "set at spawn; default is the session title")
 
-	sb := dial(t, b.Socket)
-	var info rpc.SessionInfo
-	require.NoError(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: "  fix   ci "}, &info))
-	assert.Equal(t, "fix ci", info.DisplayName, "whitespace collapsed")
-	assert.Equal(t, map[string]string{a.Ticket.ID: "fix ci", b.Ticket.ID: "fix ci"}, list(), "not unique")
+		sb := dial(t, b.Socket)
+		var info rpc.SessionInfo
+		require.NoError(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: "  fix   ci "}, &info))
+		assert.Equal(t, "fix ci", info.DisplayName, "whitespace collapsed")
+		assert.Equal(t, map[string]string{a.Ticket.ID: "fix ci", b.Ticket.ID: "fix ci"}, list(), "not unique")
 
-	assert.ErrorIs(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{ID: a.Ticket.ID, Name: "x"}, nil), rpc.ErrForbidden)
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{ID: a.Ticket.ID, Name: "other"}, nil))
-	require.NoError(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: ""}, nil))
-	assert.Equal(t, map[string]string{a.Ticket.ID: "other", b.Ticket.ID: "dev jcode"}, list())
-	assert.Error(t, admin.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: "x"}, nil), "admin needs an id")
+		assert.ErrorIs(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{ID: a.Ticket.ID, Name: "x"}, nil), rpc.ErrForbidden)
+		require.NoError(t, admin.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{ID: a.Ticket.ID, Name: "other"}, nil))
+		require.NoError(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: ""}, nil))
+		assert.Equal(t, map[string]string{a.Ticket.ID: "other", b.Ticket.ID: "dev jcode"}, list())
+		assert.Error(t, admin.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: "x"}, nil), "admin needs an id")
+	})
+	t.Run("ended sessions", func(t *testing.T) {
+		crashed := a.Ticket.ID
+		require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: crashed, Resolution: "crashed"}, nil))
+		require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: b.Ticket.ID, Resolution: "done"}, nil))
+		newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
+		ids := func(p rpc.SessionListParams) []string {
+			infos := listSessions(t, admin, p)
+			out := []string{}
+			for _, i := range infos {
+				out = append(out, i.ID)
+			}
+			return out
+		}
+		assert.Equal(t, []string{crashed}, ids(rpc.SessionListParams{State: "crashed"}))
+		assert.Equal(t, []string{crashed}, ids(rpc.SessionListParams{State: "crashed", Since: time.Hour}))
+		assert.Len(t, ids(rpc.SessionListParams{Since: time.Hour}), 2, "closed sessions only")
+		assert.Empty(t, ids(rpc.SessionListParams{State: "crashed", Since: time.Nanosecond}))
+		assert.Len(t, ids(rpc.SessionListParams{All: true}), 3)
+
+		err := admin.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{Since: -time.Hour}, nil)
+		assert.ErrorIs(t, err, domain.ErrInvalid)
+	})
 }
 
 // TestTurnRows (JOB-184): a session that claims a ticket and runs two turns

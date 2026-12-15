@@ -30,63 +30,55 @@ func closeOutcome(t *testing.T, admin *rpc.Client, id, outcome string) {
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: id, Outcome: outcome}, nil))
 }
 
-// TestRunGraphApprove: review and device become ready together after
-// build (needs:), the approve outcome opens rollout and accept, and the
-// run closes done.
-func TestRunGraphApprove(t *testing.T) {
+func TestRunGraph(t *testing.T) {
 	admin := runRoot(t)
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "graph", Vars: map[string]string{"issue": "7"}})
-	s := stepByName(t, r)
-	assert.Equal(t, []string{s["build"].ID}, readyIDs(t, admin), "only build is ready")
+	t.Run("approve", func(t *testing.T) {
+		r := startRun(t, admin, rpc.RunStartParams{Workflow: "graph", Vars: map[string]string{"issue": "7"}})
+		s := stepByName(t, r)
+		assert.Equal(t, []string{s["build"].ID}, readyIDs(t, admin), "only build is ready")
 
-	closeStep(t, admin, s["build"].ID, "done")
-	assert.ElementsMatch(t, []string{s["review"].ID, s["device"].ID}, readyIDs(t, admin), "parallel steps ready together")
+		closeStep(t, admin, s["build"].ID, "done")
+		assert.ElementsMatch(t, []string{s["review"].ID, s["device"].ID}, readyIDs(t, admin), "parallel steps ready together")
 
-	closeOutcome(t, admin, s["review"].ID, "approve")
-	assert.Equal(t, []string{s["device"].ID}, readyIDs(t, admin), "rollout still waits on device")
-	closeStep(t, admin, s["device"].ID, "done")
-	assert.Equal(t, []string{s["rollout"].ID}, readyIDs(t, admin), "approve opens rollout")
+		closeOutcome(t, admin, s["review"].ID, "approve")
+		assert.Equal(t, []string{s["device"].ID}, readyIDs(t, admin), "rollout still waits on device")
+		closeStep(t, admin, s["device"].ID, "done")
+		assert.Equal(t, []string{s["rollout"].ID}, readyIDs(t, admin), "approve opens rollout")
 
-	closeStep(t, admin, s["rollout"].ID, "done")
-	assert.Equal(t, []string{s["accept"].ID}, readyIDs(t, admin))
-	closeStep(t, admin, s["accept"].ID, "done")
+		closeStep(t, admin, s["rollout"].ID, "done")
+		assert.Equal(t, []string{s["accept"].ID}, readyIDs(t, admin))
+		closeStep(t, admin, s["accept"].ID, "done")
 
-	got := showRun(t, admin, r.Run.ID)
-	assert.Equal(t, domain.RunDone, runState(t, got))
-	rf, err := domain.DecodeFields[domain.StepFields](stepByName(t, got)["review"])
-	require.NoError(t, err)
-	assert.Equal(t, "approve", rf.Outcome)
-}
+		got := showRun(t, admin, r.Run.ID)
+		assert.Equal(t, domain.RunDone, runState(t, got))
+		rf, err := domain.DecodeFields[domain.StepFields](stepByName(t, got)["review"])
+		require.NoError(t, err)
+		assert.Equal(t, "approve", rf.Outcome)
+	})
+	t.Run("reject", func(t *testing.T) {
+		r := startRun(t, admin, rpc.RunStartParams{Workflow: "graph", Vars: map[string]string{"issue": "8"}})
+		s := stepByName(t, r)
+		closeStep(t, admin, s["build"].ID, "done")
+		closeStep(t, admin, s["device"].ID, "done")
+		closeOutcome(t, admin, s["review"].ID, "reject")
 
-// TestRunGraphReject: a reject outcome skips both gated steps (the second
-// only after the first is skipped) and the run closes done.
-func TestRunGraphReject(t *testing.T) {
-	admin := runRoot(t)
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "graph", Vars: map[string]string{"issue": "8"}})
-	s := stepByName(t, r)
-	closeStep(t, admin, s["build"].ID, "done")
-	closeStep(t, admin, s["device"].ID, "done")
-	closeOutcome(t, admin, s["review"].ID, "reject")
-
-	got := showRun(t, admin, r.Run.ID)
-	gs := stepByName(t, got)
-	for _, name := range []string{"rollout", "accept"} {
-		assert.Equal(t, domain.StatusClosed, gs[name].Status, name)
-		assert.Equal(t, domain.StepSkipped, gs[name].Resolution, name)
-	}
-	assert.Empty(t, readyIDs(t, admin))
-	assert.Equal(t, domain.RunDone, runState(t, got), "skipped steps finish the run")
-}
-
-// TestRunGraphOutcomeErrors: --outcome is for steps and must be a word.
-func TestRunGraphOutcomeErrors(t *testing.T) {
-	admin := runRoot(t)
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "graph", Vars: map[string]string{"issue": "9"}})
-	err := admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: r.Steps[0].ID, Outcome: "Not A Word"}, nil)
-	require.ErrorIs(t, err, domain.ErrInvalid)
-	err = admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: r.Run.ID, Outcome: "ok"}, nil)
-	require.ErrorIs(t, err, domain.ErrInvalid)
-	assert.Equal(t, domain.StatusOpen, showRun(t, admin, r.Run.ID).Steps[0].Status, "failed close leaves the step open")
+		got := showRun(t, admin, r.Run.ID)
+		gs := stepByName(t, got)
+		for _, name := range []string{"rollout", "accept"} {
+			assert.Equal(t, domain.StatusClosed, gs[name].Status, name)
+			assert.Equal(t, domain.StepSkipped, gs[name].Resolution, name)
+		}
+		assert.Empty(t, readyIDs(t, admin))
+		assert.Equal(t, domain.RunDone, runState(t, got), "skipped steps finish the run")
+	})
+	t.Run("invalid outcome", func(t *testing.T) {
+		r := startRun(t, admin, rpc.RunStartParams{Workflow: "graph", Vars: map[string]string{"issue": "9"}})
+		err := admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: r.Steps[0].ID, Outcome: "Not A Word"}, nil)
+		require.ErrorIs(t, err, domain.ErrInvalid)
+		err = admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: r.Run.ID, Outcome: "ok"}, nil)
+		require.ErrorIs(t, err, domain.ErrInvalid)
+		assert.Equal(t, domain.StatusOpen, showRun(t, admin, r.Run.ID).Steps[0].Status, "failed close leaves the step open")
+	})
 }
 
 // TestWaitResumeBusySession (JOB-120): session A parks X with resume,

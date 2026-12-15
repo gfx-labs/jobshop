@@ -129,42 +129,6 @@ func dial(t *testing.T, path string) *rpc.Client {
 	return c
 }
 
-// TestSessionListEnded filters closed sessions by resolution and close time,
-// the one-command evidence the gasserver runbook uses.
-func TestSessionListEnded(t *testing.T) {
-	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
-	admin := startAdmin(t, root)
-	ctx := t.Context()
-	newSess := func(resolution string) string {
-		s := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-		if resolution != "" {
-			require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: s.Ticket.ID, Resolution: resolution}, nil))
-		}
-		return s.Ticket.ID
-	}
-	crashed := newSess("crashed")
-	newSess("done")
-	newSess("")
-
-	ids := func(p rpc.SessionListParams) []string {
-		infos := listSessions(t, admin, p)
-		out := []string{}
-		for _, i := range infos {
-			out = append(out, i.ID)
-		}
-		return out
-	}
-	assert.Equal(t, []string{crashed}, ids(rpc.SessionListParams{State: "crashed"}))
-	assert.Equal(t, []string{crashed}, ids(rpc.SessionListParams{State: "crashed", Since: time.Hour}))
-	assert.Len(t, ids(rpc.SessionListParams{Since: time.Hour}), 2, "closed sessions only")
-	assert.Empty(t, ids(rpc.SessionListParams{State: "crashed", Since: time.Nanosecond}))
-	assert.Len(t, ids(rpc.SessionListParams{All: true}), 3)
-
-	err := admin.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{Since: -time.Hour}, nil)
-	assert.ErrorIs(t, err, domain.ErrInvalid)
-}
-
 // Session lists have no cursor, so old history must not hide newer chats.
 func TestSessionListBeyondDefaultPage(t *testing.T) {
 	t.Parallel()
