@@ -35,7 +35,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/logctx"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
-	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 )
@@ -484,11 +483,7 @@ func (r *runner) session() error {
 		fresh = true
 	}
 
-	gate := rpc.NewGate(rd)
-	conn := acp.NewClientSideConnection(r.client(), nc, gate)
-	// The ACP library logs without our ctx: name the session here.
-	conn.SetLogger(rpc.QuietLogger(r.log.With("session", r.id, "pool", r.pool)))
-	gate.Open()
+	conn := session.Attach(r.client(), nc, rd, r.log.With("session", r.id, "pool", r.pool))
 	r.log.InfoContext(r.ctx, "connected to host", "host_pid", welcome.Pid, "agent_pid", welcome.AgentPid, "fresh", fresh, "busy", welcome.Busy)
 	stale := !fresh && r.staleEnv(t, fields)
 	if r.wantsRestart() && !welcome.Busy {
@@ -498,34 +493,13 @@ func (r *runner) session() error {
 		return r.refresh(nc)
 	}
 
-	ctx, cancel := context.WithCancel(r.ctx)
-	defer cancel()
-	// Stopping the controller closes the connection rather than cancelling
-	// requests: a cancelled request makes the SDK send session/cancel, which
-	// would end a turn that should keep running in the host.
-	stopClose := context.AfterFunc(ctx, func() { _ = nc.Close() })
-	defer stopClose()
-	go func() {
-		select {
-		case <-conn.Done():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	ctx, disconnect := session.WatchConnection(r.ctx, nc, conn)
+	defer disconnect()
 
-	var init acp.InitializeResponse
-	if welcome.Initialize != nil {
-		if err := json.Unmarshal(welcome.Initialize, &init); err != nil {
-			return err
-		}
-	} else {
-		init, err = conn.Initialize(ctx, acp.InitializeRequest{
-			ProtocolVersion: acp.ProtocolVersionNumber,
-			ClientInfo:      &acp.Implementation{Name: "jobshop", Version: "1"},
-		})
-		if err != nil {
-			// The agent died before answering (an OOM kill at startup is
-			// final, not a restart): use the host's exit record.
+	init, err := session.Initialize(ctx, conn, welcome.Initialize)
+	if err != nil {
+		// An OOM before initialize answered is final, not a restart.
+		if welcome.Initialize == nil {
 			select {
 			case <-conn.Done():
 				if d := r.dropped(conn); errors.As(d, new(errSessionEnd)) {
@@ -533,8 +507,8 @@ func (r *runner) session() error {
 				}
 			default:
 			}
-			return fmt.Errorf("initialize: %w", err)
 		}
+		return err
 	}
 
 	if ai := init.AgentInfo; ai != nil && (ai.Name != fields.AgentName || ai.Version != fields.AgentVersion) {

@@ -2,17 +2,16 @@ package control
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -20,29 +19,10 @@ import (
 // option (#304): a turn on the wrong model must not run silently.
 const resolutionConfigFailed = "config_failed"
 
-// advertised lists the config option ids in an ACP configOptions list and
-// their current values.
-func advertised(opts []acp.SessionConfigOption) ([]string, map[string]string) {
-	ids := []string{}
-	cur := map[string]string{}
-	for _, o := range opts {
-		switch {
-		case o.Select != nil:
-			ids = append(ids, string(o.Select.Id))
-			cur[string(o.Select.Id)] = string(o.Select.CurrentValue)
-		case o.Boolean != nil:
-			ids = append(ids, string(o.Boolean.Id))
-			cur[string(o.Boolean.Id)] = fmt.Sprint(o.Boolean.CurrentValue)
-		}
-	}
-	slices.Sort(ids)
-	return ids, cur
-}
-
 // noteAdvertised records what a session/new or session/load returned. The
 // agent process is new, so every configured option is set again.
 func noteAdvertised(f *domain.SessionFields, opts []acp.SessionConfigOption) {
-	ids, cur := advertised(opts)
+	ids, cur := session.Advertised(opts)
 	f.ConfigIDs = ids
 	f.Options = nil
 	f.Model, f.Effort = cur[config.OptionModel], cur[config.OptionEffort]
@@ -75,25 +55,15 @@ func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection
 			}
 			continue
 		}
-		req := acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
-			SessionId: r.acpID(), ConfigId: acp.SessionConfigId(id), Value: acp.SessionConfigValueId(v),
-		}}
-		var res acp.SetSessionConfigOptionResponse
-		for attempt := range 2 {
-			res, err = conn.SetSessionConfigOption(ctx, req)
-			if err == nil || ctx.Err() != nil {
-				break
-			}
-			r.log.WarnContext(ctx, "set config option failed", "option", id, "value", v, "attempt", attempt+1, "err", err)
-		}
+		res, err := session.SetOption(ctx, conn, r.acpID(), id, v, r.log)
 		if err != nil {
 			if ctx.Err() != nil {
 				return r.dropped(conn)
 			}
-			return errSessionEnd{resolution: resolutionConfigFailed, reason: fmt.Sprintf("set %s=%s: %s", id, v, agentMessage(err))}
+			return errSessionEnd{resolution: resolutionConfigFailed, reason: err.Error()}
 		}
 		old := f.Options[id]
-		ids, cur := advertised(res.ConfigOptions)
+		ids, cur := session.Advertised(res.ConfigOptions)
 		err = r.c.updateSessionFields(ctx, r.id, func(sf *domain.SessionFields) {
 			if sf.Options == nil {
 				sf.Options = map[string]string{}
@@ -118,19 +88,6 @@ func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection
 	}
 	r.model, r.effort = f.Model, f.Effort
 	return nil
-}
-
-// agentMessage is an ACP error's message and data, for the session's
-// close comment.
-func agentMessage(err error) string {
-	var re *acp.RequestError
-	if errors.As(err, &re) {
-		if re.Data != nil {
-			return strings.TrimSpace(fmt.Sprint(re.Message, " ", re.Data))
-		}
-		return re.Message
-	}
-	return err.Error()
 }
 
 // updateSessionFields applies fn to a session's fields with a revision
