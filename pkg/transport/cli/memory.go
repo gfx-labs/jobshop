@@ -14,7 +14,7 @@ import (
 type memoryCmd struct {
 	Write memoryWriteCmd `cmd:"" help:"Write a local memory file under <root>/memory and record the edit (#592)."`
 	Show  memoryShowCmd  `cmd:"" help:"Print the local memory files."`
-	Log   memoryLogCmd   `cmd:"" help:"List memory edits with their evaluation, newest first."`
+	Log   learnEditsCmd  `cmd:"" help:"List memory edits with their evaluation, newest first."`
 	Check memoryCheckCmd `cmd:"" help:"Report memory files over the character cap (exits 1 if any)."`
 }
 
@@ -51,15 +51,6 @@ type memoryShowCmd struct {
 
 func (c memoryShowCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodMemoryShow, rpc.MemoryShowParams{Scope: c.Scope}, nil)
-}
-
-type memoryLogCmd struct {
-	State string `enum:",pending,helped,not_helped" default:"" help:"pending, helped or not_helped."`
-	Limit int    `default:"50" help:"Most edits to print."`
-}
-
-func (c memoryLogCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodLearnEdits, rpc.LearnEditsParams{State: c.State, Limit: c.Limit}, nil)
 }
 
 type memoryCheckCmd struct {

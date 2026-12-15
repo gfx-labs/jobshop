@@ -179,26 +179,21 @@ const (
 	DefaultDemandEvery     = time.Minute
 )
 
-func durOr(s string, def time.Duration) time.Duration {
-	if d, err := time.ParseDuration(s); err == nil && d > 0 {
-		return d
-	}
-	return def
-}
-
 // TimeoutDuration is Timeout or its default.
-func (p *Provider) TimeoutDuration() time.Duration { return durOr(p.Timeout, DefaultProviderTimeout) }
+func (p *Provider) TimeoutDuration() time.Duration {
+	return Duration(p.Timeout, DefaultProviderTimeout)
+}
 
 // DemandEveryDuration is DemandEvery or its default.
 func (p *Provider) DemandEveryDuration() time.Duration {
-	return durOr(p.DemandEvery, DefaultDemandEvery)
+	return Duration(p.DemandEvery, DefaultDemandEvery)
 }
 
 // IdleReleaseDuration is IdleRelease, 0 when unset.
-func (p *Provider) IdleReleaseDuration() time.Duration { return durOr(p.IdleRelease, 0) }
+func (p *Provider) IdleReleaseDuration() time.Duration { return Duration(p.IdleRelease, 0) }
 
 // HealthEveryDuration is HealthEvery, 0 (no checks) when unset.
-func (p *Provider) HealthEveryDuration() time.Duration { return durOr(p.HealthEvery, 0) }
+func (p *Provider) HealthEveryDuration() time.Duration { return Duration(p.HealthEvery, 0) }
 
 func (p *Provider) check() error {
 	if (p.Command == "") == (p.URL == "") {
