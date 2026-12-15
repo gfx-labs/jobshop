@@ -33,7 +33,6 @@ secret paths: secrets stay out of the repo. Each push is fast-forwarded,
 checked with `jobshop config check`, then reloaded. A commit that fails
 is reset to the last good one and shows in `jobshop attention` as
 `config-repo`, and so does a checkout a local edit keeps from moving.
-See [notes/532-config-repo.md](notes/532-config-repo.md).
 
 Work definitions belong in CUE, not `settings.packs` or workspace
 `livePacks`/`livePackVars` options. These legacy options are rejected.

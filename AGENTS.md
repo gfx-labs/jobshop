@@ -28,10 +28,11 @@ the pinned decision log issue (#569). Progress: open `target` issues.
   Goose migrations stay in `pkg/storage/store/{sqlite,postgres}/migrations`.
 - Do not edit `docs/plan.md`: it is frozen (2026-11-05) because parallel
   PRs kept conflicting on it. Record a design decision as one dated
-  comment on the decision log issue #569 (format in its body). Behavior
-  as built goes in a new file `docs/notes/<issue>-<slug>.md` (short,
-  dated), a new runbook check in a new file `docs/verify/<slug>.md`.
-  Never add a numbered section to gasserver-verify.md (#131).
+  comment on the decision log issue #569 (format in its body). Do not add
+  per-PR files under `docs/notes/` (retired); update the owning topic doc
+  in `docs/` concisely when user-facing behavior or architecture changes,
+  and put a new live runbook check in `docs/verify/<slug>.md` only when
+  needed. Never add a numbered section to gasserver-verify.md (#131).
   Do not append long paragraphs to other docs.
 - Plain names, short comments explaining why, no marketing language.
 - Desk UI and browser checks live in `gfx-labs/jobshop-ui-p9`.

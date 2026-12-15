@@ -8,10 +8,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 )
 
-const (
-	resolutionSuperseded = runservice.ResolutionSuperseded
-	resolutionWithdrawn  = runservice.ResolutionWithdrawn
-)
+const resolutionWithdrawn = runservice.ResolutionWithdrawn
 
 func (c *Controller) settleEscalations(ctx context.Context, runID string) {
 	c.runService().SettleEscalations(ctx, runID)

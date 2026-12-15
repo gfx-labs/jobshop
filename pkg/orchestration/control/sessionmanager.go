@@ -103,14 +103,6 @@ func (c *Controller) removeWorktree(cfg *config.Config, t domain.Ticket, caller 
 	c.sessions().RemoveWorktree(cfg, t, caller)
 }
 
-func (c *Controller) slotCapacity(ctx context.Context, cfg *config.Config, pool string) int {
-	return c.sessions().SlotCapacity(ctx, cfg, pool)
-}
-
-func (c *Controller) removeSlotHome(cfg *config.Config, t domain.Ticket) {
-	c.sessions().RemoveSlotHome(cfg, t)
-}
-
 func (c *Controller) mappedUser(pool string, slot *int) (int, []int, bool, error) {
 	return c.sessions().MappedUser(pool, slot)
 }

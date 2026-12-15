@@ -68,7 +68,7 @@ func TestDocLinks(t *testing.T) {
 	repo, err := filepath.Abs("../../..")
 	require.NoError(t, err)
 	files := []string{filepath.Join(repo, "README.md")}
-	for _, g := range []string{"llm/*.md", "docs/*.md"} {
+	for _, g := range []string{"llm/*.md", "docs/*.md", "docs/configuration/*.md"} {
 		m, err := filepath.Glob(filepath.Join(repo, g))
 		require.NoError(t, err)
 		files = append(files, m...)
@@ -76,15 +76,20 @@ func TestDocLinks(t *testing.T) {
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		require.NoError(t, err)
+		rel, _ := filepath.Rel(repo, f)
 		for _, m := range mdLink.FindAllStringSubmatch(stripCode(string(b)), -1) {
 			target := m[1]
 			if strings.Contains(target, "://") || strings.HasPrefix(target, "#") || strings.HasPrefix(target, "mailto:") {
 				continue
 			}
+			// docs/plan.md is a frozen historical archive whose notes/ and verify/
+			// links predate pruning historical docs.
+			if rel == "docs/plan.md" && (strings.HasPrefix(target, "notes/") || strings.HasPrefix(target, "verify/")) {
+				continue
+			}
 			target, _, _ = strings.Cut(target, "#")
 			p := filepath.Join(filepath.Dir(f), target)
 			_, err := os.Stat(p)
-			rel, _ := filepath.Rel(repo, f)
 			require.NoError(t, err, "%s: broken link %s", rel, m[1])
 		}
 	}

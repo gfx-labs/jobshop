@@ -14,6 +14,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
 // listSpy records the filter of every List.
@@ -358,4 +360,31 @@ func TestDetectDefersWorkflowReads(t *testing.T) {
 	require.Equal(t, []Finding{{Subject: "ENG-1"}, {Subject: "ENG-2"}}, found)
 	require.Len(t, spy.lists, 3)
 	require.Equal(t, "scan-fix", spy.lists[0].Workflow)
+}
+
+// TestTurnRowsAreNotActivity (JOB-184): turn rows leave the ticket's revision
+// and its last activity alone, so a held ticket whose session only turns
+// still ages for session_silent and the stale signals.
+func TestTurnRowsAreNotActivity(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, clk := sqlitetest.Open(t)
+	sess := storetest.CreateSession(t, st, "dev")
+	task := storetest.CreateTicket(t, st, store.NewTicket{Title: "work", Pool: "dev"})
+	claimed, _ := storetest.Claim(t, st, task.ID, sess.ID)
+	before, err := LastActivity(ctx, st, claimed)
+	require.NoError(t, err)
+
+	clk.Advance(10 * time.Minute)
+	require.NoError(t, st.Record(ctx, sess.ID, task.ID, domain.OpTurnStart, struct{}{}))
+	clk.Advance(time.Minute)
+	require.NoError(t, st.Record(ctx, sess.ID, task.ID, domain.OpTurnEnd, domain.TurnDiff{Stop: "end_turn"}))
+
+	after, err := LastActivity(ctx, st, claimed)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a turn is not activity on the ticket")
+	assert.Equal(t, claimed.Revision, storetest.Get(t, st, task.ID).Revision, "a turn row does not bump the revision")
+	hist, err := store.History(ctx, st, task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.OpTurnEnd, hist[len(hist)-1].Op)
 }

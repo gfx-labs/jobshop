@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 func loadConfig(t *testing.T, root config.Root) *config.Config {
@@ -146,4 +148,26 @@ func fakeAgentSession(t *testing.T, c *Controller) domain.Ticket {
 		Pool:   "dev",
 		Fields: json.RawMessage(`{"agent":"fake"}`),
 	})
+}
+
+const rulesBase = "projects:\n  js: {}\nagents:\n  fake:\n    command: x\npools:\n" +
+	"  dev:\n    agent: fake\n    dir: /tmp\n    prompt: POOL-DEV\n" +
+	"  plan:\n    agent: fake\n    dir: /tmp\n    prompt: POOL-PLAN\n" +
+	"  chat:\n    agent: fake\n    dir: /tmp\n    type: chat\n    prompt: POOL-CHAT\n"
+
+type bytesLog struct {
+	b strings.Builder
+}
+
+func (l *bytesLog) Write(p []byte) (int, error) { return l.b.Write(p) }
+
+func rulesController(t *testing.T, cfgYAML string) (*Controller, *bytesLog) {
+	t.Helper()
+	dir := t.TempDir()
+	root := config.Root{Dir: dir}
+	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfgYAML)
+	c := fixtureController(t, root, loadConfig(t, root), nil, nil)
+	logs := &bytesLog{}
+	c.log = slog.New(slog.NewTextHandler(logs, nil))
+	return c, logs
 }

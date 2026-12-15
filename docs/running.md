@@ -26,9 +26,7 @@ For service YAML, CUE packs, Starlark callbacks and migration, start at
   merged). See [configuration/callbacks.md](configuration/callbacks.md).
 - **Workflows and runs.** Steps run in pools, with retries and
   dependencies between runs. A step that runs out of retries escalates to
-  a human. Batches group runs in an order. See
-  [notes/88-workflow-config.md](notes/88-workflow-config.md) and
-  [notes/90-step-retries-escalation.md](notes/90-step-retries-escalation.md).
+  a human. Batches group runs in an order. See [packs.md](packs.md#the-parts).
 - **Packs.** A CUE package defines pools, prompts, triggers and workflows.
   A root `pack.cue` composes reusable packages through imports and typed
   vars. Named instances can sit side by side with explicit prefixes.
@@ -46,8 +44,7 @@ For service YAML, CUE packs, Starlark callbacks and migration, start at
 - **Desk and A2A.** Desk is a web UI (React) and HTTP API over the admin
   socket. It shows tickets, runs, sessions and attention, and has chat
   with operator sessions. An A2A gateway hands escalation chats to
-  another agent. The Matrix and Discord gateways were removed
-  (2026-11-06). See [notes/202-desk.md](notes/202-desk.md).
+  another agent. The Matrix and Discord gateways were removed (2026-11-06).
 - **Telemetry.** OpenTelemetry traces and logs, a Prometheus endpoint, and
   optional export of agent conversations.
 
@@ -124,8 +121,7 @@ gateway:
 ```
 
 `escalations` is the routing policy. A cause that is not listed is not
-sent, and the peer decides whether to ask its own human. See
-[notes/547-a2a-gateway.md](notes/547-a2a-gateway.md).
+sent, and the peer decides whether to ask its own human.
 
 ## Running as your own user
 
@@ -156,8 +152,7 @@ token's own login (`GET /user`) are ignored like the App bot's. Check
 with `jobshop identity check acme/widget`. App-only features, such as
 reconciling missed App webhook deliveries, are off; point a repo
 webhook at an `ingest.endpoints` entry with its own `secret_file`
-([ingest.md](ingest.md)). See
-[notes/340-user-tokens.md](notes/340-user-tokens.md).
+([ingest.md](ingest.md)).
 
 ## Secret files
 
@@ -217,5 +212,4 @@ journal:
 `sessions.prune_after` (e.g. `30d`; empty is off, the default) removes
 the host files, sockets, scratch and worktree of a closed session whose
 host is dead, that long after it closed. Its journal, index, `spec.json`
-and `exit.json` stay, so Desk, recall and `session attach` still read it.
-See `docs/notes/1324-session-retention.md` (#1324).
+and `exit.json` stay, so Desk, recall and `session attach` still read it (#1324).

@@ -35,3 +35,25 @@ func TestPoolLabelsInvalid(t *testing.T) {
 		})
 	}
 }
+
+// TestPoolHasLabels (JOB-81): every wanted label must be on the pool, and
+// k=v matches the label k:v.
+func TestPoolHasLabels(t *testing.T) {
+	t.Parallel()
+	p := Pool{Labels: []string{"instance:sap", "pack:github", "review"}}
+	for _, tc := range []struct {
+		want []string
+		ok   bool
+	}{
+		{[]string{"review"}, true},
+		{[]string{"instance=sap"}, true},
+		{[]string{"instance:sap"}, true},
+		{[]string{"instance=sap", "review"}, true},
+		{[]string{"instance=other"}, false},
+		{[]string{"review", "sonnet"}, false},
+		{[]string{"inst"}, false},
+	} {
+		assert.Equal(t, tc.ok, p.HasLabels(tc.want), "%v", tc.want)
+	}
+	assert.False(t, Pool{}.HasLabels([]string{"review"}))
+}

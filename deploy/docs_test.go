@@ -22,11 +22,9 @@ func TestDocsNoNumberedAppendLists(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotRegexp(t, regexp.MustCompile(`(?m)^## [0-9]+\.`), string(verify))
 
-	link := regexp.MustCompile(`\]\(((?:notes|verify)/[a-z0-9-]+\.md)\)`)
-	for _, doc := range []string{string(plan), string(verify)} {
-		for _, m := range link.FindAllStringSubmatch(doc, -1) {
-			assert.FileExists(t, filepath.Join("../docs", m[1]))
-		}
+	link := regexp.MustCompile(`\]\((verify/[a-z0-9-]+\.md)\)`)
+	for _, m := range link.FindAllStringSubmatch(string(verify), -1) {
+		assert.FileExists(t, filepath.Join("../docs", m[1]))
 	}
 	scripts, err := filepath.Glob("*.sh")
 	require.NoError(t, err)

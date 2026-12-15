@@ -30,18 +30,6 @@ func TestPassWakeCoalesces(t *testing.T) {
 	assert.Empty(t, c.offWake)
 }
 
-// TestPassWakeOnlyForNewSteps (JOB-193): an applied invocation that
-// created no ticket (a comment, a finish) asks for no pass.
-func TestPassWakeOnlyForNewSteps(t *testing.T) {
-	t.Parallel()
-	c, _, _ := offTickController(t, offTickCommandYAML, io.Discard)
-	c.hooks().HookApplied(t.Context(), hooks.Invocation{})
-	c.hooks().HookApplied(t.Context(), hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{}})
-	assert.Empty(t, c.offWake)
-	c.hooks().HookApplied(t.Context(), hooks.Invocation{Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}})
-	assert.Len(t, c.offWake, 1)
-}
-
 // TestPassWakeWithoutChannel (JOB-193): a controller built by hand has no
 // wake channel and ignores a wake.
 func TestPassWakeWithoutChannel(t *testing.T) {

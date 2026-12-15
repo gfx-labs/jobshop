@@ -2,10 +2,17 @@
 package testutil
 
 import (
+	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"testing"
 )
+
+// DiscardLog returns a silent logger for tests that do not assert log output.
+func DiscardLog() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
 // WriteFile writes a fixture and reports errors at the test call site.
 func WriteFile(t testing.TB, path string, data []byte, mode fs.FileMode) {
