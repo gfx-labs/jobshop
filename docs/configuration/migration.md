@@ -1,16 +1,20 @@
 # Migrate YAML packs to CUE and Starlark
 
-2026-11-08. From the YAML pack format (`pack.yaml`, `extends:`, Go
-template vars, shell `check:` triggers, `when.stall`, static `steps:`) to
+2026-11-08. Updated 2026-12-15 for CUE-only loading.
+From the YAML pack format (`pack.yaml`, `extends:`, Go template vars,
+shell `check:` triggers, `when.stall`, static `steps:`) to
 CUE packs whose workflows, triggers, hooks and desk commands run in
 Starlark. See the [pack reference](packs.md), the
 [callback reference](callbacks.md), the [built-ins](automation.md) and the
 [verification runbook](../verify/cue-starlark.md). The self-dev instance on
 gasserver was migrated this way ([cutover](../verify/selfdev-cue-migration.md)).
 
-The YAML loader still reads `pack.yaml` and warns. The in-repo packs
-(`packs/github`, `packs/selfdev`, `packs/operator`) are CUE only, so a host
-that loads them by path must migrate when it upgrades.
+The current loader rejects YAML pack files and service `packs:` lists.
+The YAML snippets below are old inputs to convert, not configurations the
+new binary can load. Use the previous binary to capture the baseline before
+upgrading. All in-repo packs are CUE only. `jobshop init` now creates
+`jobshop.yaml` selecting `pack.cue`, with an empty project in the CUE file.
+Service YAML remains supported for host settings.
 
 ## Renames
 
@@ -44,7 +48,8 @@ jobshop run cancel <id>
 
 ## 1. Baseline
 
-Save the current revision's behavior before editing: `jobshop version`,
+Using the previous binary while it can still read the old packs, save the
+current revision's behavior before editing: `jobshop version`,
 `jobshop config resolve --file jobshop.yaml > before.json`, `jobshop run
 list`, `jobshop trigger list` and the service file. Take a store backup with
 the backend's procedure. Note in-flight runs: a run started from a static
@@ -145,7 +150,8 @@ For your own packs:
 
 CUE unification is not last-writer-wins: a value the definition fixes
 cannot be overridden. Mark overridable values as defaults (`*2 | int`).
-Host-level pool overrides (`pools.dev.model`) still merge per field.
+Shared root CUE pool overrides (`pools.dev.model`) still merge per field
+with imported instances. They do not belong in service YAML.
 
 ## 4. Static steps to Starlark workflows
 
@@ -353,7 +359,10 @@ Then:
    failure's error and its GitHub calls.
 5. Walk one run of each workflow end to end.
 
-Rollback is the previous binary with the previous YAML packs from git.
+For a YAML-to-CUE cutover, rollback requires the previous binary with the
+previous YAML packs from git. The current binary cannot load those files.
+For a CUE-only revision change, restore the prior CUE module and assets
+with its matching binary.
 Keep the store: do not restore a database over writes made since cutover.
 Runs started by Starlark workflows do not continue under the old static
 definitions; let them finish before downgrading.

@@ -1,13 +1,13 @@
 package control_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -18,8 +18,7 @@ import (
 )
 
 // guideBlocks returns the fenced blocks of the "A minimal pack" section of
-// docs/packs.md, in order: child pack, prompts/work.md, jobshop.yaml,
-// root pack.yaml, and the shell lines to try it.
+// docs/packs.md, in order: module, child pack, prompt, root pack and commands.
 func guideBlocks(t *testing.T) []string {
 	t.Helper()
 	b, err := os.ReadFile("../../../docs/packs.md")
@@ -41,7 +40,7 @@ func guideBlocks(t *testing.T) []string {
 			cur = append(cur, line)
 		}
 	}
-	require.Len(t, blocks, 5, "child pack, work.md, jobshop.yaml, root pack, try-it")
+	require.Len(t, blocks, 6, "module, child pack, work.md, root pack, serve, try-it")
 	return blocks
 }
 
@@ -57,12 +56,14 @@ func TestNewUserPath(t *testing.T) {
 	// 1. jobshop init.
 	require.NoError(t, os.Remove(root.Config()))
 	require.Equal(t, 0, cli.Main([]string{"init", root.Dir}, nil))
+	require.NoError(t, os.MkdirAll(filepath.Join(root.Dir, "cue.mod"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "cue.mod", "module.cue"), []byte(blocks[0]), 0o600))
 
 	// 2. The guide's pack in <root>/packs/main.
 	pack := filepath.Join(root.Dir, "packs", "main")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "pack.yaml"), []byte(blocks[0]), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "work.md"), []byte(blocks[1]), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.CUEFileName), []byte(blocks[1]), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "work.md"), []byte(blocks[2]), 0o600))
 
 	// The guide's pool works a checkout at origin/main.
 	repo := filepath.Join(root.Dir, "widget")
@@ -75,30 +76,14 @@ func TestNewUserPath(t *testing.T) {
 		require.NoError(t, err, string(out))
 	}
 
-	require.NoError(t, os.WriteFile(root.Config(), []byte(blocks[2]), 0o600))
 	// The guide's root pack, with the agent and checkout swapped.
-	var cfg map[string]any
-	require.NoError(t, yaml.Unmarshal([]byte(blocks[3]), &cfg))
-	agents, ok := cfg["agents"].(map[string]any)
-	require.True(t, ok, "guide root pack has agents")
-	require.Len(t, agents, 1)
-	for name := range agents {
-		agents[name] = map[string]any{"command": os.Args[0], "args": []string{"fake-agent"}}
-	}
-	packs, ok := cfg["packs"].([]any)
-	require.True(t, ok, "guide root pack has packs")
-	require.Len(t, packs, 1)
-	entry, ok := packs[0].(map[string]any)
-	require.True(t, ok)
-	require.Equal(t, "packs/main", entry["path"])
-	vars, ok := entry["vars"].(map[string]any)
-	require.True(t, ok)
-	require.Contains(t, vars, "checkout")
-	vars["checkout"] = repo
-	out, err := yaml.Marshal(cfg)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.FileName), out, 0o600))
-	_, err = config.LoadFile(root.Config())
+	packConfig := strings.NewReplacer(
+		`command: "jcode"`, fmt.Sprintf("command: %q", os.Args[0]),
+		`args: ["acp"]`, `args: ["fake-agent"]`,
+		`checkout: "/srv/widget"`, fmt.Sprintf("checkout: %q", repo),
+	).Replace(blocks[3])
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), []byte(packConfig), 0o600))
+	_, err := config.LoadFile(root.Config())
 	require.NoError(t, err, "the guide's config loads")
 
 	// 3. jobshop serve, with in-process hosts and the fake agent.
@@ -110,7 +95,7 @@ func TestNewUserPath(t *testing.T) {
 
 	// 4. The guide's `jobshop run start` line, through the CLI.
 	var line string
-	for l := range strings.SplitSeq(blocks[4], "\n") {
+	for l := range strings.SplitSeq(blocks[5], "\n") {
 		if strings.HasPrefix(l, "jobshop run start ") {
 			line = l
 		}

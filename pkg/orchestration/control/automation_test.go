@@ -29,23 +29,38 @@ import (
 
 func hookTestRoot(t *testing.T, script string) config.Root {
 	t.Helper()
-	root := controltest.NewRoot(t, `pack: pack.yaml
+	root := controltest.NewRoot(t, `pack: pack.cue
 projects: {js: {}}
 agents: {fake: {command: "false"}}
 `)
-	pack := `pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: "$ROOT"}
-workflows:
-  dynamic:
-    project: js
-    on_start: hooks.star:begin
-    on_step_completed: hooks.star:completed
-triggers:
-  custom:
-    on: [{source: generic, event: tasks}]
-    handler: hooks.star:handle
+	pack := `packs: test: {
+path: "."
+prefix: ""
+vars: {}
+pools: {
+  dev: {
+    project: "js"
+    agent: "fake"
+    max_sessions: 0
+    dir: "$ROOT"
+  }
+}
+workflows: {
+  dynamic: {
+    project: "js"
+    on_start: "hooks.star:begin"
+    on_step_completed: "hooks.star:completed"
+  }
+}
+triggers: {
+  custom: {
+    on: [{"source": "generic", "event": "tasks"}]
+    handler: "hooks.star:handle"
+  }
+}
+}
 `
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.yaml"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(script), 0o600))
 	_, err := config.Load(root)
 	require.NoError(t, err)
@@ -56,10 +71,10 @@ triggers:
 // (JOB-188), for tests of the pinned behaviour.
 func pinCallbacks(t *testing.T, root config.Root) {
 	t.Helper()
-	path := filepath.Join(root.Dir, "pack.yaml")
+	path := filepath.Join(root.Dir, "pack.cue")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	pack := strings.Replace(string(data), "    on_start: hooks.star:begin\n", "    pin_callbacks: true\n    on_start: hooks.star:begin\n", 1)
+	pack := strings.Replace(string(data), "    on_start: \"hooks.star:begin\"\n", "    pin_callbacks: true\n    on_start: \"hooks.star:begin\"\n", 1)
 	require.NotEqual(t, string(data), pack)
 	require.NoError(t, os.WriteFile(path, []byte(pack), 0o600))
 }
@@ -396,10 +411,10 @@ def completed(run, step):
 def handle(event, args):
     return []
 `)
-	path := filepath.Join(root.Dir, "pack.yaml")
+	path := filepath.Join(root.Dir, "pack.cue")
 	pack, err := os.ReadFile(path)
 	require.NoError(t, err)
-	pack = []byte(strings.Replace(string(pack), "    on: [{source: generic, event: tasks}]", "    when: {cron: '*/5 * * * *'}", 1))
+	pack = []byte(strings.Replace(string(pack), `    on: [{"source": "generic", "event": "tasks"}]`, `    when: {cron: "*/5 * * * *"}`, 1))
 	require.NoError(t, os.WriteFile(path, pack, 0o600))
 	c := controltest.Start(t, root, control.Options{})
 	c.Clock.Advance(5 * time.Minute)
@@ -429,10 +444,10 @@ def completed(run, step):
 def handle(event, args):
     return []
 `)
-	path := filepath.Join(root.Dir, "pack.yaml")
+	path := filepath.Join(root.Dir, "pack.cue")
 	pack, err := os.ReadFile(path)
 	require.NoError(t, err)
-	pack = []byte(strings.Replace(string(pack), "  dynamic:\n", "  dynamic:\n    vars: [issue]\n", 1))
+	pack = []byte(strings.Replace(string(pack), "  dynamic: {\n", "  dynamic: {\n    vars: [\"issue\"]\n", 1))
 	require.NoError(t, os.WriteFile(path, pack, 0o600))
 	c := controltest.Start(t, root, control.Options{})
 	var batch rpc.BatchResult
@@ -512,7 +527,7 @@ def handle(event, args):
     return []
 `
 	pool := func(name string) string {
-		return "  " + name + `: {project: js, agent: fake, max_sessions: 0, dir: "$ROOT"}` + "\n"
+		return "  " + name + `: {project: "js", agent: "fake", max_sessions: 0, dir: "$ROOT"}` + "\n"
 	}
 	for name, tc := range map[string]struct {
 		next   string
@@ -524,11 +539,11 @@ def handle(event, args):
 		pinChanged bool
 	}{
 		"unrelated pool and workflow": {next: "dev", done: true, edit: func(_ *testing.T, _ config.Root, pack string) string {
-			pack = strings.Replace(pack, "pools:\n", "pools:\n"+pool("other"), 1)
-			return strings.Replace(pack, "workflows:\n", "workflows:\n  other-flow:\n    steps: [{id: x, pool: other, title: x, prompt: x}]\n", 1)
+			pack = strings.Replace(pack, "pools: {\n", "pools: {\n"+pool("other"), 1)
+			return strings.Replace(pack, "workflows: {\n", "workflows: {\n  \"other-flow\": {steps: [{id: \"x\", pool: \"other\", title: \"x\", prompt: \"x\"}]}\n", 1)
 		}},
 		"pool added after start": {next: "later", edit: func(_ *testing.T, _ config.Root, pack string) string {
-			return strings.Replace(pack, "pools:\n", "pools:\n"+pool("later"), 1)
+			return strings.Replace(pack, "pools: {\n", "pools: {\n"+pool("later"), 1)
 		}},
 		"pool removed after start": {next: "spare", before: pool("spare"), edit: func(_ *testing.T, root config.Root, pack string) string {
 			return strings.Replace(pack, strings.ReplaceAll(pool("spare"), "$ROOT", root.Dir), "", 1)
@@ -550,10 +565,10 @@ def handle(event, args):
 		t.Run(name, func(t *testing.T) {
 			root := hookTestRoot(t, script)
 			pinCallbacks(t, root)
-			path := filepath.Join(root.Dir, "pack.yaml")
+			path := filepath.Join(root.Dir, "pack.cue")
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
-			pack := strings.Replace(string(data), "pools:\n", "pools:\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir), 1)
+			pack := strings.Replace(string(data), "pools: {\n", "pools: {\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir), 1)
 			require.NoError(t, os.WriteFile(path, []byte(pack), 0o600))
 			c := controltest.Start(t, root, control.Options{})
 			var run rpc.RunResult
@@ -724,27 +739,44 @@ def handle(event, args):
 // while the run is open and max_runs counts it.
 func TestHookScanHandler(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, `pack: pack.yaml
+	root := controltest.NewRoot(t, `pack: pack.cue
 projects: {js: {}}
 agents: {fake: {command: "false"}}
 `)
-	pack := `pools:
-  plan: {project: js, agent: fake, max_sessions: 0, dir: "$ROOT"}
-workflows:
-  triage:
-    project: js
-    vars: [signal, subject]
-    steps:
-      - {id: diagnose, pool: plan, title: "Finding {{.signal}} {{.subject}}", prompt: x}
-triggers:
-  scan:
-    when:
-      scan: [{signal: blocked, after: 1h}]
-    handler: hooks.star:finding
-    args: {workflow: triage}
+	pack := `packs: test: {
+path: "."
+prefix: ""
+vars: {}
+pools: {
+  plan: {
+    project: "js"
+    agent: "fake"
+    max_sessions: 0
+    dir: "$ROOT"
+  }
+}
+workflows: {
+  triage: {
+    project: "js"
+    vars: ["signal", "subject"]
+    steps: [{"id": "diagnose", "pool": "plan", "title": "Finding {{.signal}} {{.subject}}", "prompt": "x"}]
+  }
+}
+triggers: {
+  scan: {
+    when: {
+      scan: [{"signal": "blocked", "after": "1h"}]
+    }
+    handler: "hooks.star:finding"
+    args: {
+      workflow: "triage"
+    }
     max_runs: 1
+  }
+}
+}
 `
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.yaml"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(`def finding(event, args):
     if event.source != "scan" or event.trigger != "scan":
         fail("not a finding event")
@@ -849,38 +881,55 @@ desk_commands:
 // run in its repo is skipped, and the answer stands until the next poll.
 func TestScanScriptSignal(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, `pack: pack.yaml
+	root := controltest.NewRoot(t, `pack: pack.cue
 projects: {js: {}}
 agents: {fake: {command: "false"}}
 `)
 	// The scan trigger is loaded by a reload after issue 8's run exists: the
 	// controller's first pass runs at start, and a scan that saw 8 without
 	// its run would start a run for it.
-	packBase := `pools:
-  plan: {project: js, agent: fake, max_sessions: 0, dir: "$ROOT"}
-workflows:
-  triage:
-    project: js
-    vars: [signal, subject, detail]
-    steps:
-      - {id: diagnose, pool: plan, title: "Finding {{.signal}} {{.subject}}", prompt: x}
-  issue:
-    project: js
-    repo: acme/widget
-    issue: issue
-    vars: [issue]
-    steps:
-      - {id: work, pool: plan, title: "Work {{.issue}}", prompt: x}
+	packBase := `pools: {
+  plan: {
+    project: "js"
+    agent: "fake"
+    max_sessions: 0
+    dir: "$ROOT"
+  }
+}
+workflows: {
+  triage: {
+    project: "js"
+    vars: ["signal", "subject", "detail"]
+    steps: [{"id": "diagnose", "pool": "plan", "title": "Finding {{.signal}} {{.subject}}", "prompt": "x"}]
+  }
+  issue: {
+    project: "js"
+    repo: "acme/widget"
+    issue: "issue"
+    vars: ["issue"]
+    steps: [{"id": "work", "pool": "plan", "title": "Work {{.issue}}", "prompt": "x"}]
+  }
+}
 `
-	scan := `triggers:
-  scan:
-    when:
-      scan: [{signal: issue_no_run, repo: acme/widget, script: signals.star:issues, args: {label: watch}, poll: 10m}]
-    run: {workflow: triage, vars: {signal: "{{.signal}}", subject: "{{.subject}}", detail: "{{.detail}}"}}
+	scan := `triggers: {
+  scan: {
+    when: {
+      scan: [{"signal": "issue_no_run", "repo": "acme/widget", "script": "signals.star:issues", "args": {"label": "watch"}, "poll": "10m"}]
+    }
+    run: {
+      workflow: "triage"
+      vars: {
+        signal: "{{.signal}}"
+        subject: "{{.subject}}"
+        detail: "{{.detail}}"
+      }
+    }
     max_runs: 1
+  }
+}
 `
 	writePack := func(pack string) {
-		require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.yaml"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
 	}
 	writePack(packBase)
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "signals.star"), []byte(`def issues(args):

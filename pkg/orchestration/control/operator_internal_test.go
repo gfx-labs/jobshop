@@ -18,29 +18,40 @@ import (
 // session cannot call the granted ones.
 func TestOperatorGrant(t *testing.T) {
 	t.Parallel()
-	// Fixture packs (JOB-2): a repo pack included with a prefix, and an
-	// operator chat pool holding the grants under test.
+	// A prefixed repo instance and an operator chat pool with admin grants.
 	packs := t.TempDir()
-	for name, body := range map[string]string{
-		"gh/pack.yaml": "pools:\n  dev: {agent: \"{{.agent}}\", dir: /tmp}\nworkflows:\n  pr-work:\n    repo: \"{{.repo}}\"\n    steps: [{id: s, pool: dev, title: t, prompt: p}]\n",
-		"op/pack.yaml": "pools:\n  operator: {type: chat, agent: \"{{.agent}}\", dir: /tmp, admin: [config-reload, config-show, session-list, pool-list, trigger-list, attention]}\n",
-	} {
-		p := filepath.Join(packs, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
-		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
-	}
-	gh, op := filepath.Join(packs, "gh"), filepath.Join(packs, "op")
+	packFile := filepath.Join(packs, "pack.cue")
+	require.NoError(t, os.WriteFile(packFile, []byte(`packs: {
+  gh: {
+    path: "."
+    prefix: "acphost-"
+    let V = vars
+    vars: {repo: "gfx-labs/acphost", agent: "a"}
+    pools: dev: {agent: V.agent, dir: "/tmp"}
+    workflows: "pr-work": {
+      repo: V.repo
+      steps: [{id: "s", pool: "dev", title: "t", prompt: "p"}]
+    }
+  }
+  op: {
+    path: "."
+    prefix: ""
+    vars: agent: "a"
+    pools: operator: {
+      type: "chat"
+      agent: "a"
+      dir: "/tmp"
+      admin: ["config-reload", "config-show", "session-list", "pool-list", "trigger-list", "attention"]
+    }
+  }
+}
+`), 0o600))
 	c, _ := rulesController(t, fmt.Sprintf(`projects:
   js: {}
 agents:
   a: {command: x}
-packs:
-  - path: %s
-    prefix: acphost-
-    vars: {repo: gfx-labs/acphost, agent: a}
-  - path: %s
-    vars: {agent: a}
-`, gh, op))
+pack: %s
+`, packFile))
 	ctx := t.Context()
 	type call func(context.Context, scope) (any, error)
 	granted := map[string]call{

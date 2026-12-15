@@ -78,27 +78,21 @@ nix profile add github:gfx-labs/jobshop
 jobshop init ./root
 ```
 
-This writes `root/jobshop.yaml` and `root/pack.yaml`. To install from source,
+This writes the service file `root/jobshop.yaml` and an empty CUE work pack
+`root/pack.cue`. YAML packs are not supported. To install from source,
 follow [Develop](#develop). For the browser UI, build [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) separately or use `nix build .#desk-ui`.
 
-`root/jobshop.yaml` selects the root pack with `pack: pack.yaml`.
-In `root/pack.yaml`, load one reusable pack ([`packs/agent`](packs/agent/pack.yaml)):
+To check the empty project and start the controller:
 
-```yaml
-default_project: js
-projects: {js: {}}
-agents:
-  jcode: {command: jcode, args: [acp]}
-packs:
-  - path: /path/to/jobshop/packs/agent
-    vars: {checkout: /srv/widget, repo: you/widget, agent: jcode}
+```sh
+cd root
+jobshop config check
+jobshop serve
 ```
 
-```
-cd root && jobshop serve
-jobshop run start pr-work --var task="add a --verbose flag" --key verbose
-jobshop desk --ui-dir ./result  # web UI on 127.0.0.1:7480
-```
+Run `jobshop desk --ui-dir <built-ui-directory>` from the same directory in another terminal. See the
+[CUE and Starlark example](pkg/config/testdata/cue-starlark-example/) for a
+configured project and [the GitHub pack](packs/github/) for PR workflows.
 
 The rest is in [docs/running.md](docs/running.md).
 
@@ -107,15 +101,16 @@ The rest is in [docs/running.md](docs/running.md).
 | Doc | What |
 | --- | --- |
 | [docs/configuration/](docs/configuration/README.md) | Service YAML, CUE packs, Starlark hooks and migration |
-| [docs/packs.md](docs/packs.md) | Legacy YAML pack authoring and existing example packs |
+| [docs/packs.md](docs/packs.md) | CUE pack authoring, field overview and example packs |
 | [docs/running.md](docs/running.md) | Concepts, running a root, config and secrets |
 | [docs/isolation.md](docs/isolation.md) | Sandbox, sockets, credentials, hooks, limits |
 | [docs/ingest.md](docs/ingest.md) | Webhooks and generic ingest |
 | [docs/nixos.md](docs/nixos.md) | NixOS module |
+| [docs/home-manager.md](docs/home-manager.md) | Home Manager module |
 | [docs/desk-plugins.md](docs/desk-plugins.md) | Desk API client and migration from plugins |
 | [docs/plan.md](docs/plan.md) | Design archive up to 2026-11-05 (frozen); later decisions are on [#569](https://github.com/gfx-labs/jobshop/issues/569) |
-| [docs/layout.md](docs/layout.md) | Packages, dependencies, build and deployment |
-| [docs/data-model.md](docs/data-model.md) | Tables and queries |
+| [docs/layout.md](docs/layout.md) | Request flow, package ownership and build checks |
+| [docs/data-model.md](docs/data-model.md) | Ticket model and illustrative SQL |
 | [docs/notes/](docs/notes/) | Behavior as built, one note per change |
 | [docs/verify/](docs/verify/) | Runbook checks against a live host |
 | [`target` issues](https://github.com/gfx-labs/jobshop/issues?q=is%3Aopen+label%3Atarget) | Progress |

@@ -13,7 +13,7 @@ import (
 
 // CUEFileName is the native pack entry point. Its package, not only
 // this file, is evaluated so CUE imports and sibling files retain their meaning.
-const CUEFileName = "pack.cue"
+const CUEFileName = FileName
 
 func (ld loader) loadCUE(file string) ([]layer, error) {
 	result, err := cue.Load(file, FileDir(file))
@@ -26,7 +26,7 @@ func (ld loader) loadCUE(file string) ([]layer, error) {
 	if raw, exists := exported["packs"]; exists {
 		packs, ok := raw.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("%s: packs must be a mapping of named CUE instances", file)
+			return nil, fmt.Errorf("%s: packs must be a mapping of named CUE instances; migrate legacy packs lists to CUE imports (see docs/configuration/migration.md)", file)
 		}
 		// Every entry's prefix first: pools_from (JOB-207) names another
 		// entry and takes its prefix for the pools.
@@ -126,7 +126,7 @@ func (ld loader) loadCUE(file string) ([]layer, error) {
 					child[0].entrySources = renameSources(e.l.entrySources, e.prefix, pools)
 				}
 				entries[i].l = child[0]
-				summaries[i] = summarize(e.path, e.prefix, child)
+				summaries[i] = summarize(e.path, e.prefix, child[0])
 				if sharing {
 					summaries[i].PoolsFrom, summaries[i].PoolPrefix = e.poolsFrom, prefixes[e.poolsFrom]
 				}

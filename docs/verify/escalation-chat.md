@@ -3,7 +3,7 @@
 Not yet run. Use a throwaway root as in `docs/verify/desk-chat.md`
 (steps 1, 2 and 4), with these changes.
 
-1. In the root's jobshop.yaml, include packs/github with
+1. In the root's `pack.cue`, import and compose `packs/github` with
    `escalation_chat_pool: operator` (the `type: chat` pool whose agent is
    `control.test fake-agent`). The `drill` workflow fails at once.
 2. `jobshop --root <root> run start drill --var issue=1 --key drill-chat`

@@ -1,6 +1,5 @@
-// Package pack assembles the work definitions of a service: the root pack,
-// the reusable pack instances it lists, their extends chains, var
-// substitution, prefixing, merge and the record of which file set what. It
+// Package pack assembles the work definitions of a service: a root CUE pack,
+// its named instances, text assets, prefixing, merging and source attribution. It
 // reads files and returns the merged YAML document, the instances, the
 // sources and the paths to watch. It does not know the service
 // configuration types: the caller passes the few facts it needs in Options
@@ -10,16 +9,16 @@ package pack
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
 // FileName is the file in a pack directory that declares its pools,
 // agents and triggers.
-const FileName = "pack.yaml"
+const FileName = "pack.cue"
 
 // ErrPack marks a load error in a pack, not in the host's own config. A
 // live pack can need a newer binary than the one running (#227); the
@@ -48,88 +47,32 @@ var prefixPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 // ValidPrefix reports whether s is acceptable as an instance prefix.
 func ValidPrefix(s string) bool { return prefixPattern.MatchString(s) }
 
-// PrefixVar is set in every pack layer to the including reference's
-// prefix ("" without one), so prompts name the pack's own pools and
-// workflows (#184).
+// PrefixVar names the conventional instance prefix var used by CUE packs.
 const PrefixVar = "pack_prefix"
 
-// PoolPrefixVar is the prefix the instance's pools carry: PrefixVar, or
-// for an entry with pools_from that entry's prefix (JOB-207). Prompts
-// name pools with it (--pool {{.pool_prefix}}dev).
+// PoolPrefixVar is the prefix the instance's pools carry, or the owner's
+// prefix with pools_from. Prompts name pools with it (--pool {{.pool_prefix}}dev).
 const PoolPrefixVar = "pool_prefix"
 
-// Ref includes a reusable pack directory.
-type Ref struct {
-	// Path is the pack directory. Relative paths resolve against the
-	// directory holding the file that lists the pack.
-	Path string `yaml:"path"`
-	// Vars fill Go template references in the pack's string values.
-	Vars map[string]any `yaml:"vars"`
-	// Prefix renames everything the pack and its bases declare (see
-	// prefixLayers), so one pack can be included once per repo. Only
-	// in the root pack's packs list; bases inherit it.
-	Prefix string `yaml:"prefix,omitempty"`
-	// PoolsFrom makes the entry share another entry's pools (JOB-232),
-	// as pools_from does in a CUE packs entry. It names the other entry
-	// by its instance name: its prefix without a trailing "-" or "_", or
-	// its pack directory's name when it has no prefix (Instance.Labels).
-	PoolsFrom string `yaml:"pools_from,omitempty"`
-}
-
-// refName is the instance name pools_from uses for a packs list entry.
-func refName(r Ref) string {
-	return Instance{Path: r.Path, Prefix: r.Prefix}.name()
-}
-
-// head is the part of pack.yaml read before substitution.
-type head struct {
-	// Packs are independently prefixed instances loaded by the root pack.
-	Packs []Ref `yaml:"packs"`
-	// Defaults are var values used when the including file does not set
-	// them.
-	Defaults map[string]any `yaml:"defaults"`
-	// Extends lists base packs merged before this one, like packs: in
-	// jobshop.yaml. Their vars may reference this pack's vars.
-	Extends []Ref `yaml:"extends"`
-	// RenamedVars maps an old var name to its new one (#261). A host that
-	// still sets the old name keeps working for a release, with a warning,
-	// so a rename on master does not fail the deploy of hosts not yet
-	// updated.
-	RenamedVars map[string]string `yaml:"renamed_vars"`
-	// RemovedVars maps a removed var name to what replaces it (JOB-83). A
-	// host that still sets one fails to load, with that text in the error:
-	// a var that carried config cannot keep working without a rendering
-	// the pack no longer has.
-	RemovedVars map[string]string `yaml:"removed_vars"`
-	// Template is the pack's template: key. Only "go" (or unset) is
-	// accepted, as a no-op for one release; ${name} was removed in #566.
-	Template string `yaml:"template"`
-}
-
-// layer is one pack file's contribution after substitution.
+// layer is one CUE instance's or root pack's contribution.
 type layer struct {
-	file     string
-	m        map[string]any
-	vars     map[string]any // the layer's vars after defaults
-	warnings []string       // compatibility diagnostics for the includer
+	file string
+	m    map[string]any
+	vars map[string]any // the instance's concrete CUE vars
 	// textSources maps "<entry>.<field>" to the file a *_file field read.
 	textSources  map[string][]string
 	entrySources map[string][]string
 	watch        WatchPaths
 	instances    []Instance
-	packs        []Ref
 }
 
-// Instance is one entry of the root pack's packs list as loaded: what
+// Instance is one entry of the root pack's named packs mapping as loaded: what
 // an operator session reads to handle each repo or team the host serves
 // (#248).
 type Instance struct {
 	Path   string `json:"path"`
 	Prefix string `json:"prefix,omitempty"`
-	// Vars are the pack's vars after defaults. With extends, a base's
-	// vars win over the including pack's: the including pack passes
-	// concrete values down (selfdev's repo is a checkout path, its
-	// github base's repo is owner/name).
+	// Vars are the concrete vars exported by the CUE instance.
 	Vars      map[string]any `json:"vars"`
 	Pools     []string       `json:"pools"`
 	Workflows []string       `json:"workflows"`
@@ -141,34 +84,16 @@ type Instance struct {
 	PoolPrefix string `json:"pool_prefix,omitempty"`
 }
 
-// summarize builds one packs entry's Instance from its loaded layers.
-func summarize(path, prefix string, layers []layer) Instance {
-	in := Instance{Path: path, Prefix: prefix, Vars: map[string]any{}}
-	names := map[string]map[string]bool{"pools": {}, "workflows": {}, "triggers": {}}
-	// Layers are bases first; apply the top pack first so bases win.
-	for i := len(layers) - 1; i >= 0; i-- {
-		for k, v := range layers[i].vars {
-			in.Vars[k] = v
-		}
+// summarize records the concrete CUE instance after prefixing.
+func summarize(path, prefix string, l layer) Instance {
+	names := func(section string) []string {
+		entries, _ := l.m[section].(map[string]any)
+		return sortedKeys(entries)
 	}
-	for _, l := range layers {
-		for s, set := range names {
-			sm, _ := l.m[s].(map[string]any)
-			for n := range sm {
-				set[n] = true
-			}
-		}
+	return Instance{
+		Path: path, Prefix: prefix, Vars: maps.Clone(l.vars),
+		Pools: names("pools"), Workflows: names("workflows"), Triggers: names("triggers"),
 	}
-	list := func(set map[string]bool) []string {
-		out := make([]string, 0, len(set))
-		for n := range set {
-			out = append(out, n)
-		}
-		sort.Strings(out)
-		return out
-	}
-	in.Pools, in.Workflows, in.Triggers = list(names["pools"]), list(names["workflows"]), list(names["triggers"])
-	return in
 }
 
 // Labels are the labels an instance gives every pool it declares:

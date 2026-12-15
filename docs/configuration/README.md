@@ -1,6 +1,6 @@
 # Configuration and automation
 
-2026-11-07. JOB-112.
+2026-11-07. JOB-112. Updated 2026-12-15 for CUE-only packs.
 
 Jobshop uses three layers. They have different trust and lifecycle rules:
 
@@ -10,7 +10,9 @@ Jobshop uses three layers. They have different trust and lifecycle rules:
 | `pack.cue` and imported CUE packages | Projects, agents, pools, resources, prompts, workflows, trigger registration, instance variables and defaults | Host permissions or secret values |
 | `.star` modules | Bounded trigger and workflow callbacks, filtering, routing, data transformations | A scheduler, suspended durable execution, agent sandbox policy or approval authority |
 
-The [JOB-122 split](../notes/JOB-122-root-pack.md) introduced the service's
+`jobshop init` creates `jobshop.yaml` and `pack.cue`. YAML pack files and
+service `packs:` lists are rejected. The
+[JOB-122 split](../notes/JOB-122-root-pack.md) introduced the service's
 `pack:` selector. JOB-112 adds native CUE composition and Starlark callbacks
 at that boundary. A hook returns actions and exits. The controller owns
 persistence, scheduling, deduplication, retries, escalation and applying
@@ -42,6 +44,6 @@ requires a disposable root and an installed ACP agent.
 
 Existing service operations, identities, and sandbox policy are covered
 by [running a root](../running.md), [ingest](../ingest.md), and
-[isolation](../isolation.md). The [legacy pack guide](../packs.md) describes
-YAML packs during migration. CUE is the destination authoring format,
-not a way to interpolate YAML templates before running them.
+[isolation](../isolation.md). The [pack authoring guide](../packs.md) gives
+a minimal CUE example and a field overview. The migration guide retains
+old YAML snippets only as conversion inputs, not supported configuration.

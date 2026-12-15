@@ -102,7 +102,7 @@ func (c initCmd) Run() error {
 		return err
 	}
 	r := config.Root{Dir: c.Dir}
-	body := fmt.Sprintf("default_project: %s\nprojects:\n  %s: {}\n", c.Project, c.Project)
+	body := fmt.Sprintf("default_project: %q\nprojects: {%q: {}}\n", c.Project, c.Project)
 	if _, err := config.Parse([]byte(body)); err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func (c initCmd) Run() error {
 	if err != nil {
 		return err
 	}
-	_, writeErr := f.WriteString("pack: pack.yaml\n")
+	_, writeErr := fmt.Fprintf(f, "pack: %s\n", packpkg.FileName)
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		_ = os.Remove(r.Config())
@@ -122,7 +122,7 @@ func (c initCmd) Run() error {
 		_ = os.Remove(r.Config())
 		return err
 	}
-	_, writeErr = f.WriteString(body)
+	_, writeErr = f.WriteString("package jobshop\n\n" + body)
 	closeErr = f.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		_ = os.Remove(pack)

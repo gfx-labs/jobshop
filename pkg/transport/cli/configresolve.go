@@ -32,9 +32,8 @@ func (c configResolveCmd) Run(g *Globals) error {
 	if err != nil {
 		return err
 	}
-	// Composition metadata differs between formats, not runtime behavior.
+	// Composition metadata is not part of runtime behavior.
 	cfg.Pack = ""
-	cfg.Packs = nil
 	b, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -44,7 +43,6 @@ func (c configResolveCmd) Run(g *Globals) error {
 		return err
 	}
 	delete(resolved, "pack")
-	delete(resolved, "packs")
 	if c.Format == "yaml" {
 		b, err := yaml.Marshal(resolved)
 		if err != nil {

@@ -37,39 +37,51 @@ func TestImprovementSession(t *testing.T) {
 	// after rule for improve:* keys and a push hook denying master.
 	pack := filepath.Join(root.Dir, "oppack")
 	for name, body := range map[string]string{
-		"pack.yaml": `pools:
-  operator:
-    type: chat
-    agent: "{{.agent}}"
-    repo: "{{.checkout}}"
-    ref: origin/master
+		"pack.cue": `packs: operator: {
+  path: "oppack"
+  prefix: ""
+  let V = vars
+  vars: {agent: "fake", checkout: "$CHECKOUT"}
+  pools: operator: {
+    type: "chat"
+    agent: V.agent
+    repo: V.checkout
+    ref: "origin/master"
     max_sessions: 0
-    idle_timeout: 12h
+    idle_timeout: "12h"
     prompt: "You are the operator's chat assistant."
-prompt_rules:
-  - name: operator-improve
-    file: improve.md
-    at: after
-    match: {pools: [operator], keys: ["improve:*"]}
-hooks:
-  - on: action
-    actions: [push]
-    pools: [operator]
-    command: |
+  }
+  prompt_rules: [{
+    name: "operator-improve"
+    file: "improve.md"
+    at: "after"
+    match: {pools: ["operator"], keys: ["improve:*"]}
+  }]
+  hooks: [{
+    on: "action"
+    actions: ["push"]
+    pools: ["operator"]
+    command: """
       ev=$(cat)
       if ! printf '%s' "$ev" | grep -q '"target":"[^"]'; then
         echo '{"decision":"deny","reason":"name the branch"}'
       elif printf '%s' "$ev" | grep -Eq '"target":"([^"]*[:/])?(master|main)"'; then
         echo '{"decision":"deny","reason":"never push to master"}'
       fi
+      """
+  }]
+}
 `,
 		"improve.md": "This is an improvement session. Run jobshop guard push --target <branch>.\n",
 	} {
 		require.NoError(t, os.MkdirAll(pack, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(pack, name), []byte(body), 0o600))
+		path := filepath.Join(pack, name)
+		if name == "pack.cue" {
+			path = filepath.Join(root.Dir, name)
+		}
+		require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(body, "$CHECKOUT", repo)), 0o600))
 	}
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npacks:\n  - path: %q\n    vars: {checkout: %q, agent: fake}\n",
-		os.Args[0], pack, repo)
+	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n", os.Args[0])
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, config.FileName), []byte(cfg), 0o600))
 	stop := start()
 	defer stop()

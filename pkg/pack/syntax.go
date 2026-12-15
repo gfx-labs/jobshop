@@ -6,21 +6,6 @@ import (
 	"sort"
 )
 
-// Pack templates are Go text/template with missingkey=error and the
-// functions in pack/tmpl (#383). The older ${name} syntax was removed in
-// #566.
-
-// templateGo is the only accepted value of a pack's template: key, kept
-// as a no-op for one release so packs that still set it load.
-const templateGo = "go"
-
-func checkSyntax(s string) error {
-	if s != "" && s != templateGo {
-		return fmt.Errorf("%q is not supported: packs use Go templates ({{.name}}); the ${name} syntax was removed in #566", s)
-	}
-	return nil
-}
-
 // Placeholder is the load-time value of a var filled later (check
 // output, scan vars): a reference to itself, left for the later render.
 func Placeholder(name string) string {

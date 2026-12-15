@@ -111,13 +111,10 @@ type Config struct {
 	// DeskCommands are commands Desk plugins run by name (#542). Packs
 	// contribute entries like pools.
 	DeskCommands map[string]DeskCommand `yaml:"desk_commands,omitempty"`
-	// Packs are pack directories merged before this file (see LoadFile).
-	Packs []pack.Ref `yaml:"packs"`
-	// Instances summarize each Packs entry as loaded (#248). Not kept in
+	// Instances summarize each named CUE pack entry as loaded (#248). Not kept in
 	// the last good config.
 	Instances []pack.Instance `yaml:"-"`
-	// Warnings are non-fatal load findings, such as a deprecated pack var
-	// name the host still sets (#261). The controller logs them.
+	// Warnings are non-fatal configuration findings. The controller logs them.
 	Warnings []string `yaml:"-"`
 	// Watch is what a config watcher follows (#533), recorded at load.
 	Watch pack.WatchPaths `yaml:"-"`
@@ -1596,8 +1593,8 @@ func parse(b []byte, sources map[string][]string) (*Config, error) {
 	if err := c.checkAutomation(); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
-	if c.Pack != "" || len(c.Packs) > 0 {
-		return nil, fmt.Errorf("%s: pack and packs need a config file location", FileName)
+	if c.Pack != "" {
+		return nil, fmt.Errorf("%s: pack needs a config file location", FileName)
 	}
 	if c.Projects == nil {
 		c.Projects = map[string]Project{}

@@ -15,7 +15,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// A deliver -> review -> merge workflow like packs/agent's, with a review
+// A deliver -> review -> merge workflow, with a review
 // round cap of 2 (JOB-98).
 const requestChangesYAML = `projects:
   js: {}

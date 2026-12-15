@@ -9,10 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 const profilesBase = "projects: {js: {}}\nagents: {fake: {command: /bin/true}}\n"
+
+func writeConfigPack(t *testing.T, dir, source, host string) {
+	t.Helper()
+	for name, body := range map[string]string{
+		"cue.mod/module.cue": "module: \"config.example/tests\"\nlanguage: version: \"v0.13.0\"\n",
+		"pack.cue":           "package city\n" + source + "\n",
+		config.FileName:      profilesBase + "pack: pack.cue\n" + host,
+	} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	}
+}
 
 // TestSandboxMergeOrder (JOB-83): defaults, label rules in config order,
 // agent, pool, each level's profiles before its own fields.
@@ -88,10 +100,7 @@ pools:
 // reaches the pools a packs entry declares, and not the host's own.
 func TestLabelRuleMatchesPackInstanceLabels(t *testing.T) {
 	dir := t.TempDir()
-	pk := filepath.Join(dir, "pk")
-	require.NoError(t, os.MkdirAll(pk, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(pk, packpkg.FileName), []byte("pools:\n  dev: {agent: fake, dir: /tmp}\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(profilesBase+`
+	writeConfigPack(t, dir, `packs: sap: {path: ".", pools: dev: {agent: "fake", dir: "/tmp"}}`, `
 sandbox_profiles:
   host: {ro: [/nix/store]}
 defaults:
@@ -99,41 +108,33 @@ defaults:
     - {labels: ["instance:sap"], profiles: [host], backend: bubblewrap}
 pools:
   own: {agent: fake, dir: /tmp}
-packs:
-  - {path: pk, prefix: sap-}
-`), 0o600))
+`)
+
 	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/nix/store"}, c.SandboxFor("sap-dev").RO)
 	assert.Equal(t, "bubblewrap", c.SandboxFor("sap-dev").Backend)
 	assert.Empty(t, c.SandboxFor("own").RO)
-	require.Len(t, c.Warnings, 1)
-	assert.Contains(t, c.Warnings[0], "YAML packs are deprecated")
 }
 
 // TestHostAttachesProfilesToPackPool: a host pool entry adds profiles to
 // a pack pool by name, with no pack var, and keeps the pack's own.
 func TestHostAttachesProfilesToPackPool(t *testing.T) {
 	dir := t.TempDir()
-	pk := filepath.Join(dir, "pk")
-	require.NoError(t, os.MkdirAll(pk, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(pk, packpkg.FileName), []byte(`sandbox_profiles:
-  sys: {ro: [/usr/lib]}
-isolation_profiles:
-  mapped: {user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: [g]}}
-pools:
-  dev: {agent: fake, dir: /tmp, sandbox: {backend: bubblewrap, profiles: [sys]}, isolation: {profiles: [mapped]}}
-`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(profilesBase+`
+	writeConfigPack(t, dir, `packs: x: {
+ path: "."
+ sandbox_profiles: sys: ro: ["/usr/lib"]
+ isolation_profiles: mapped: user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: ["g"]}
+ pools: dev: {agent: "fake", dir: "/tmp", sandbox: {backend: "bubblewrap", profiles: ["sys"]}, isolation: profiles: ["mapped"]}
+}`, `
 sandbox_profiles:
   host: {ro: [/nix/store]}
 isolation_profiles:
   big: {limits: {memory: 8G}}
 pools:
   x-dev: {sandbox: {profiles: [host]}, isolation: {profiles: [big]}}
-packs:
-  - {path: pk, prefix: x-}
-`), 0o600))
+`)
+
 	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/usr/lib", "/nix/store"}, c.SandboxFor("x-dev").RO)
@@ -218,31 +219,6 @@ pools:
 	require.Len(t, c.Warnings, 1)
 	assert.Contains(t, c.Warnings[0], "sandbox_by_label[0]")
 	assert.Contains(t, c.Warnings[0], "team:typo")
-}
-
-// TestPackRemovedVarErrors: packs/agent no longer takes sandbox or
-// isolation vars; a host that still sets one fails with the replacement.
-func TestPackRemovedVarErrors(t *testing.T) {
-	pack, err := filepath.Abs("../../packs/agent")
-	require.NoError(t, err)
-	for _, v := range []string{"sandbox", "isolation"} {
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(profilesBase+
-			"packs:\n  - path: "+pack+"\n    prefix: app-\n    vars: {agent: fake, checkout: /tmp, repo: a/b, "+v+": {}}\n"), 0o600))
-		_, err := config.LoadFile(filepath.Join(dir, config.FileName))
-		require.Error(t, err, v)
-		assert.ErrorIs(t, err, packpkg.ErrPack)
-		assert.Contains(t, err.Error(), `var "`+v+`" is removed`)
-		assert.Contains(t, err.Error(), "profiles")
-	}
-	// Without them it loads, and the pools carry no sandbox.
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte(profilesBase+
-		"sandbox_profiles:\n  host: {ro: [/nix/store]}\npools:\n  app-primary: {sandbox: {profiles: [host]}}\npacks:\n  - path: "+pack+"\n    prefix: app-\n    vars: {agent: fake, checkout: /tmp, repo: a/b}\n"), 0o600))
-	c, err := config.LoadFile(filepath.Join(dir, config.FileName))
-	require.NoError(t, err)
-	assert.Equal(t, []string{"/nix/store"}, c.SandboxFor("app-primary").RO)
-	assert.Empty(t, c.SandboxFor("app-review").RO)
 }
 
 // TestIsolatedPoolAsProfiles: gasserver's isolated pool written inline and

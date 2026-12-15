@@ -1,9 +1,10 @@
 # Verify: resource slots (#400)
 
-On gasserver, with `resources: {pr: {keyed: true}}` in `jobshop.yaml` and
-a test workflow whose step has `needs_resources: ["pr:${repo}#${issue}"]`:
+On gasserver, with `resources: pr: keyed: true` in the root `pack.cue` and
+a test workflow whose step has
+`needs_resources: ["pr:{{.repo}}#{{.issue}}"]`:
 
-1. `jobshop config reload`; it succeeds.
+1. `jobshop reload`; it succeeds.
 2. Start two runs on the same issue:
    `jobshop run start <wf> --var issue=1 --key a`, then `--key b`.
 3. `jobshop ready`: only one of the two first steps is listed.
@@ -13,5 +14,5 @@ a test workflow whose step has `needs_resources: ["pr:${repo}#${issue}"]`:
    `jobshop ready`, and the supervisor starts a session for it on the
    next pass.
 5. Misspell the resource in the step's `needs_resources`:
-   `jobshop config reload` fails with `unknown resource` and the old
+   `jobshop reload` fails with `unknown resource` and the old
    config stays active.

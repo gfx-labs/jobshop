@@ -40,58 +40,161 @@ func runRootLease(t *testing.T, lease string, clk clock.Clock) *rpc.Client {
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "impl.md"), []byte("Implement #{{.issue}} in {{.repo}}.\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), []byte(`workflows:
-  pr:
-    vars: [issue]
-    issue: issue
-    repo: acme/widget
-    escalate_pool: dev
-    steps:
-      - {id: implement, pool: dev, retries: 3, prompt_file: prompts/impl.md, title: "Implement #{{.issue}}"}
-      - {id: review, pool: refinery, prompt: "Review #{{.issue}}", title: "Review #{{.issue}}"}
-      - {id: deploy, pool: refinery, prompt: "Deploy", title: "Deploy #{{.issue}}"}
-  routed:
-    vars: [review_pool]
-    steps:
-      - {id: review, pool: "{{.review_pool}}", prompt: "Review", title: "Review"}
-  tiered:
-    vars: [dev_pool]
-    steps:
-      - {id: implement, pool: "{{.dev_pool}}", retry_pool: refinery, retries: 3, prompt: "Do", title: "Do"}
-      - {id: review, pool: refinery, prompt: "Review", title: "Review"}
-  locked:
-    vars: [pr]
-    steps:
-      - {id: work, pool: dev, prompt: "Work", title: "Work {{.pr}}", needs_resources: ["pr:acme#{{.pr}}", emu]}
-  placed:
-    vars: [pr, risk]
-    steps:
-      - id: review
-        prompt: Review
-        title: "Review {{.pr}}"
-        placement:
-          required: ["pr:acme#{{.pr}}"]
-          prefer_for: 10m
-          options:
-            - {pool: refinery, resources: [flagship], weight: 100}
-            - {pool: dev, resources: [workhorse], weight: 10, when: "{{.risk}} != 'high'"}
-  graph:
-    vars: [issue]
-    steps:
-      - {id: build, pool: dev, prompt: b, title: "Build #{{.issue}}"}
-      - {id: review, pool: refinery, prompt: r, title: "Review #{{.issue}}", needs: [build]}
-      - {id: device, pool: refinery, prompt: d, title: "Device #{{.issue}}", needs: [build]}
-      - {id: rollout, pool: dev, prompt: o, title: "Rollout #{{.issue}}", needs: [review, device], when: {step: review, outcome: approve}}
-      - {id: accept, pool: dev, prompt: a, title: "Accept #{{.issue}}", when: {step: review, outcome: approve}}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {repo: "/src", review_pool: "refinery", dev_pool: "refinery"}
+	workflows: {
+		pr: {
+			vars: ["issue"]
+			issue:         "issue"
+			repo:          "acme/widget"
+			escalate_pool: "dev"
+			steps: [
+				{
+					id:          "implement"
+					pool:        "dev"
+					retries:     3
+					prompt_file: "prompts/impl.md"
+					title:       "Implement #{{.issue}}"
+				},
+				{
+					id:     "review"
+					pool:   "refinery"
+					prompt: "Review #{{.issue}}"
+					title:  "Review #{{.issue}}"
+				},
+				{
+					id:     "deploy"
+					pool:   "refinery"
+					prompt: "Deploy"
+					title:  "Deploy #{{.issue}}"
+				},
+			]
+		}
+		routed: {
+			vars: ["review_pool"]
+			steps: [
+				{
+					id:     "review"
+					pool:   "{{.review_pool}}"
+					prompt: "Review"
+					title:  "Review"
+				},
+			]
+		}
+		tiered: {
+			vars: ["dev_pool"]
+			steps: [
+				{
+					id:         "implement"
+					pool:       "{{.dev_pool}}"
+					retry_pool: "refinery"
+					retries:    3
+					prompt:     "Do"
+					title:      "Do"
+				},
+				{
+					id:     "review"
+					pool:   "refinery"
+					prompt: "Review"
+					title:  "Review"
+				},
+			]
+		}
+		locked: {
+			vars: ["pr"]
+			steps: [
+				{
+					id:     "work"
+					pool:   "dev"
+					prompt: "Work"
+					title:  "Work {{.pr}}"
+					needs_resources: ["pr:acme#{{.pr}}", "emu"]
+				},
+			]
+		}
+		placed: {
+			vars: ["pr", "risk"]
+			steps: [
+				{
+					id:     "review"
+					prompt: "Review"
+					title:  "Review {{.pr}}"
+					placement: {
+						required: ["pr:acme#{{.pr}}"]
+						prefer_for: "10m"
+						options: [
+							{
+								pool: "refinery"
+								resources: ["flagship"]
+								weight: 100
+							},
+							{
+								pool: "dev"
+								resources: ["workhorse"]
+								weight: 10
+								when:   "{{.risk}} != 'high'"
+							},
+						]
+					}
+				},
+			]
+		}
+		graph: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:     "build"
+					pool:   "dev"
+					prompt: "b"
+					title:  "Build #{{.issue}}"
+				},
+				{
+					id:     "review"
+					pool:   "refinery"
+					prompt: "r"
+					title:  "Review #{{.issue}}"
+					needs: ["build"]
+				},
+				{
+					id:     "device"
+					pool:   "refinery"
+					prompt: "d"
+					title:  "Device #{{.issue}}"
+					needs: ["build"]
+				},
+				{
+					id:     "rollout"
+					pool:   "dev"
+					prompt: "o"
+					title:  "Rollout #{{.issue}}"
+					needs: ["review", "device"]
+					when: {
+						step:    "review"
+						outcome: "approve"
+					}
+				},
+				{
+					id:     "accept"
+					pool:   "dev"
+					prompt: "a"
+					title:  "Accept #{{.issue}}"
+					when: {
+						step:    "review"
+						outcome: "approve"
+					}
+				},
+			]
+		}
+	}
+}
 `), 0o600))
 	// A second pack instance's pool: a run var naming it fails the start (#880).
 	other := filepath.Join(dir, "ox")
 	require.NoError(t, os.MkdirAll(other, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(other, packpkg.FileName), fmt.Appendf(nil, "pools:\n  ox-dev: {project: js, agent: fake, max_sessions: 0, dir: %q}\n", dir), 0o600))
-	cfg := fmt.Sprintf(`packs:
-  - path: pk
-    vars: {repo: /src, review_pool: refinery, dev_pool: refinery}
-  - path: ox
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ox.cue"), fmt.Appendf(nil, `packs: ox: {path: "ox", prefix: "", pools: "ox-dev": {project: "js", agent: "fake", max_sessions: 0, dir: %q}}`, dir), 0o600))
+	cfg := fmt.Sprintf(`pack: pack.cue
 lease: %q
 resources:
   pr: {keyed: true}
@@ -334,7 +437,7 @@ func TestRunStartErrors(t *testing.T) {
 		{"empty var", rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": " "}, Key: "issue-"}, "var issue is empty"},
 		{"unknown var", rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "1", "x": "2"}}, `no var "x"`},
 		{"other project", rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "1"}, Project: "zz"}, "runs in project js"},
-		{"other instance pool", rpc.RunStartParams{Workflow: "tiered", Vars: map[string]string{"dev_pool": "ox-dev"}}, `pool "ox-dev" belongs to pack instance ox`},
+		{"other instance pool", rpc.RunStartParams{Workflow: "tiered", Vars: map[string]string{"dev_pool": "ox-dev"}}, `pool "ox-dev" belongs to pack instance`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := admin.Call(t.Context(), rpc.MethodRunStart, tt.p, nil)
@@ -529,38 +632,82 @@ func selfdevRoot(t *testing.T) *rpc.Client {
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(dir, "pack")
 	require.NoError(t, os.MkdirAll(pack, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, "pack.yaml"), []byte(`pools:
-  dev: {agent: "{{.agent}}", repo: "{{.checkout}}", max_sessions: 0}
-  plan: {agent: "{{.agent}}", repo: "{{.checkout}}", max_sessions: 0}
-  refinery: {agent: "{{.agent}}", repo: "{{.checkout}}", max_sessions: 0}
-  deploy-check: {agent: "{{.agent}}", repo: "{{.checkout}}", max_sessions: 0}
-workflows:
-  pr-work:
-    vars: [issue]
-    issue: issue
-    repo: gfx-labs/jobshop
-    escalate_pool: plan
-    steps:
-      - {id: implement, pool: dev, retries: 3, title: "Implement #{{.issue}}", prompt: "gh issue view {{.issue}} --comments"}
-      - {id: review-merge, pool: refinery, retries: 2, title: "Merge #{{.issue}}", prompt: merge}
-      - {id: post-merge, pool: deploy-check, retries: 2, title: "Deploy #{{.issue}}", prompt: deploy}
-  drill:
-    vars: [issue]
-    issue: issue
-    repo: gfx-labs/jobshop
-    escalate_pool: plan
-    steps:
-      - {id: fail, pool: dev, retries: 1, title: "Drill #{{.issue}}", prompt: "jobshop close -r failed"}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pack: {
+	path:   "pack"
+	prefix: ""
+	let V = vars
+	vars: {checkout: "`+dir+`", agent: "fake"}
+	pools: {
+		dev: {
+			agent:        V.agent
+			repo:         V.checkout
+			max_sessions: 0
+		}
+		plan: {
+			agent:        V.agent
+			repo:         V.checkout
+			max_sessions: 0
+		}
+		refinery: {
+			agent:        V.agent
+			repo:         V.checkout
+			max_sessions: 0
+		}
+		"deploy-check": {
+			agent:        V.agent
+			repo:         V.checkout
+			max_sessions: 0
+		}
+	}
+	workflows: {
+		"pr-work": {
+			vars: ["issue"]
+			issue:         "issue"
+			repo:          "gfx-labs/jobshop"
+			escalate_pool: "plan"
+			steps: [
+				{
+					id:      "implement"
+					pool:    "dev"
+					retries: 3
+					title:   "Implement #{{.issue}}"
+					prompt:  "gh issue view {{.issue}} --comments"
+				},
+				{
+					id:      "review-merge"
+					pool:    "refinery"
+					retries: 2
+					title:   "Merge #{{.issue}}"
+					prompt:  "merge"
+				},
+				{
+					id:      "post-merge"
+					pool:    "deploy-check"
+					retries: 2
+					title:   "Deploy #{{.issue}}"
+					prompt:  "deploy"
+				},
+			]
+		}
+		drill: {
+			vars: ["issue"]
+			issue:         "issue"
+			repo:          "gfx-labs/jobshop"
+			escalate_pool: "plan"
+			steps: [
+				{
+					id:      "fail"
+					pool:    "dev"
+					retries: 1
+					title:   "Drill #{{.issue}}"
+					prompt:  "jobshop close -r failed"
+				},
+			]
+		}
+	}
+}
 `), 0o600))
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-packs:
-  - path: %s
-    vars: {checkout: %q, agent: fake}
-`, os.Args[0], pack, dir)
+	cfg := fmt.Sprintf("pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: %q}}\n", os.Args[0])
 	require.NoError(t, os.WriteFile(root.Config(), []byte(cfg), 0o600))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)

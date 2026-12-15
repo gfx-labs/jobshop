@@ -29,20 +29,22 @@ func escChatRoot(t *testing.T, chat string) (config.Root, func() func()) {
 	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "esc.md"), []byte("ESC-RUN {{.ticket}} run {{.run}} wf {{.workflow}} step {{.step}} held {{.held}} ({{.held_title}}) cause {{.cause}}: {{.reason}} site {{.site}}; read {{.issue_ref}}.\n{{.body}}\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "hold.md"), []byte("ESC-HOLD {{.ticket}} ({{.title}}) cause {{.cause}} held {{.held}} ({{.held_title}}) worker {{.worker}} site {{.site}}: {{.reason}}\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(pack, "prompts", "pool.md"), []byte("ESC-POOL {{.ticket}} pool {{.pool}} site {{.site}}: {{.quarantine}}\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), fmt.Appendf(nil, `workflows:
-  pr:
-    vars: [issue]
-    issue: issue
-    repo: acme/widget
-    escalate_pool: ops
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), fmt.Appendf(nil, `packs: pk: {
+  path: "pk"
+  prefix: ""
+  vars: {site: "acme"}
+  workflows: pr: {
+    vars: ["issue"]
+    issue: "issue"
+    repo: "acme/widget"
+    escalate_pool: "ops"
 %s
-    steps:
-      - {id: implement, pool: dev, retries: 1, prompt: "Implement #{{.issue}}", title: "Implement #{{.issue}}"}
+    steps: [{id: "implement", pool: "dev", retries: 1, prompt: "Implement #{{.issue}}", title: "Implement #{{.issue}}"}]
+  }
+}
 `, chat), 0o600))
 	missing := filepath.Join(root.Dir, "no-such-repo")
-	cfg := fmt.Sprintf(`packs:
-  - path: pk
-    vars: {site: acme}
+	cfg := fmt.Sprintf(`pack: pack.cue
 projects:
   js: {}
 agents:
@@ -62,11 +64,12 @@ pools:
 	return root, start
 }
 
-const escChatBlock = `    escalate:
-      chat_pool: escalations
-      prompt_file: prompts/esc.md
-      pool_prompt_file: prompts/pool.md
-      hold_prompt_file: prompts/hold.md`
+const escChatBlock = `    escalate: {
+      chat_pool: "escalations"
+      prompt_file: "prompts/esc.md"
+      pool_prompt_file: "prompts/pool.md"
+      hold_prompt_file: "prompts/hold.md"
+    }`
 
 func chatSessions(t *testing.T, admin *rpc.Client) []domain.Ticket {
 	t.Helper()

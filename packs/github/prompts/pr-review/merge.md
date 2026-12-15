@@ -45,10 +45,9 @@ failure, a lint finding, or a new `//nolint` or
 relaxed linter config without a reason in the PR body is a finding (case
 4 below). You do not fix code yourself.
 
-A PR that removes or renames a pack var breaks every host config that
-still sets it (#261). It must keep the old name with `renamed_vars: {old:
-new}` in pack.yaml, or list in the PR body the hosts and the config
-change each needs. Doing neither is a finding.
+A PR that removes or renames a pack variable must either preserve the old
+input in CUE or list the affected hosts and required config changes in
+the PR body (#261). Doing neither is a finding.
 
 Before any merge, nothing on the linked issue may wait on a human (an
 open `needs-human` message for it in `jobshop ticket list --label

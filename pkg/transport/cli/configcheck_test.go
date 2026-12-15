@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,10 +30,20 @@ func TestConfigCheck(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
 		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
 	}
-	write("old/op/pack.yaml", "pools:\n  op:\n    agent: a\n    repo: \"{{.repo}}\"\n")
-	write("new/op/pack.yaml", "pools:\n  op:\n    agent: a\n    repo: \"{{.jobshop_repo}}\"\n")
+	const pack = `package work
+projects: js: {}
+agents: a: command: "x"
+packs: op: {
+	path: "."
+	prefix: ""
+	vars: repo: "/src"
+	pools: op: {agent: "a", repo: vars.%s}
+}
+`
+	write("old/op/pack.cue", fmt.Sprintf(pack, "repo"))
+	write("new/op/pack.cue", fmt.Sprintf(pack, "jobshop_repo"))
 	cfg := filepath.Join(dir, "jobshop.yaml")
-	write("jobshop.yaml", "projects:\n  js: {}\nagents:\n  a:\n    command: x\npacks:\n  - path: "+filepath.Join(dir, "old/op")+"\n    vars: {repo: /src}\n")
+	write("jobshop.yaml", "pack: old/op/pack.cue\n")
 
 	assert.Equal(t, 0, Main([]string{"config", "check", "--file", cfg}, nil))
 	assert.Equal(t, 1, Main([]string{"config", "check", "--file", cfg, "--replace", filepath.Join(dir, "old") + "=" + filepath.Join(dir, "new")}, nil))

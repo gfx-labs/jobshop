@@ -120,6 +120,7 @@ func TestCUEPackErrors(t *testing.T) {
 		{"pools_from itself", "packs: demo: {path: \".\", pools_from: \"demo\"}", "must name another packs entry"},
 		{"pools_from chain", "packs: a: {path: \".\"}\npacks: b: {path: \".\", pools_from: \"a\"}\npacks: c: {path: \".\", pools_from: \"b\"}", "that entry takes its pools from a"},
 		{"pools_from undeclared pool", "packs: a: {path: \".\"}\npacks: b: {path: \".\", pools_from: \"a\", pools: extra: {agent: \"x\", dir: \"/w\"}}", "pool b-extra is not declared by pools_from a"},
+		{"user-set pack vars", `packs: demo: {path: ".", workflows: bad: {pack_vars: x: 1, steps: [{id: "s", pool: "dev", title: "t", prompt: "p"}]}}`, "pack_vars is set by the loader"},
 		{"bad hook entry", "workflows: bad: on_start: \"hook.star\"", "expected file.star:function"},
 		{"missing hook file", "workflows: bad: on_start: \"missing.star:begin\"", "workflows.bad.on_start"},
 		{"hook is directory", "triggers: bad: handler: \".:handle\"", "script must be a regular file"},

@@ -2,8 +2,9 @@
 
 Moved from the README (2026-11-05, #551).
 
-- **Bubblewrap sandbox per session.** Set `sandbox:` under `defaults`, on
-  agents or on pools. acphost runs bwrap and Jobshop computes the mounts,
+- **Bubblewrap sandbox per session.** Set `sandbox` under service
+  `defaults`, or on agents and pools in `pack.cue`. acphost runs bwrap and
+  Jobshop computes the mounts,
   which are an allow list: system dirs listed in config (`ro`, or a
   named `sandbox_profiles` entry, #625) are read-only, and the session dir
   (with its worktree), the pool repo's git dir and configured `rw` paths
@@ -42,6 +43,7 @@ Moved from the README (2026-11-05, #551).
   [notes/users-security.md](notes/users-security.md).
 
 ```yaml
+# jobshop.yaml: host-wide runtime defaults, not a reusable pack
 defaults:
   sandbox:
     backend: bubblewrap

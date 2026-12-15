@@ -76,75 +76,117 @@ func autoRoot(t *testing.T, url string) config.Root {
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), []byte(`workflows:
-  mixed:
-    vars: [issue]
-    steps:
-      # Not yet on the first attempt (exit 75), then JSON output.
-      - id: probe
-        type: command
-        run: 'if [ ! -f probed ]; then touch probed; exit 75; fi; echo "{\"sha\":\"abc{{.issue}}\",\"outcome\":\"green\"}"'
-        retry_after: 1m
-      - id: notify
-        type: http
-        url: `+url+`/notify
-        body: '{"sha":"{{.steps.probe.json.sha}}","issue":"{{.issue}}","outcome":"{{.steps.probe.outcome}}"}'
-      - id: review
-        pool: dev
-        title: "Review {{.issue}}"
-        prompt: "Review {{.issue}}"
-  later:
-    vars: [issue]
-    steps:
-      - id: ask
-        type: http
-        url: `+url+`/later
-        body: '{"later":true}'
-  failing:
-    vars: [issue]
-    escalate_pool: dev
-    steps:
-      - id: check
-        type: command
-        retries: 2
-        run: [sh, -c, 'echo broken >&2; exit 3']
-  slow-retry:
-    vars: [issue]
-    steps:
-      - id: cmd
-        type: command
-        run: 'echo "$JOBSHOP_STEP_KEY" >> keys; if [ -f go ]; then exit 0; fi; exec sleep 60'
-  slow-fail:
-    vars: [issue]
-    steps:
-      - id: cmd
-        type: command
-        on_restart: fail
-        run: 'echo "$JOBSHOP_STEP_KEY" >> keys; if [ -f go ]; then exit 0; fi; exec sleep 60'
-  slowhttp:
-    vars: [issue]
-    steps:
-      - id: call
-        type: http
-        url: `+url+`/slow
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		mixed: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:          "probe"
+					type:        "command"
+					run:         "if [ ! -f probed ]; then touch probed; exit 75; fi; echo \"{\\\"sha\\\":\\\"abc{{.issue}}\\\",\\\"outcome\\\":\\\"green\\\"}\""
+					retry_after: "1m"
+				},
+				{
+					id:   "notify"
+					type: "http"
+					url:  "`+url+`/notify"
+					body: "{\"sha\":\"{{.steps.probe.json.sha}}\",\"issue\":\"{{.issue}}\",\"outcome\":\"{{.steps.probe.outcome}}\"}"
+				},
+				{
+					id:     "review"
+					pool:   "dev"
+					title:  "Review {{.issue}}"
+					prompt: "Review {{.issue}}"
+				},
+			]
+		}
+		later: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:   "ask"
+					type: "http"
+					url:  "`+url+`/later"
+					body: "{\"later\":true}"
+				},
+			]
+		}
+		failing: {
+			vars: ["issue"]
+			escalate_pool: "dev"
+			steps: [
+				{
+					id:      "check"
+					type:    "command"
+					retries: 2
+					run: ["sh", "-c", "echo broken >&2; exit 3"]
+				},
+			]
+		}
+		"slow-retry": {
+			vars: ["issue"]
+			steps: [
+				{
+					id:   "cmd"
+					type: "command"
+					run:  "echo \"$JOBSHOP_STEP_KEY\" >> keys; if [ -f go ]; then exit 0; fi; exec sleep 60"
+				},
+			]
+		}
+		"slow-fail": {
+			vars: ["issue"]
+			steps: [
+				{
+					id:         "cmd"
+					type:       "command"
+					on_restart: "fail"
+					run:        "echo \"$JOBSHOP_STEP_KEY\" >> keys; if [ -f go ]; then exit 0; fi; exec sleep 60"
+				},
+			]
+		}
+		slowhttp: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:   "call"
+					type: "http"
+					url:  "`+url+`/slow"
+				},
+			]
+		}
+	}
+}
 `), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "gopk"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "gopk", packpkg.FileName), []byte(`template: go
-workflows:
-  gomixed:
-    vars: [issue]
-    steps:
-      - id: probe
-        type: command
-        run: [sh, -c, 'echo "{\"sha\":\"go{{.issue}}\"}"']
-      - id: notify
-        type: http
-        url: `+url+`/notify
-        body: '{"sha":"{{.steps.probe.json.sha}}","issue":"{{.issue}}"}'
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "gopk.cue"), []byte(`packs: gopk: {
+	path:   "gopk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		gomixed: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:   "probe"
+					type: "command"
+					run: ["sh", "-c", "echo \"{\\\"sha\\\":\\\"go{{.issue}}\\\"}\""]
+				},
+				{
+					id:   "notify"
+					type: "http"
+					url:  "`+url+`/notify"
+					body: "{\"sha\":\"{{.steps.probe.json.sha}}\",\"issue\":\"{{.issue}}\"}"
+				},
+			]
+		}
+	}
+}
 `), 0o600))
-	cfg := fmt.Sprintf(`packs:
-  - path: pk
-  - path: gopk
+	cfg := fmt.Sprintf(`pack: pack.cue
 projects:
   js: {}
 agents:
@@ -257,9 +299,9 @@ func TestAutoStepsMixedRun(t *testing.T) {
 	assert.Empty(t, orphans, "command and http steps are not orphans")
 }
 
-// TestAutoStepGoTemplate passes output between steps in a template: go
-// pack through the steps var.
-func TestAutoStepGoTemplate(t *testing.T) {
+// TestAutoStepCommandArgsTemplates passes command-array output through the
+// steps var to an HTTP step.
+func TestAutoStepCommandArgsTemplates(t *testing.T) {
 	t.Parallel()
 	srv := &autoServer{seen: make(chan struct{}, 8)}
 	ts := httptest.NewServer(srv)
@@ -412,27 +454,38 @@ func worktreeRoot(t *testing.T, sandbox bool) (config.Root, string) {
 	}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(pack, packpkg.FileName), []byte(`workflows:
-  wt:
-    vars: [issue]
-    steps:
-      - id: write
-        type: command
-        pool: dev
-        worktree: true
-        run: 'echo "$JOBSHOP_VAR_ISSUE" > note; pwd'
-      - id: read
-        type: command
-        pool: dev
-        worktree: true
-        run: 'cat note; test ! -e ../../../jobshop.db || echo db-visible'
+	require.NoError(t, os.WriteFile(filepath.Join(dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		wt: {
+			vars: ["issue"]
+			steps: [
+				{
+					id:       "write"
+					type:     "command"
+					pool:     "dev"
+					worktree: true
+					run:      "echo \"$JOBSHOP_VAR_ISSUE\" > note; pwd"
+				},
+				{
+					id:       "read"
+					type:     "command"
+					pool:     "dev"
+					worktree: true
+					run:      "cat note; test ! -e ../../../jobshop.db || echo db-visible"
+				},
+			]
+		}
+	}
+}
 `), 0o600))
 	sb := ""
 	if sandbox {
 		sb = ", sandbox: {backend: bubblewrap, ro: " + testSystemRO + "}"
 	}
-	cfg := fmt.Sprintf(`packs:
-  - path: pk
+	cfg := fmt.Sprintf(`pack: pack.cue
 projects:
   js: {}
 agents:

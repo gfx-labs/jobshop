@@ -16,7 +16,7 @@ env -u JOBSHOP_SOCKET -u JOBSHOP_SESSION -u JOBSHOP_ROOT /tmp/embeds/jobshop ini
 Replace `/tmp/embeds/root/jobshop.yaml` with:
 
 ```yaml
-pack: pack.yaml
+pack: pack.cue
 desk:
   embeds:
     - {id: cross, label: Cross app, url: "http://localhost:7497/app"}

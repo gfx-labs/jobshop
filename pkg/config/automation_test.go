@@ -1,13 +1,10 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 func TestAutomationConfig(t *testing.T) {
@@ -51,8 +48,7 @@ func TestAutomationCapabilitiesAreHostOnly(t *testing.T) {
 	for _, key := range []string{"automation", "jev"} {
 		t.Run(key, func(t *testing.T) {
 			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, FileName), []byte("pack: pack.yaml\n"), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, pack.FileName), []byte(key+": {enabled: true}\n"), 0o600))
+			writePack(t, dir, key+": {enabled: true}", "")
 			_, err := LoadFile(filepath.Join(dir, FileName))
 			require.ErrorContains(t, err, key)
 		})

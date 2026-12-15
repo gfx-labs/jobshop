@@ -11,21 +11,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestConfigResolveMigration(t *testing.T) {
+func TestConfigResolveCUE(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		path := filepath.Join(dir, name)
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 		return path
 	}
-	write("pack.yaml", "projects: {js: {}}\nagents: {a: {command: echo}}\npools: {dev: {agent: a, dir: /tmp, max_sessions: 2}}\n")
-	write("pack.cue", `package migration
+	write("pack.cue", `package work
 projects: js: {}
 agents: a: command: "echo"
 pools: dev: {agent: "a", dir: "/tmp", max_sessions: 2}
 `)
-	legacy := write("legacy.yaml", "pack: pack.yaml\n")
-	native := write("native.yaml", "pack: pack.cue\n")
+	service := write("jobshop.yaml", "pack: pack.cue\n")
 	old := stdout
 	t.Cleanup(func() { stdout = old })
 	resolve := func(file, format string) map[string]any {
@@ -47,13 +45,17 @@ pools: dev: {agent: "a", dir: "/tmp", max_sessions: 2}
 		require.NotContains(t, result, "packs")
 		return result
 	}
-	before := resolve(legacy, "json")
-	require.Equal(t, before, resolve(native, "json"))
-	require.Equal(t, before, resolve(native, "yaml"))
-	write("pack.cue", `package migration
+	before := resolve(service, "json")
+	require.Equal(t, before, resolve(service, "yaml"))
+	pools, ok := before["pools"].(map[string]any)
+	require.True(t, ok)
+	dev, ok := pools["dev"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(2), dev["max_sessions"])
+	write("pack.cue", `package work
 projects: js: {}
 agents: a: command: "echo"
 pools: dev: {agent: "a", dir: "/tmp", max_sessions: 3}
 `)
-	require.NotEqual(t, before, resolve(native, "json"), "behavior differences must remain visible in migration comparisons")
+	require.NotEqual(t, before, resolve(service, "json"), "resolution must read the current CUE pack")
 }

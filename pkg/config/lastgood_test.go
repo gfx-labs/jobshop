@@ -20,11 +20,13 @@ import (
 // and only pack errors fall back to it (#227).
 func TestLastGood(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"good/pack.yaml": "pools:\n  plan: {agent: a, dir: /w}\nworkflows:\n  pr-work:\n    steps: [{id: s, pool: plan, title: t, prompt: \"in {{.repo}}\"}]\n",
-		"p/pack.yaml":    "pools:\n  dev: {agent: a, dir: /w, prompt: \"hi {{.who}}\"}\n",
-		"jobshop.yaml":   hostBase + "packs:\n  - path: good\n    vars: {repo: /src}\n",
-	})
+	writePack(t, dir, `packs: good: {
+ path: "."
+ prefix: ""
+ vars: repo: "/src"
+ pools: plan: {agent: "a", dir: "/w"}
+ workflows: "pr-work": steps: [{id: "s", pool: "plan", title: "t", prompt: "in {{.repo}}"}]
+}`, "")
 	r := Root{Dir: dir}
 	c, err := Load(r)
 	require.NoError(t, err)
@@ -37,7 +39,8 @@ func TestLastGood(t *testing.T) {
 	assert.Equal(t, c.Instances, lg.Instances)
 
 	// A pack with a var this binary does not set: last good, plus the error.
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "packs:\n  - path: p\n"})
+	writePack(t, dir, `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", prompt_file: "p.md"}}`, "")
+	writeFiles(t, dir, map[string]string{"p.md": "hi {{.who}}"})
 	got, err := LoadOrLastGood(r)
 	require.ErrorIs(t, err, pack.ErrPack)
 	assert.ErrorContains(t, err, `var "who" is not set`)
@@ -45,7 +48,7 @@ func TestLastGood(t *testing.T) {
 	assert.Contains(t, got.Pools, "plan", "the saved config")
 
 	// A pack entry the validator rejects is the pack's too.
-	writeFiles(t, dir, map[string]string{"p/pack.yaml": "pools:\n  dev: {agent: nosuch, dir: /w}\n"})
+	writePack(t, dir, `pools: dev: {agent: "nosuch", dir: "/w"}`, "")
 	got, err = LoadOrLastGood(r)
 	require.ErrorIs(t, err, pack.ErrPack)
 	require.NotNil(t, got)
@@ -59,7 +62,8 @@ func TestLastGood(t *testing.T) {
 
 	// No last good: the pack error fails the start.
 	require.NoError(t, os.Remove(r.LastGood()))
-	writeFiles(t, dir, map[string]string{"jobshop.yaml": hostBase + "packs:\n  - path: p\n"})
+	writePack(t, dir, `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", prompt_file: "p.md"}}`, "")
+	writeFiles(t, dir, map[string]string{"p.md": "hi {{.who}}"})
 	got, err = LoadOrLastGood(r)
 	require.ErrorIs(t, err, pack.ErrPack)
 	assert.Nil(t, got)
@@ -68,20 +72,18 @@ func TestLastGood(t *testing.T) {
 func TestLastGoodHookMetadata(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		FileName: hostBase + "packs:\n  - {path: app, prefix: first-}\n  - {path: app, prefix: second-}\n",
-		"app/pack.yaml": `pools:
-  dev: {agent: a, dir: /w}
-workflows:
-  change:
-    on_start: hooks.star:begin
-    on_step_completed: hooks.star:completed
-triggers:
-  incoming:
-    when: {cron: "0 * * * *"}
-    handler: hooks.star:handle
-`,
 		"app/hooks.star": "def begin(run):\n    return []\ndef completed(run, step):\n    return []\ndef handle(event, args):\n    return []\n",
 	})
+	writePack(t, dir, `
+#Pack: {
+ path: "app"
+ pools: dev: {agent: "a", dir: "/w"}
+ workflows: change: {on_start: "hooks.star:begin", on_step_completed: "hooks.star:completed"}
+ triggers: incoming: {when: cron: "0 * * * *", handler: "hooks.star:handle"}
+}
+packs: first: #Pack
+packs: second: #Pack
+`, "")
 	c, err := LoadFile(filepath.Join(dir, FileName))
 	require.NoError(t, err)
 	c.HookDigests = map[string]string{}
@@ -95,7 +97,7 @@ triggers:
 	require.NoError(t, SaveLastGood(root.LastGood(), c))
 
 	// Recovery must not need the source pack or scripts to restore its authority.
-	require.NoError(t, os.Remove(filepath.Join(dir, "app/pack.yaml")))
+	require.NoError(t, os.Remove(filepath.Join(dir, "pack.cue")))
 	require.NoError(t, os.Remove(filepath.Join(dir, "app/hooks.star")))
 	last, err := LoadOrLastGood(root)
 	require.ErrorIs(t, err, pack.ErrPack)
@@ -144,7 +146,7 @@ triggers:
 	}
 
 	flat := *c
-	flat.Pack, flat.Packs = "", nil
+	flat.Pack = ""
 	legacy, err := yaml.Marshal(&flat)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(root.LastGood(), legacy, 0o600))
@@ -162,8 +164,26 @@ triggers:
 
 func TestLastGoodLegacyWithoutHooks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), LastGoodName)
-	require.NoError(t, os.WriteFile(path, []byte(hostBase+"pools:\n  dev: {agent: a, dir: /w}\n"), 0o600))
-	c, err := LoadLastGood(path)
+	legacy := []byte(hostBase + "pools:\n  dev: {agent: a, dir: /w, prompt: \"first line\\nsecond line\\n\"}\npacks: []\n")
+	var definitions map[string]any
+	require.NoError(t, yaml.Unmarshal(legacy, &definitions))
+	snapshot, err := yaml.Marshal(lastGoodSnapshot{
+		Config:   definitions,
+		Metadata: &lastGoodMetadata{Version: 1, Instances: []pack.Instance{}},
+	})
 	require.NoError(t, err)
-	assert.Contains(t, c.Pools, "dev")
+	for name, data := range map[string][]byte{"flat": legacy, "envelope": snapshot} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			c, err := LoadLastGood(path)
+			require.NoError(t, err)
+			assert.Equal(t, "first line\nsecond line\n", c.Pools["dev"].Prompt)
+		})
+	}
+	definitions["packs"] = []any{map[string]any{"path": "missing"}}
+	unresolved, err := yaml.Marshal(definitions)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, unresolved, 0o600))
+	_, err = LoadLastGood(path)
+	require.ErrorContains(t, err, "packs")
 }

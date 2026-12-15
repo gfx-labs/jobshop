@@ -107,10 +107,7 @@ func TestDeskEmbedsAllowed(t *testing.T) {
 
 func TestDeskEmbedsNotInPacks(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"p/pack.yaml":  "desk:\n  embeds:\n    - {id: a, label: A, url: \"https://a.example/\"}\n",
-		"jobshop.yaml": hostBase + "packs:\n  - path: p\n",
-	})
+	writePack(t, dir, `packs: p: {path: ".", desk: embeds: [{id: "a", label: "A", url: "https://a.example/"}]}`, "")
 	_, err := LoadFile(dir + "/jobshop.yaml")
 	assert.Error(t, err, "a pack cannot add an embed")
 }

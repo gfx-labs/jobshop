@@ -28,8 +28,8 @@ func TestStartWithBadPack(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 		require.NoError(t, os.WriteFile(p, []byte(s), 0o600))
 	}
-	host := "projects:\n  js: {}\nagents:\n  a: {command: x}\npacks:\n  - path: p\n"
-	write("p/pack.yaml", "pools:\n  dev: {agent: a, dir: /w, max_sessions: 0, prompt: hi}\n")
+	host := "pack: pack.cue\nprojects: {js: {}}\nagents: {a: {command: x}}\n"
+	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "hi"}}`)
 	write(config.FileName, host)
 	root := config.Root{Dir: dir}
 
@@ -44,7 +44,7 @@ func TestStartWithBadPack(t *testing.T) {
 	require.NoError(t, err)
 
 	// The pack now needs a var this binary does not set.
-	write("p/pack.yaml", "pools:\n  dev: {agent: a, dir: /w, max_sessions: 0, prompt: \"hi {{.pack_newvar}}\"}\n")
+	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: pack_newvar}}`)
 	ctx, cancel = context.WithCancel(t.Context())
 	done = make(chan error, 1)
 	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
@@ -58,10 +58,10 @@ func TestStartWithBadPack(t *testing.T) {
 	require.NoError(t, admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
 	require.Len(t, att.Items, 1)
 	assert.Equal(t, rpc.AttentionConfig, att.Items[0].Kind)
-	assert.Contains(t, att.Items[0].Title, `var "pack_newvar" is not set`)
+	assert.Contains(t, att.Items[0].Title, `reference "pack_newvar" not found`)
 
 	// Fixed pack: a reload clears the item.
-	write("p/pack.yaml", "pools:\n  dev: {agent: a, dir: /w, max_sessions: 0, prompt: hi}\n")
+	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "hi"}}`)
 	require.NoError(t, admin.Call(ctx, rpc.MethodReload, struct{}{}, nil))
 	require.NoError(t, admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
 	assert.Empty(t, att.Items)

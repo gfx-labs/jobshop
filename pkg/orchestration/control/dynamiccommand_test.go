@@ -132,11 +132,18 @@ func TestDynamicCommandSandboxWorktree(t *testing.T) {
 def completed(run, step):
     return finish_run(outcome=step.outcome)
 `), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pk", packpkg.FileName), []byte(`workflows:
-  dynamic:
-    project: js
-    on_start: hooks.star:begin
-    on_step_completed: hooks.star:completed
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, packpkg.CUEFileName), []byte(`packs: pk: {
+	path:   "pk"
+	prefix: ""
+	vars: {}
+	workflows: {
+		dynamic: {
+			project:           "js"
+			on_start:          "hooks.star:begin"
+			on_step_completed: "hooks.star:completed"
+		}
+	}
+}
 `), 0o600))
 	c := controltest.Start(t, root, control.Options{})
 	var started rpc.RunResult

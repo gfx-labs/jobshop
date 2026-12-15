@@ -22,22 +22,35 @@ import (
 // session, so an agent step a callback creates gets a session.
 func wakeRoot(t *testing.T, script string) config.Root {
 	t.Helper()
-	root := controltest.NewRoot(t, `pack: pack.yaml
+	root := controltest.NewRoot(t, `pack: pack.cue
 projects: {js: {}}
 agents:
   fake:
     command: `+os.Args[0]+`
     args: [fake-agent]
 `)
-	pack := `pools:
-  dev: {project: js, agent: fake, max_sessions: 1, dir: "$ROOT"}
-workflows:
-  dynamic:
-    project: js
-    on_start: hooks.star:begin
-    on_step_completed: hooks.star:completed
+	pack := `packs: test: {
+path: "."
+prefix: ""
+vars: {}
+pools: {
+  dev: {
+    project: "js"
+    agent: "fake"
+    max_sessions: 1
+    dir: "$ROOT"
+  }
+}
+workflows: {
+  dynamic: {
+    project: "js"
+    on_start: "hooks.star:begin"
+    on_step_completed: "hooks.star:completed"
+  }
+}
+}
 `
-	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.yaml"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "pack.cue"), []byte(strings.ReplaceAll(pack, "$ROOT", root.Dir)), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root.Dir, "hooks.star"), []byte(script), 0o600))
 	_, err := config.Load(root)
 	require.NoError(t, err)

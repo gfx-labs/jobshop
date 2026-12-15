@@ -29,11 +29,11 @@ For service YAML, CUE packs, Starlark callbacks and migration, start at
   a human. Batches group runs in an order. See
   [notes/88-workflow-config.md](notes/88-workflow-config.md) and
   [notes/90-step-retries-escalation.md](notes/90-step-retries-escalation.md).
-- **Packs.** A pack is a directory of pools, prompts, triggers and
-  workflows filled from vars. It can extend another pack, and several
-  instances can sit side by side with a `prefix:`. Templates are Go
-  `text/template` (`{{.repo}}`, `{{if}}`, `default`). The service file
-  selects a root pack, which loads these instances. See [packs.md](packs.md).
+- **Packs.** A CUE package defines pools, prompts, triggers and workflows.
+  A root `pack.cue` composes reusable packages through imports and typed
+  vars. Named instances can sit side by side with explicit prefixes.
+  Prompts retain Go templates for instance and run inputs. The service
+  file stays YAML and selects the CUE root. See [packs.md](packs.md).
 - **Trackers.** GitHub issues and PRs, or Linear issues. Tickets subscribe
   to issue threads, so new human comments come back to them. Identities
   map GitHub App installations and Linear tokens to repos and teams.
@@ -55,32 +55,37 @@ For service YAML, CUE packs, Starlark callbacks and migration, start at
 
 ```
 nix build .#jobshop
-jobshop init ./root          # writes root/jobshop.yaml and root/pack.yaml
+jobshop init ./root          # writes root/jobshop.yaml and root/pack.cue
 cd root && jobshop serve     # controller
 ```
 
 A small `jobshop.yaml` selects its work definitions:
 
 ```yaml
-pack: pack.yaml
+pack: pack.cue
 ```
 
-The root `pack.yaml` loads a reusable pack:
+The generated `pack.cue` contains the empty project. To use the minimal
+pack from [the authoring guide](packs.md#a-minimal-pack), create its local
+module and assets, then compose it in the root:
 
-```yaml
-default_project: js
-projects:
-  js: {}
-agents:
-  jcode: {command: jcode, args: [acp]}
-packs:
-  - path: packs/main               # relative to the root
-    vars:
-      checkout: /srv/widget        # main checkout; sessions get worktrees
-      agent: jcode
+```cue
+package city
+
+import mainpack "jobshop.example/minimal/packs/main"
+
+default_project: "js"
+projects: js: {}
+agents: jcode: {command: "jcode", args: ["acp"]}
+packs: main: mainpack.#Pack & {
+    prefix: ""
+    vars: {checkout: "/srv/widget", agent: "jcode"}
+}
 ```
 
-The controller needs `gh` authenticated (`GH_TOKEN`) for triggers. Then:
+YAML pack files and `packs:` lists are rejected. Configure service
+identities and automation grants for any external API a trigger uses.
+Then, from another terminal in the root:
 
 ```
 jobshop config show                      # resolved pools, triggers, workflows
@@ -89,7 +94,7 @@ jobshop run list
 jobshop session list
 jobshop session attach <id> [--rw]
 jobshop attention                        # what needs a human
-jobshop reload                           # after editing yaml or packs
+jobshop reload                           # service YAML, CUE, prompts or Starlark
 jobshop desk                             # web UI on 127.0.0.1:7480
 ```
 
@@ -136,8 +141,12 @@ identities:
     workspace: acme
     teams: [ENG]
     webhook_secret_file: /secrets/linear-webhook   # optional workspace webhook
-projects:
-  js: {identities: [me-gh, me-lin]}
+```
+
+Associate these service identities with a project in `pack.cue`:
+
+```cue
+projects: js: identities: ["me-gh", "me-lin"]
 ```
 
 The PAT (fine-grained or classic) is used wherever an App installation

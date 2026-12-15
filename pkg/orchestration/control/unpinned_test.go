@@ -265,7 +265,7 @@ func TestStrandedRunResumesWithoutRepin(t *testing.T) {
 	c.PassUntil(func() bool { return runFieldsOf(t, c, id).State == domain.RunNeedsHuman }, "pinned run did not stop")
 
 	// Turning the option off releases the run.
-	path := filepath.Join(root.Dir, "pack.yaml")
+	path := filepath.Join(root.Dir, "pack.cue")
 	pack, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(pack), "    pin_callbacks: true\n", "", 1)), 0o600))
@@ -296,7 +296,7 @@ def handle(event, args):
     return []
 `
 	pool := func(name string) string {
-		return "  " + name + `: {project: js, agent: fake, max_sessions: 0, dir: "$ROOT"}` + "\n"
+		return "  " + name + `: {project: "js", agent: "fake", max_sessions: 0, dir: "$ROOT"}` + "\n"
 	}
 	grant := "automation: {http: true}\n"
 	edit := func(t *testing.T, root config.Root, file, from, to string) {
@@ -315,13 +315,13 @@ def handle(event, args):
 		failure string // empty: the run continues
 	}{
 		"grant and pool added": {next: "later", change: func(t *testing.T, root config.Root) {
-			edit(t, root, "pack.yaml", "pools:\n", "pools:\n"+strings.ReplaceAll(pool("later"), "$ROOT", root.Dir))
+			edit(t, root, "pack.cue", "pools: {\n", "pools: {\n"+strings.ReplaceAll(pool("later"), "$ROOT", root.Dir))
 			data, err := os.ReadFile(root.Config())
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(root.Config(), append(data, []byte(grant)...), 0o600))
 		}},
 		"pool removed": {next: "spare", granted: true, before: pool("spare"), change: func(t *testing.T, root config.Root) {
-			edit(t, root, "pack.yaml", strings.ReplaceAll(pool("spare"), "$ROOT", root.Dir), "")
+			edit(t, root, "pack.cue", strings.ReplaceAll(pool("spare"), "$ROOT", root.Dir), "")
 		}, failure: "spare"},
 		"grant removed": {next: "dev", granted: true, change: func(t *testing.T, root config.Root) {
 			edit(t, root, "jobshop.yaml", grant, "")
@@ -330,7 +330,7 @@ def handle(event, args):
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := hookTestRoot(t, script)
-			edit(t, root, "pack.yaml", "pools:\n", "pools:\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir))
+			edit(t, root, "pack.cue", "pools: {\n", "pools: {\n"+strings.ReplaceAll(tc.before, "$ROOT", root.Dir))
 			if tc.granted {
 				data, err := os.ReadFile(root.Config())
 				require.NoError(t, err)
