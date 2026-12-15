@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.4](https://github.com/gfx-labs/jobshop/compare/v0.12.3...v0.12.4) (2026-12-15)
+
+
+### Bug fixes
+
+* **control:** wait for hook invocation before snapshot in idle-run test ([#1479](https://github.com/gfx-labs/jobshop/issues/1479)) ([#1480](https://github.com/gfx-labs/jobshop/issues/1480)) ([5d84439](https://github.com/gfx-labs/jobshop/commit/5d84439daa76624025a492f96df6ffe75a3f85c7))
+
 ## [0.12.3](https://github.com/gfx-labs/jobshop/compare/v0.12.2...v0.12.3) (2026-12-15)
 
 
