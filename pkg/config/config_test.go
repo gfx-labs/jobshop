@@ -121,6 +121,9 @@ func TestParseSessionsPrune(t *testing.T) {
 	assert.Zero(t, c.Sessions.PruneAfterDuration())
 	c = MustParseConfig(t, "projects:\n  js: {}\nsessions:\n  prune_after: 30d\n")
 	assert.Equal(t, 30*24*time.Hour, c.Sessions.PruneAfterDuration())
+	// Without a range check this wraps to a short positive retention period.
+	_, err := Parse([]byte("projects: {js: {}}\nsessions: {prune_after: 213504d}\n"))
+	require.ErrorContains(t, err, "sessions.prune_after")
 }
 
 // TestSessionOptions (#304): the pool overrides the agent per option id,

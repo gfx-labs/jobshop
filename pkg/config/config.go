@@ -845,10 +845,7 @@ const DefaultPollInterval = time.Minute
 
 // Every is the poll interval.
 func (p IngestPoller) Every() time.Duration {
-	if d, err := time.ParseDuration(p.Interval); err == nil && d > 0 {
-		return d
-	}
-	return DefaultPollInterval
+	return Duration(p.Interval, DefaultPollInterval)
 }
 
 // EventSet is Events, or all of them when empty.
@@ -933,10 +930,7 @@ func (i Ingest) ReconcileEvery() time.Duration {
 	if i.GitHubReconcile == "off" {
 		return 0
 	}
-	if d, err := time.ParseDuration(i.GitHubReconcile); err == nil && d > 0 {
-		return d
-	}
-	return DefaultGitHubReconcile
+	return Duration(i.GitHubReconcile, DefaultGitHubReconcile)
 }
 
 // Ingest worker modes (#443).
@@ -960,11 +954,7 @@ func (i Ingest) BacklogAge() time.Duration { return Duration(i.BacklogAfter, 10*
 
 // RetentionDuration is Retention parsed, or the default.
 func (i Ingest) RetentionDuration() time.Duration {
-	d, _ := parseDays(i.Retention)
-	if d <= 0 {
-		return DefaultInboxRetention
-	}
-	return d
+	return daysOr(i.Retention, DefaultInboxRetention)
 }
 
 // DefaultWriteKeyRetention is how long local write keys are kept (#415).
@@ -980,11 +970,7 @@ type WriteKeys struct {
 
 // RetentionDuration is Retention parsed, or the default.
 func (w WriteKeys) RetentionDuration() time.Duration {
-	d, _ := parseDays(w.Retention)
-	if d <= 0 {
-		return DefaultWriteKeyRetention
-	}
-	return d
+	return daysOr(w.Retention, DefaultWriteKeyRetention)
 }
 
 // DefaultArtifactMaxBytes caps one artifact's attachments (#508).
@@ -1012,11 +998,7 @@ func (a Artifacts) MaxBytesOrDefault() int64 {
 
 // RetentionDuration is Retention parsed, or the default.
 func (a Artifacts) RetentionDuration() time.Duration {
-	d, _ := parseDays(a.Retention)
-	if d <= 0 {
-		return DefaultArtifactRetention
-	}
-	return d
+	return daysOr(a.Retention, DefaultArtifactRetention)
 }
 
 // DefaultJournalLagMax is when unshipped journal frames become an
@@ -1067,10 +1049,8 @@ func (s Sessions) PruneAfterDuration() time.Duration {
 }
 
 func (s Sessions) check() error {
-	if r := s.PruneAfter; r != "" {
-		if d, err := parseDays(r); err != nil || d <= 0 {
-			return fmt.Errorf("sessions.prune_after %q must be a positive duration (e.g. 30d)", r)
-		}
+	if err := checkDays("sessions.prune_after", s.PruneAfter, "30d"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1097,23 +1077,15 @@ func (v VictoriaLogs) HeaderValues(getenv func(string) string) map[string]string
 
 // LagMaxDuration is LagMax parsed, or the default.
 func (j Journal) LagMaxDuration() time.Duration {
-	d, _ := parseDays(j.LagMax)
-	if d <= 0 {
-		return DefaultJournalLagMax
-	}
-	return d
+	return daysOr(j.LagMax, DefaultJournalLagMax)
 }
 
 func (j Journal) check() error {
-	if r := j.LagMax; r != "" {
-		if d, err := parseDays(r); err != nil || d <= 0 {
-			return fmt.Errorf("journal.lag_max %q must be a positive duration (e.g. 10m)", r)
-		}
+	if err := checkDays("journal.lag_max", j.LagMax, "10m"); err != nil {
+		return err
 	}
-	if r := j.Compress.After; r != "" {
-		if d, err := parseDays(r); err != nil || d <= 0 {
-			return fmt.Errorf("journal.compress.after %q must be a positive duration (e.g. 24h)", r)
-		}
+	if err := checkDays("journal.compress.after", j.Compress.After, "24h"); err != nil {
+		return err
 	}
 	if l := j.Compress.Level; l < 0 || l > 22 {
 		return fmt.Errorf("journal.compress.level %d must be 1-22 (0: 3)", l)
@@ -1127,11 +1099,26 @@ func (j Journal) check() error {
 	return nil
 }
 
+func daysOr(value string, fallback time.Duration) time.Duration {
+	if d, err := parseDays(value); err == nil && d > 0 {
+		return d
+	}
+	return fallback
+}
+
+func checkDays(field, value, examples string) error {
+	if value != "" && daysOr(value, 0) == 0 {
+		return fmt.Errorf("%s %q must be a positive duration (e.g. %s)", field, value, examples)
+	}
+	return nil
+}
+
 // parseDays is time.ParseDuration that also takes "Nd".
 func parseDays(s string) (time.Duration, error) {
 	if n, ok := strings.CutSuffix(s, "d"); ok {
-		var days int
-		if _, err := fmt.Sscanf(n, "%d", &days); err != nil || fmt.Sprint(days) != n {
+		const maxDays = (1<<63 - 1) / (24 * time.Hour)
+		var days int64
+		if _, err := fmt.Sscanf(n, "%d", &days); err != nil || fmt.Sprint(days) != n || days > int64(maxDays) || days < -int64(maxDays) {
 			return 0, fmt.Errorf("bad day count %q", s)
 		}
 		return time.Duration(days) * 24 * time.Hour, nil
@@ -1771,10 +1758,7 @@ func parse(b []byte, sources map[string][]string) (*Config, error) {
 			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: pool %s: conversation_export is removed, see journal.victorialogs; ignored", src("pools", name), name))
 		}
 		for _, d := range []struct{ key, v string }{{"idle_timeout", p.IdleTimeout}, {"turn_timeout", p.TurnTimeout}, {"scale_down_after", p.ScaleDownAfter}} {
-			if d.v == "" {
-				continue
-			}
-			if v, err := time.ParseDuration(d.v); err != nil || v <= 0 {
+			if d.v != "" && Duration(d.v, 0) == 0 {
 				return nil, fmt.Errorf("%s: pool %s: %s %q must be a positive duration", src("pools", name), name, d.key, d.v)
 			}
 		}
@@ -1809,23 +1793,17 @@ func parse(b []byte, sources map[string][]string) (*Config, error) {
 	if err := c.Redact.compile(); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
-	if r := c.Ingest.Retention; r != "" {
-		if d, err := parseDays(r); err != nil || d <= 0 {
-			return nil, fmt.Errorf("%s: ingest.retention %q must be a positive duration (e.g. 14d, 72h)", FileName, r)
-		}
+	if err := checkDays("ingest.retention", c.Ingest.Retention, "14d, 72h"); err != nil {
+		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
-	if r := c.WriteKeys.Retention; r != "" {
-		if d, err := parseDays(r); err != nil || d <= 0 {
-			return nil, fmt.Errorf("%s: write_keys.retention %q must be a positive duration (e.g. 48h, 2d)", FileName, r)
-		}
+	if err := checkDays("write_keys.retention", c.WriteKeys.Retention, "48h, 2d"); err != nil {
+		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
 	if err := c.Reload.check(); err != nil {
 		return nil, err
 	}
-	if r := c.Artifacts.Retention; r != "" {
-		if d, err := parseDays(r); err != nil || d <= 0 {
-			return nil, fmt.Errorf("%s: artifacts.retention %q must be a positive duration (e.g. 90d)", FileName, r)
-		}
+	if err := checkDays("artifacts.retention", c.Artifacts.Retention, "90d"); err != nil {
+		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
 	if c.Artifacts.MaxBytes < 0 {
 		return nil, fmt.Errorf("%s: artifacts.max_bytes must be >= 0", FileName)
@@ -1849,20 +1827,14 @@ func parse(b []byte, sources map[string][]string) (*Config, error) {
 	}
 	if s := c.Subscriptions; s != nil {
 		for _, d := range []struct{ key, v string }{{"interval", s.Interval}, {"resume_window", s.ResumeWindow}} {
-			if d.v == "" {
-				continue
-			}
-			if v, err := time.ParseDuration(d.v); err != nil || v <= 0 {
+			if d.v != "" && Duration(d.v, 0) == 0 {
 				return nil, fmt.Errorf("%s: subscriptions: %s %q must be a positive duration", FileName, d.key, d.v)
 			}
 		}
 	}
 	if a := c.Activity; a != nil {
 		for _, d := range []struct{ key, v string }{{"interval", a.Interval}, {"window", a.Window}} {
-			if d.v == "" {
-				continue
-			}
-			if v, err := time.ParseDuration(d.v); err != nil || v <= 0 {
+			if d.v != "" && Duration(d.v, 0) == 0 {
 				return nil, fmt.Errorf("%s: activity: %s %q must be a positive duration", FileName, d.key, d.v)
 			}
 		}
