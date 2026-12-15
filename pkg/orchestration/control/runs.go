@@ -163,7 +163,8 @@ type runPlan struct {
 }
 
 func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams) (workflow.RunPlan, error) {
-	plan, err := workflow.PlanRun(cfg, p.Workflow, p.Project, p.Vars, p.Inputs, resolvePlacement, func(project string) error {
+	start := workflow.Start{Name: p.Workflow, RequestedProject: p.Project, Key: p.Key, Supplied: p.Vars, Inputs: p.Inputs, After: p.After}
+	plan, err := workflow.PlanRun(cfg, start, resolvePlacement, func(project string) error {
 		if !sc.admin && sc.project != project {
 			return forbidden("session is scoped to project %s", sc.project)
 		}
@@ -187,90 +188,25 @@ func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, 
 	return plan, nil
 }
 
-// buildRun returns the run ticket (first), its steps in order and their
-// edges, without writing. parent is the run's parent_id (a batch, or "").
 func (c *Controller) buildRun(cfg *config.Config, plan workflow.RunPlan, p rpc.RunStartParams, extra map[string]any, parent string) (store.Graph, error) {
-	w, proj, vars, meta := plan.Workflow, plan.Project, plan.Vars, plan.Meta
-	var g store.Graph
-	runID, err := c.store.NewID(proj)
+	plan.Title = p.Title
+	graph, err := plan.Build(cfg, c.store.NewID, extra, parent)
 	if err != nil {
-		return g, err
+		return store.Graph{}, err
 	}
-	pack := ""
-	if s := cfg.Sources["workflows."+p.Workflow]; len(s) > 0 {
-		pack = s[0]
-	}
-	inputs := maps.Clone(p.Inputs)
-	if w.OnStart != "" {
-		inputs = maps.Clone(vars)
-	}
-	fields := domain.RunFields{Workflow: p.Workflow, Pack: pack, Vars: p.Vars, Inputs: inputs, Key: p.Key, State: domain.RunRunning}
-	if w.OnStart != "" {
-		fields.Automation = &domain.RunAutomation{OnStart: w.OnStart, OnStepCompleted: w.OnStepCompleted, Digest: plan.HookDigest, Scope: plan.HookScope, After: p.After}
-	}
-	rf, err := json.Marshal(fields)
-	if err != nil {
-		return g, err
-	}
-	title := p.Title
-	if title == "" {
-		title = "Run " + p.Workflow
-		if p.Key != "" {
-			title += " " + p.Key
+	return runGraph(graph), nil
+}
+
+// Workflow tickets use the store's default priority and have no holder.
+func runGraph(graph workflow.Graph) store.Graph {
+	g := store.Graph{Edges: graph.Edges, Tickets: make([]store.NewTicket, len(graph.Tickets))}
+	for i, t := range graph.Tickets {
+		g.Tickets[i] = store.NewTicket{
+			ID: t.ID, Project: t.Project, Kind: t.Kind, Title: t.Title, Body: t.Body, Pool: t.Pool,
+			Meta: t.Meta, Fields: t.Fields, ParentID: t.ParentID, DeferUntil: t.DeferUntil,
 		}
 	}
-	runMetaJSON, err := workflow.MergeRunMeta(meta, extra)
-	if err != nil {
-		return g, err
-	}
-	g.Tickets = []store.NewTicket{{ID: runID, Project: proj, Kind: domain.KindRun, Title: title, ParentID: parent, Fields: rf, Meta: runMetaJSON}}
-	if w.OnStart != "" {
-		for _, after := range p.After {
-			g.Edges = append(g.Edges, domain.Edge{From: runID, To: after, Kind: domain.EdgeBlocks})
-		}
-	}
-	stepIDs := map[string]string{} // workflow step id -> ticket id
-	for i, s := range w.Steps {
-		title, err := w.Render(s.Title, vars)
-		if err != nil {
-			return g, fmt.Errorf("%w: step %s title: %w", domain.ErrInvalid, s.ID, err)
-		}
-		body, err := w.Render(s.Prompt, vars)
-		if err != nil {
-			return g, fmt.Errorf("%w: step %s prompt: %w", domain.ErrInvalid, s.ID, err)
-		}
-		project := workflow.StepProject(cfg, s)
-		id, err := c.store.NewID(project)
-		if err != nil {
-			return g, err
-		}
-		stepF := domain.StepFields{
-			Run: runID, Step: s.ID, Index: i, Retries: s.RetryLimit(), Resources: s.NeedsResources, Needs: w.StepNeeds(i), Placement: plan.Placements[i], RetryPool: s.RetryPool,
-			OnRequestChanges: w.RequestChangesTarget(i), MaxReviewRounds: s.MaxReviewRounds,
-		}
-		pool := s.Pool
-		if s.Auto() {
-			// No pool on the ticket: no session may claim it; the
-			// controller runs it (#396).
-			stepF.Type, pool = s.Type, ""
-		}
-		nt := store.NewTicket{
-			ID: id, Project: project, Title: title, Body: body, Pool: pool, Meta: meta,
-		}
-		if s.When != nil {
-			// Held until reconcileParents decides: open it, or close it skipped.
-			stepF.When = &domain.StepWhen{Step: s.When.Step, Outcome: s.When.Outcome}
-			nt.DeferUntil = workflow.GateHold()
-		}
-		data, edges, err := workflow.PlanStep(nt.ID, stepF, stepIDs, p.After)
-		if err != nil {
-			return store.Graph{}, err
-		}
-		nt.Kind, nt.ParentID, nt.Fields = domain.KindStep, runID, data
-		g.Tickets = append(g.Tickets, nt)
-		g.Edges = append(g.Edges, edges...)
-	}
-	return g, nil
+	return g
 }
 
 // gateSteps opens or skips gated steps whose needs have all finished,

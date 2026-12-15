@@ -13,15 +13,25 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 )
 
+// Start identifies the requested run before pack defaults and placement.
+type Start struct {
+	Name, RequestedProject, Key string
+	Supplied                    map[string]string
+	Inputs                      map[string]any
+	After                       []string
+}
+
 // RunPlan resolves the workflow without mutating the shared config.
 type RunPlan struct {
+	Start
+	Title      string
 	Workflow   config.Workflow
 	Project    string
 	Vars       map[string]any
 	Meta       json.RawMessage
-	Placements map[int]*domain.StepPlacement
-	HookDigest string
-	HookScope  *domain.RunScope
+	placements map[int]*domain.StepPlacement
+	hookDigest string
+	hookScope  *domain.RunScope
 }
 
 // Placement resolves the available options for a step, in preference order.
@@ -29,15 +39,16 @@ type Placement func(*config.Config, *config.Workflow, *config.Placement, map[str
 
 // PlanRun resolves variables, projects, resources and hook pins before any
 // tickets exist. Authorization precedes tracker metadata validation.
-func PlanRun(cfg *config.Config, workflowName, project string, supplied map[string]string, inputs map[string]any, resolvePlacement Placement, authorize func(string) error) (RunPlan, error) {
+func PlanRun(cfg *config.Config, start Start, resolvePlacement Placement, authorize func(string) error) (RunPlan, error) {
+	workflowName := start.Name
 	w, ok := cfg.Workflows[workflowName]
 	if !ok {
 		return RunPlan{}, fmt.Errorf("%w: unknown workflow %q", domain.ErrInvalid, workflowName)
 	}
 	vars := map[string]any{}
 	maps.Copy(vars, w.PackVars)
-	maps.Copy(vars, inputs)
-	for k, v := range supplied {
+	maps.Copy(vars, start.Inputs)
+	for k, v := range start.Supplied {
 		if !slices.Contains(w.Vars, k) {
 			return RunPlan{}, fmt.Errorf("%w: workflow %s has no var %q (vars: %v)", domain.ErrInvalid, workflowName, k, w.Vars)
 		}
@@ -103,12 +114,12 @@ func PlanRun(cfg *config.Config, workflowName, project string, supplied map[stri
 	// Steps live in their pools' projects; the run goes with the first.
 	proj := w.Project
 	if len(w.Steps) > 0 {
-		proj = StepProject(cfg, w.Steps[0])
+		proj = stepProject(cfg, w.Steps[0])
 	}
 	if proj == "" {
 		proj = cfg.DefaultProject
 	}
-	if project != "" && project != proj {
+	if start.RequestedProject != "" && start.RequestedProject != proj {
 		return RunPlan{}, fmt.Errorf("%w: workflow %s runs in project %s", domain.ErrInvalid, workflowName, proj)
 	}
 	if err := authorize(proj); err != nil {
@@ -118,17 +129,17 @@ func PlanRun(cfg *config.Config, workflowName, project string, supplied map[stri
 	if err != nil {
 		return RunPlan{}, err
 	}
-	plan := RunPlan{Workflow: w, Project: proj, Vars: vars, Meta: meta, Placements: placements}
+	plan := RunPlan{Start: start, Workflow: w, Project: proj, Vars: vars, Meta: meta, placements: placements}
 	if w.OnStart != "" {
-		plan.HookDigest = cfg.HookRunPins[workflowName]
-		plan.HookScope = cfg.HookScope("workflows." + workflowName)
+		plan.hookDigest = cfg.HookRunPins[workflowName]
+		plan.hookScope = cfg.HookScope("workflows." + workflowName)
 	}
 	return plan, nil
 }
 
-// StepProject is the step's pool's project, or the default project for
+// stepProject is the step's pool's project, or the default project for
 // a command or http step with no pool.
-func StepProject(cfg *config.Config, s config.Step) string {
+func stepProject(cfg *config.Config, s config.Step) string {
 	if p, ok := cfg.Pools[s.Pool]; ok {
 		return p.Project
 	}

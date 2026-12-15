@@ -1,9 +1,8 @@
-// Package workflow decides what a wait (fields.wait, #381) is waiting
-// for. It evaluates a wait's conditions against observations, plans which
-// waits an event can change and when the next time condition or timeout
-// falls due, and nothing else.
+// Package workflow plans run and batch graphs, decides lifecycle changes
+// and evaluates ticket waits against observed state.
 //
-// The engine reads and decides; it never writes. The controller owns the
+// The controller owns all writes, the run lock and the atomic graph commit.
+// For waits it owns the
 // persisted transition: authorization, the waitMu pass lock, the
 // revision-checked update that clears or saves a wait, labels, comments
 // and dispatch eligibility. A Decision is advice computed from a
