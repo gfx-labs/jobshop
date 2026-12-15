@@ -57,149 +57,65 @@ const (
 	maxUnclosed     = 2
 )
 
-// runner drives one session: keeps its host alive, speaks ACP to the agent
-// through it, and feeds it tickets.
-//
-// A controller restart builds a new runner for each open session and adopts
-// its host. Each field below says what the new runner does with it (JOB-196):
-// "stored" is kept in SessionFields, "recomputed" is read from the store,
-// journal or host at adopt, "reset" starts empty on purpose.
+// One goroutine drives a runner. A controller restart builds another for
+// each open session, restoring the stored fields below (JOB-196).
 type runner struct {
-	c    *Controller // process: the new controller's
-	id   string      // process: the session ticket id
-	pool string      // process: from the ticket; "" for manual sessions
-	// unclosed counts consecutive turns that ended still holding a ticket.
-	// Reset: a restart gives the session a fresh count; the ticket's own
-	// retry limit still bounds a loop (releasedUnclosedBefore reads the store).
-	unclosed int
-	dir      string // process: the session directory
-	log      *slog.Logger
-	// traceParent is the session trace (SessionFields.TraceParent).
-	// Stored.
-	traceParent string
-	// agent and projectName are the session's, for prompt rule matching.
-	// Recomputed from the ticket in startRunner.
+	// Fixed at startup from the controller and session ticket.
+	c                  *Controller
+	id, pool, dir      string
 	agent, projectName string
-	// repo is the pool repo key the session was started for (JOB-207),
-	// SessionFields.Repo. Fixed for the session's life.
-	repo string
-	// systemDue is set when a host starts (new or respawned): its next
-	// turn carries the system prompt rules. Guarded by mu. Stored
-	// (SessionFields.SystemDue): a restart between a spawn and the first
-	// turn must not drop them. An adopted host keeps the stored value.
-	systemDue bool
-	// turnRules are the prompt rules in the current prompt, sent in its
-	// _meta so the host journal records which applied (#205). Reset: per turn.
-	turnRules []string
-	// injected maps rule name to the hash of the text this conversation
-	// last received (#397), mirrored in SessionFields.Injected. Reset with
-	// a new conversation. Guarded by mu. Stored.
-	injected map[string]string
+	repo, traceParent  string
+	log                *slog.Logger
+	ctx                context.Context
+	cancel             context.CancelFunc
+	done               chan struct{}
 
-	ctx    context.Context // process
-	cancel context.CancelFunc
-	done   chan struct{}
+	// Shared with RPCs, the supervisor and turn cancellation. Only the
+	// runner writes prompt state, so its own reads need no lock.
+	mu             sync.Mutex
+	stopping       bool
+	restartPending bool              // reset: the operator can ask again
+	crashes        []time.Time       // reset: a controller restart is not a host crash
+	agentPid       int               // from the host welcome
+	acpSession     string            // stored; replacement can race a cancel
+	backoffUntil   time.Time         // stored; wait before the first claim or prompt
+	systemDue      bool              // stored until the first turn on a new host
+	injected       map[string]string // stored rule hashes for this conversation
+	delivered      time.Time         // stored; only the first chat message takes the pool prompt
 
-	mu sync.Mutex
-	// turnEnd is signalled by _jobshop/turn_end. Reset: session() drains it
-	// when no turn is running.
-	turnEnd chan struct{}
-	// crashes are the recent restart times for the crash limit. Reset: a
-	// controller restart is not a host crash.
-	crashes []time.Time
-	// stopping is set by stopRunner. Process: a new runner is not stopping.
-	stopping bool
-	agentPid int // recomputed: from the host's welcome; 0 until connected
-	// jobsSince is when an idle check first saw background jobs
-	// (holdForJobs); zero when there are none. Runner goroutine only.
-	// Reset: the grace period for background jobs starts again.
-	jobsSince time.Time
+	// Signals reset on restart. A busy adopted host still sends turn_end.
+	turnEnd     chan struct{}
+	restartWake chan struct{}   // wake an idle wait
+	restartNow  chan struct{}   // cancel a turn for restart --now
+	cancelNow   chan struct{}   // cancel without restarting
+	inTurn      atomic.Bool     // interruptible turn
+	turning     atomic.Bool     // includes unclosed reminders for the timeline
+	traffic     session.Traffic // per turn; ACP callbacks take its own lock
 
-	// lastStop is the stop reason of the last turn, recorded with the
-	// agent text (traffic.Said) when a session ends stuck (#301). Reset:
-	// diagnostics for the next turn only.
-	lastStop string
-	// backoffUntil is set while the agent's provider is rate limited and the
-	// runner waits to retry the same turn. Stored (SessionFields.BackoffUntil):
-	// the new runner waits it out before its next prompt (waitBackoff). This
-	// copy is what gauges and session list read.
-	backoffUntil time.Time
-	// restartPending is set by session.restart: the host is stopped and
-	// respawned at the next point where no turn runs. restartWake wakes an
-	// idle wait; restartNow cancels the running turn (--now). Reset: a
-	// request not yet served is dropped by a controller restart (the operator
-	// asks again); an env change is caught by staleEnv instead.
-	restartPending bool
-	restartWake    chan struct{}
-	restartNow     chan struct{}
-	// cancelNow is session.cancel (#535): interruptible cancels the
-	// running turn and sends nothing. inTurn is set while one runs.
-	// Reset: a cancel is for a turn that a restart has already interrupted.
-	cancelNow chan struct{}
-	inTurn    atomic.Bool // reset: no turn runs in a new runner
-	// turning is set while turn runs, also for the unclosed reminder that
-	// inTurn does not cover. The timeline reads it (JOB-184). Reset.
-	turning atomic.Bool
-	// traffic holds the running turn's open tool calls (session list,
-	// JOB-54) and the agent's text tail. Reset when a turn starts. It has
-	// its own lock: the ACP callbacks write it.
-	traffic session.Traffic
-	// seed is a journal summary for a conversation that could not be
-	// reloaded; the next turn's prompt starts with it. seedDue is stored
-	// (SessionFields.SeedDue); after a restart takeSeed recomputes the
-	// text from the host journal and the recall index. Guarded by mu.
-	seed    string
-	seedDue bool
-	// acpSession is the ACP session id turns prompt (SessionFields.ACPSession).
-	// A turn replaces it when the agent no longer knows it (JOB-65). Under mu.
-	// Stored.
-	acpSession string
-	// context is a prompt block for the model only, set by deliver for
-	// the next turn (session.send context). Reset: deliver sets it and the
-	// same turn takes it, so nothing is pending between turns.
-	context string
-	// promptAttachments belongs to the runner goroutine and is consumed by the next turn.
-	// Reset: like context, set and used within one deliver.
+	// Runner goroutine only. Rebuild a pending summary from the journal
+	// or recall index after a restart. The note and summary ride on the
+	// next prompt, never on a separate turn.
+	resumed       bool // stored as RecoveryDue after a host takes over
+	seedDue       bool // stored with the replacement conversation id
+	seed          string
+	model, effort string          // restored by applyConfig
+	skipped       map[string]bool // reset: warn once per unadvertised option
+	jobsSince     time.Time       // reset the grace period for background jobs
+	unclosed      int             // reset; ticket history still bounds repeated releases
+
+	// Per-turn state resets on restart. deliver queues context for the
+	// model only, plus the presentation and attachments for this turn.
+	turnTicket         string
+	turnRules          []string
+	context            string
 	promptAttachments  []acp.ContentBlock
-	promptPresentation *rpc.PromptPresentation // reset: per turn
-	// resumed is set when a new host takes over an existing conversation
-	// (restart, crash, respawn, self-deploy); the next prompt starts with
-	// recoveryNote. Stored (SessionFields.RecoveryDue): a controller restart
-	// before that prompt must not drop the note. Guarded by mu.
-	resumed bool
-	// turnTicket is the ticket the current prompt works on, sent in the
-	// prompt's _meta so journal shipping can tag rows with it. Reset: per turn.
-	turnTicket string
-	// delivered is when deliver last ran a message turn; it resets the
-	// idle timer, so a chat session lives while its thread is active.
-	// Written under mu (session.prompt reads it); the runner goroutine
-	// reads it without. Stored (SessionFields.Delivered): a restarted chat
-	// is not at its first message turn, so it takes no pool prompt turn
-	// again. The idle window restarts at adopt (idleSince). Zeroed with a
-	// new conversation (resetInjected).
-	delivered time.Time
-	// There is no lastClaim field: the claim time is SessionFields.LastClaim
-	// (stored), which the scaler reads to cordon the least recently used first.
-
-	// skipped are config option ids already logged as not advertised.
-	// Reset: one more warning per restart.
-	skipped map[string]bool
-	// model and effort are the agent's current values (#304). Recomputed:
-	// applyConfig sets them from the stored fields at the top of work.
-	model, effort string
-}
-
-func (r *runner) setTurnTicket(id string) {
-	r.mu.Lock()
-	r.turnTicket = id
-	r.mu.Unlock()
+	promptPresentation *rpc.PromptPresentation
+	lastStop           string // stuck diagnostics together with traffic.Said
 }
 
 // promptMeta is the session/prompt _meta: the ticket and the prompt rules
 // in the prompt, if any.
 func (r *runner) promptMeta() map[string]any {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	m := map[string]any{}
 	if r.turnTicket != "" {
 		m[journal.MetaTicket] = r.turnTicket
@@ -220,17 +136,10 @@ func (r *runner) promptMeta() map[string]any {
 // prompt carries; the host journals it with the prompt.
 const metaRules = "jobshop/rules"
 
-func (r *runner) setTurnRules(names []string) {
-	r.mu.Lock()
-	r.turnRules = names
-	r.mu.Unlock()
-}
-
 // newConversation starts an empty ACP session, either the first or a replacement.
-func (r *runner) newConversation(ctx context.Context, conn *acp.ClientSideConnection, cwd string, fields *domain.SessionFields) (acp.NewSessionResponse, error) {
+func (r *runner) newConversation(ctx context.Context, conn *acp.ClientSideConnection, cwd string) (acp.NewSessionResponse, error) {
 	// The agent holds none of the old conversation: resend everything.
 	r.resetInjected()
-	fields.Injected = nil
 	ns, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	if err != nil {
 		return ns, fmt.Errorf("session/new: %w", err)
@@ -245,18 +154,10 @@ func (r *runner) adoptConversation(ctx context.Context, fields *domain.SessionFi
 		r.log.WarnContext(ctx, "new conversation has no summary", "old", fields.ACPSession,
 			"reason", "no journal frames and no indexed summary")
 	}
-	r.mu.Lock()
 	r.seed, r.seedDue = summary, true
-	r.mu.Unlock()
 	r.log.WarnContext(ctx, "started a new conversation", "old", fields.ACPSession, "new", id,
 		"path", "new+summary", "summary_bytes", len(summary), "summary_source", source)
-	if err := r.saveFields(fields, id, opts); err != nil {
-		return err
-	}
-	// Stored with the new ACP id: a controller restart before the next
-	// prompt rebuilds the summary instead of dropping it (JOB-196).
-	r.saveOwn("record summary due", func(f *domain.SessionFields) { f.SeedDue = true })
-	return nil
+	return r.saveFields(id, opts)
 }
 
 // summarize builds the summary of the earlier conversation from the host
@@ -297,8 +198,7 @@ func (r *runner) replaceConversation(ctx context.Context, conn *acp.ClientSideCo
 	if err != nil {
 		return err
 	}
-	r.resetInjected()
-	ns, err := r.newConversation(ctx, conn, r.c.sessionCwd(t), &fields)
+	ns, err := r.newConversation(ctx, conn, r.c.sessionCwd(t))
 	if err != nil {
 		return err
 	}
@@ -343,11 +243,6 @@ func (r *runner) resetInjected() {
 	})
 }
 
-// saveInjected stores the injected record in the session's fields.
-func (r *runner) saveInjected(m map[string]string) {
-	r.saveOwn("save injected prompt record", func(f *domain.SessionFields) { f.Injected = m })
-}
-
 // saveOwn writes runner-owned session fields (JOB-196) so they survive a
 // controller restart. It outlives the runner's ctx: a shutdown is when the
 // state matters.
@@ -369,34 +264,12 @@ func timePtr(t time.Time) *time.Time {
 	return &t
 }
 
-// setResumed marks the next prompt as the first after a host took over the
-// conversation; the mark is stored until that prompt takes it.
-func (r *runner) setResumed() {
-	r.mu.Lock()
-	r.resumed = true
-	r.mu.Unlock()
-	r.saveOwn("record recovery note due", func(f *domain.SessionFields) { f.RecoveryDue = true })
-}
-
-func (r *runner) takeResumed() bool {
-	r.mu.Lock()
-	v := r.resumed
-	r.resumed = false
-	r.mu.Unlock()
-	if v {
-		r.saveOwn("clear recovery note due", func(f *domain.SessionFields) { f.RecoveryDue = false })
-	}
-	return v
-}
-
 // takeSeed returns the journal summary the next prompt starts with, or "".
 // After a controller restart only the stored mark is left: the summary is
 // built again from the journal.
 func (r *runner) takeSeed(ctx context.Context) string {
-	r.mu.Lock()
 	s, due := r.seed, r.seedDue
 	r.seed, r.seedDue = "", false
-	r.mu.Unlock()
 	if !due {
 		return s
 	}
@@ -574,15 +447,7 @@ func (r *runner) run() {
 func (r *runner) crashed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := r.c.now()
-	keep := r.crashes[:0]
-	for _, t := range r.crashes {
-		if now.Sub(t) < crashWindow {
-			keep = append(keep, t)
-		}
-	}
-	keep = append(keep, now)
-	r.crashes = keep
+	r.crashes = recordCrash(r.crashes, r.c.now(), crashWindow)
 	return len(r.crashes) > maxCrashes
 }
 
@@ -600,11 +465,10 @@ func (r *runner) finish(resolution, reason string) {
 	}
 	r.c.metrics.SessionsEnded.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool),
 		telemetry.AttrResolution.String(resolution)))
-	if _, err := store.Close(ctx, r.c.store, "controller", r.id, nil, resolution); err != nil && !errors.Is(err, domain.ErrClosed) {
+	if closed, err := store.Close(ctx, r.c.store, "controller", r.id, nil, resolution); err != nil && !errors.Is(err, domain.ErrClosed) {
 		r.log.ErrorContext(r.ctx, "close session ticket", "err", err)
 	} else if err == nil {
-		r.c.metrics.Closes.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool),
-			telemetry.AttrKind.String(string(domain.KindSession)), telemetry.AttrResolution.String(resolution)))
+		r.c.countClose(ctx, closed)
 	}
 	if reason != "" {
 		_, _ = store.AddComment(ctx, r.c.store, "controller", r.id, reason)
@@ -639,11 +503,11 @@ func (r *runner) session() error {
 	if end, ok := r.parkEnd(r.ctx, fields); ok {
 		return end
 	}
-	if fields.Suspended && !session.HostAlive(r.dir) {
-		return errSuspended
-	}
-	fresh := false
-	if !session.HostAlive(r.dir) {
+	fresh := !session.HostAlive(r.dir)
+	if fresh {
+		if fields.Suspended {
+			return errSuspended
+		}
 		r.clearRestart()
 		if err := r.c.spawnHost(t, fields); err != nil {
 			var se *host.SpawnError
@@ -656,7 +520,6 @@ func (r *runner) session() error {
 			return errSessionEnd{resolution: resolutionCrashed, reason: "spawn: " + err.Error(), permanent: host.Permanent(err)}
 		}
 		r.lifecycle("spawn")
-		fresh = true
 		r.mu.Lock()
 		r.systemDue = true
 		r.mu.Unlock()
@@ -732,7 +595,6 @@ func (r *runner) session() error {
 	}
 
 	if ai := init.AgentInfo; ai != nil && (ai.Name != fields.AgentName || ai.Version != fields.AgentVersion) {
-		fields.AgentName, fields.AgentVersion = ai.Name, ai.Version
 		if err := r.c.updateSessionFields(ctx, r.id, func(f *domain.SessionFields) {
 			f.AgentName, f.AgentVersion = ai.Name, ai.Version
 		}); err != nil {
@@ -743,15 +605,16 @@ func (r *runner) session() error {
 	r.setACPID(fields.ACPSession)
 	switch {
 	case fields.ACPSession == "":
-		ns, err := r.newConversation(ctx, conn, cwd, &fields)
+		ns, err := r.newConversation(ctx, conn, cwd)
 		if err != nil {
 			return err
 		}
-		if err := r.saveFields(&fields, ns.SessionId, ns.ConfigOptions); err != nil {
+		if err := r.saveFields(ns.SessionId, ns.ConfigOptions); err != nil {
 			return err
 		}
 	case fresh:
-		r.setResumed()
+		r.resumed = true
+		r.saveOwn("record recovery note due", func(f *domain.SessionFields) { f.RecoveryDue = true })
 		// acphost.Reopen decides between session/load and a new
 		// conversation (#1271).
 		initRaw := welcome.Initialize
@@ -826,11 +689,8 @@ func (r *runner) idle() bool {
 // session may end, and the commands it kills are logged and commented
 // on the session ticket.
 func (r *runner) holdForJobs(ctx context.Context) bool {
-	r.mu.Lock()
-	pid := r.agentPid
-	r.mu.Unlock()
 	exe, _ := r.c.hostExe()
-	jobs := session.BackgroundJobs(pid, exe)
+	jobs := session.BackgroundJobs(r.agentPid, exe)
 	if len(jobs) == 0 {
 		r.jobsSince = time.Time{}
 		return false
@@ -954,28 +814,17 @@ func (r *runner) dropped(conn *acp.ClientSideConnection) error {
 	}
 }
 
-// saveFields installs the new conversation and its advertised options.
-func (r *runner) saveFields(fields *domain.SessionFields, id acp.SessionId, opts []acp.SessionConfigOption) error {
-	fields.ACPSession = string(id)
-	noteAdvertised(fields, opts)
-	r.setACPID(fields.ACPSession)
-	// The runner's copy has a stale journal cursor; keep the stored one,
-	// which only the shipper moves (#530). Prestart, ReadOnly and
-	// Suspended belong to the controller's attention chats (#606). The
-	// ticket count and the park (JOB-189) are the runner's and the
-	// supervisor's, written as they happen.
-	return r.c.updateSessionFields(context.WithoutCancel(r.ctx), r.id, func(cur *domain.SessionFields) {
-		next := *fields
-		next.ShippedSeq = max(cur.ShippedSeq, next.ShippedSeq)
-		next.Prestart, next.ReadOnly, next.Suspended, next.Ended = cur.Prestart, cur.ReadOnly, cur.Suspended, cur.Ended
-		next.Named, next.Archived, next.DisplayName = cur.Named, cur.Archived, cur.DisplayName
-		next.Tickets, next.Claimed, next.Parked, next.Resumed = cur.Tickets, cur.Claimed, cur.Parked, cur.Resumed
-		// Runner-owned and written as they change (JOB-196): the copy the
-		// caller holds is older.
-		next.Injected = cur.Injected
-		next.BackoffUntil, next.Delivered, next.LastClaim = cur.BackoffUntil, cur.Delivered, cur.LastClaim
-		next.SeedDue, next.RecoveryDue, next.SystemDue = cur.SeedDue, cur.RecoveryDue, cur.SystemDue
-		*cur = next
+// saveFields edits only the conversation fields. The session snapshot
+// from before session/new can predate a concurrent cordon, config override,
+// journal shipment or other update. Persist the summary mark with the id.
+func (r *runner) saveFields(id acp.SessionId, opts []acp.SessionConfigOption) error {
+	r.setACPID(string(id))
+	return r.c.updateSessionFields(context.WithoutCancel(r.ctx), r.id, func(f *domain.SessionFields) {
+		f.ACPSession = string(id)
+		if r.seedDue {
+			f.SeedDue = true
+		}
+		noteAdvertised(f, opts)
 	})
 }
 
@@ -1051,38 +900,7 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 				cordon = &domain.Cordon{Reason: domain.CordonTickets, By: "controller", At: r.c.now()}
 			}
 		}
-		var cordonWork string
-		if cordon != nil {
-			cordonWork = r.c.cordonedWork(ctx, r.id)
-		}
-		if cordon != nil && cordonWork == "" && !r.holdForJobs(ctx) {
-			switch cordon.Reason {
-			case domain.CordonScale:
-				return errSessionEnd{resolution: resolutionScaledDown}
-			case domain.CordonDrain:
-				return errSessionEnd{resolution: resolutionDrained}
-			case domain.CordonTickets:
-				return errSessionEnd{resolution: resolutionTicketLimit}
-			}
-		}
-		var t domain.Ticket
-		err := domain.ErrNoWork
-		switch {
-		case pool.Chat(): // chat sessions answer messages only
-		case r.c.poolOutaged(r.pool):
-			// A host outage (JOB-194) pauses claims; the session waits.
-		case cordon != nil:
-			if cordonWork != "" {
-				t, _, err = r.c.store.Claim(ctx, cordonWork, r.id, r.c.leaseDur())
-				if err != nil && ctx.Err() == nil {
-					err = domain.ErrNoWork // closed or reassigned meanwhile; look again
-				}
-			}
-		default:
-			t, _, err = r.c.store.ClaimNext(ctx, r.c.claimNext(r.c.config(), r.pool, r.repo, store.ClaimNext{
-				Project: r.project(), Pool: r.pool, Holder: r.id, Lease: r.c.leaseDur(),
-			}))
-		}
+		t, err := r.claimWork(ctx, pool, cordon)
 		switch {
 		case errors.Is(err, domain.ErrNoWork):
 			if r.delivered.After(idleSince) {
@@ -1121,35 +939,73 @@ func (r *runner) work(ctx context.Context, conn *acp.ClientSideConnection, nc ne
 		if pool.MaxTickets > 0 {
 			r.markClaimed(ctx, t.ID)
 		}
-		r.setTurnTicket(t.ID)
-		comments, err := store.Comments(ctx, r.c.store, t.ID)
-		if err != nil {
-			r.setTurnTicket("")
+		if err := r.workTicket(ctx, conn, nc, t); err != nil {
 			return err
-		}
-		interrupted, err := r.interruptible(ctx, conn, slotprovider.Prompt(r.c.slotEnv(ctx, t))+r.ticketPrompt(t, comments))
-		if err != nil {
-			r.setTurnTicket("")
-			return err
-		}
-		if r.wantsRestart() {
-			// Keep the claim: the restarted host gets the ticket again.
-			return r.restart(nc)
-		}
-		if interrupted {
-			if err := r.deliver(ctx, conn); err != nil {
-				return err
-			}
-		}
-		r.afterTurn(ctx, conn, t.ID)
-		if r.unclosed >= maxUnclosed {
-			return errSessionEnd{resolution: resolutionStuck, reason: fmt.Sprintf("%d turns in a row ended without closing or releasing; %s", r.unclosed, r.turnEndReason())}
 		}
 		if stale && r.idle() {
 			return r.refresh(nc)
 		}
 		idleSince = r.c.now()
 	}
+}
+
+// Cordons restrict claims to a specific ticket. An outage pauses all claims
+// but must not keep a drained session open.
+func (r *runner) claimWork(ctx context.Context, pool config.Pool, cordon *domain.Cordon) (domain.Ticket, error) {
+	var id string
+	if cordon != nil {
+		id = r.c.cordonedWork(ctx, r.id)
+		if id == "" && !r.holdForJobs(ctx) {
+			switch cordon.Reason {
+			case domain.CordonScale:
+				return domain.Ticket{}, errSessionEnd{resolution: resolutionScaledDown}
+			case domain.CordonDrain:
+				return domain.Ticket{}, errSessionEnd{resolution: resolutionDrained}
+			case domain.CordonTickets:
+				return domain.Ticket{}, errSessionEnd{resolution: resolutionTicketLimit}
+			}
+		}
+	}
+	if pool.Chat() || r.c.poolOutaged(r.pool) || (cordon != nil && id == "") {
+		return domain.Ticket{}, domain.ErrNoWork
+	}
+	if id != "" {
+		t, _, err := r.c.store.Claim(ctx, id, r.id, r.c.leaseDur())
+		if err != nil && ctx.Err() == nil {
+			err = domain.ErrNoWork // closed or reassigned meanwhile; look again
+		}
+		return t, err
+	}
+	t, _, err := r.c.store.ClaimNext(ctx, r.c.claimNext(r.c.config(), r.pool, r.repo, store.ClaimNext{
+		Project: r.project(), Pool: r.pool, Holder: r.id, Lease: r.c.leaseDur(),
+	}))
+	return t, err
+}
+
+func (r *runner) workTicket(ctx context.Context, conn *acp.ClientSideConnection, nc net.Conn, t domain.Ticket) error {
+	comments, err := store.Comments(ctx, r.c.store, t.ID)
+	if err != nil {
+		return err
+	}
+	r.turnTicket = t.ID
+	defer func() { r.turnTicket = "" }()
+	interrupted, err := r.interruptible(ctx, conn, slotprovider.Prompt(r.c.slotEnv(ctx, t))+r.ticketPrompt(t, comments))
+	if err != nil {
+		return err
+	}
+	if r.wantsRestart() {
+		return r.restart(nc) // keep the claim for the restarted host
+	}
+	if interrupted {
+		if err := r.deliver(ctx, conn); err != nil {
+			return err
+		}
+	}
+	r.afterTurn(ctx, conn, t.ID)
+	if r.unclosed >= maxUnclosed {
+		return errSessionEnd{resolution: resolutionStuck, reason: fmt.Sprintf("%d turns in a row ended without closing or releasing; %s", r.unclosed, r.turnEndReason())}
+	}
+	return nil
 }
 
 func (r *runner) project() string {
@@ -1181,7 +1037,9 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 		}
 	})
 	defer stop()
-	if r.takeResumed() {
+	if r.resumed {
+		r.resumed = false
+		r.saveOwn("clear recovery note due", func(f *domain.SessionFields) { f.RecoveryDue = false })
 		text = recoveryNote + "\n\n" + text
 		addContext(recoveryNote)
 	}
@@ -1198,32 +1056,24 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 	wait := r.c.opt.Backoff
 	var res acp.PromptResponse
 	var err error
-	r.mu.Lock()
-	r.lastStop = ""
-	r.mu.Unlock()
 	r.traffic.Reset()
 	r.turning.Store(true)
-	var reason string
+	turned := r.recordTurnStart(ctx)
 	defer func() {
+		r.lastStop = string(res.StopReason)
+		if err != nil {
+			r.lastStop = "error"
+		}
+		r.recordTurnEnd(ctx, turned, r.lastStop)
 		r.turning.Store(false)
 		// Count once after retries. A shutdown is not a turn outcome.
 		if ctx.Err() == nil {
 			r.c.metrics.Turns.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(
-				telemetry.AttrPool.String(r.pool), telemetry.AttrStopReason.String(reason)))
+				telemetry.AttrPool.String(r.pool), telemetry.AttrStopReason.String(r.lastStop)))
 		}
 	}()
-	turned := r.recordTurnStart(ctx)
-	defer func() {
-		reason = string(res.StopReason)
-		if err != nil {
-			reason = "error"
-		}
-		r.mu.Lock()
-		r.lastStop = reason
-		r.mu.Unlock()
-		r.recordTurnEnd(ctx, turned, reason)
-	}()
-	if c := r.takeContext(); c != "" {
+	if c := r.context; c != "" {
+		r.context = ""
 		text = strings.TrimSpace(rpc.ContextOpen + "\n" + c + "\n" + rpc.ContextClose + "\n\n" + text)
 	}
 	busyRetries, netRetries := 0, 0
@@ -1235,13 +1085,17 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 	meta := r.promptMeta()
 	meta[rpc.MetaPresentation] = presentation
 	replaced := false
+prompt:
 	for {
 		res, err = conn.Prompt(context.WithoutCancel(ctx), acp.PromptRequest{
 			SessionId: r.acpID(),
 			Prompt:    append([]acp.ContentBlock{acp.TextBlock(text)}, attachments...),
 			Meta:      meta,
 		})
-		if err != nil && ctx.Err() == nil && session.UnknownSession(err) && !replaced {
+		switch {
+		case err == nil || ctx.Err() != nil:
+			break prompt
+		case !replaced && session.UnknownSession(err):
 			// The agent lost the conversation (a restart it did not
 			// reload): continue in a new one on this host, keeping the
 			// claims, instead of restarting the host into the same error.
@@ -1256,8 +1110,14 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 			}
 			addSeed()
 			continue
-		}
-		if err != nil && ctx.Err() == nil && session.AgentBusy(err) && busyRetries < 3 {
+		case session.AgentBusy(err):
+			if busyRetries == 3 {
+				// Reconnecting keeps the stuck agent. Respawn and retry the claim.
+				r.log.WarnContext(ctx, "agent stuck busy, respawning host", "host_pid", session.HostPid(r.dir))
+				r.lifecycle("agent_stuck_busy")
+				r.c.stopHost(r.dir)
+				return errRefresh
+			}
 			busyRetries++
 			r.log.WarnContext(ctx, "agent still busy with an earlier prompt, cancelling it", "attempt", busyRetries, "err", err)
 			_ = conn.Cancel(context.WithoutCancel(ctx), acp.CancelNotification{SessionId: r.acpID()})
@@ -1267,31 +1127,18 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 			case <-r.c.after(r.c.opt.Backoff):
 			}
 			continue
-		}
-		if err != nil && ctx.Err() == nil && session.AgentBusy(err) {
-			// Reconnecting keeps the same stuck agent (the crash loop seen
-			// on gasserver); a new host starts a new agent and reloads the
-			// conversation, and the claim survives for the next prompt.
-			r.log.WarnContext(ctx, "agent stuck busy, respawning host", "host_pid", session.HostPid(r.dir))
-			r.lifecycle("agent_stuck_busy")
-			r.c.stopHost(r.dir)
-			return errRefresh
-		}
-		if err == nil || ctx.Err() != nil {
-			break
-		}
-		// A transport failure to the provider is the network, not the
-		// agent (JOB-66): retry on the same host, bounded, so a short
-		// outage does not burn the crash budget into quarantine.
-		net := session.ProviderUnreachable(err) && netRetries < providerNetRetries
-		if !net && (session.ProviderUnreachable(err) || !session.RateLimited(err)) {
-			break
-		}
-		if net {
+		case session.ProviderUnreachable(err):
+			// Only transport retries have a cap, even if the error also
+			// mentions a rate limit (JOB-66).
+			if netRetries == providerNetRetries {
+				break prompt
+			}
 			netRetries++
 			r.log.WarnContext(ctx, "provider unreachable, backing off", "attempt", netRetries, "wait", wait, "err", err)
-		} else {
+		case session.RateLimited(err):
 			r.log.WarnContext(ctx, "provider rate limited, backing off", "wait", wait, "err", err)
+		default:
+			break prompt
 		}
 		r.setBackoff(r.c.now().Add(wait))
 		select {
@@ -1317,7 +1164,6 @@ func (r *runner) turn(ctx context.Context, conn *acp.ClientSideConnection, text 
 // stopped working on it. One reminder, then release with a deferral so a
 // confused agent cannot spin on the same ticket.
 func (r *runner) afterTurn(ctx context.Context, conn *acp.ClientSideConnection, ticketID string) {
-	defer r.setTurnTicket("")
 	r.indexJournal(ctx, ticketID)
 	held, err := r.promptable(ctx)
 	if err != nil {
@@ -1395,8 +1241,6 @@ func unclosedReminder(held string) string {
 
 // turnEndReason describes how the last turn ended, for the stuck reason.
 func (r *runner) turnEndReason() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	said := strings.Join(strings.Fields(r.traffic.Said()), " ")
 	if n := len(said); n > 200 {
 		said = "..." + said[n-200:]
@@ -1461,21 +1305,7 @@ func (r *runner) useParts(parts []PromptPart) string {
 	return joinParts(r.useSend(parts))
 }
 
-// setContext queues a prompt block for the model only; the next turn
-// sends it ahead of its visible text.
-func (r *runner) setContext(s string) {
-	r.mu.Lock()
-	r.context = s
-	r.mu.Unlock()
-}
-
-func (r *runner) takeContext() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s := r.context
-	r.context = ""
-	return s
-}
+func (r *runner) setContext(s string) { r.context = s }
 
 // useSend is useParts returning the parts to send.
 func (r *runner) useSend(parts []PromptPart) []PromptPart {
@@ -1485,16 +1315,14 @@ func (r *runner) useSend(parts []PromptPart) []PromptPart {
 	r.injected = next
 	r.mu.Unlock()
 	if changed {
-		r.saveInjected(next)
+		r.saveOwn("save injected prompt record", func(f *domain.SessionFields) { f.Injected = next })
 	}
 	r.c.recordInjected(r.pool, all)
-	parts = send
-	names := ruleNames(parts)
-	r.setTurnRules(names)
-	if len(names) > 0 {
-		r.log.InfoContext(r.ctx, "prompt rules applied", "rules", strings.Join(names, ","))
+	r.turnRules = ruleNames(send)
+	if len(r.turnRules) > 0 {
+		r.log.InfoContext(r.ctx, "prompt rules applied", "rules", strings.Join(r.turnRules, ","))
 	}
-	return parts
+	return send
 }
 
 // Recent comments in a ticket prompt: a routed-back ticket's finding lives
@@ -1626,7 +1454,7 @@ func hostInheritedEnv() []string {
 // sorted so agent.Env map order does not matter.
 func envHash(inherited, env []string) string {
 	m := map[string]string{}
-	for _, kv := range append(slices.Clone(inherited), env...) {
+	for _, kv := range slices.Concat(inherited, env) {
 		k, v, _ := strings.Cut(kv, "=")
 		m[k] = v
 	}
@@ -1737,13 +1565,7 @@ func (c *Controller) hostExe() (string, error) {
 func withoutEnv(env []string, keys ...string) []string {
 	out := env[:0:0]
 	for _, kv := range env {
-		drop := false
-		for _, k := range keys {
-			if strings.HasPrefix(kv, k+"=") {
-				drop = true
-			}
-		}
-		if !drop {
+		if k, _, ok := strings.Cut(kv, "="); !ok || !slices.Contains(keys, k) {
 			out = append(out, kv)
 		}
 	}
@@ -1805,12 +1627,8 @@ func (c *Controller) loadSession(ctx context.Context, id string) (domain.Ticket,
 // sessionRepo is a session's pool repo key (SessionFields.Repo), ""
 // when it has none or is not a session.
 func (c *Controller) sessionRepo(ctx context.Context, id string) string {
-	t, err := c.store.Get(ctx, id)
+	t, f, err := c.loadSession(ctx, id)
 	if err != nil || t.Kind != domain.KindSession {
-		return ""
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
-	if err != nil {
 		return ""
 	}
 	return f.Repo
@@ -2014,12 +1832,9 @@ func (c *Controller) sessionTrace(ctx context.Context, project, pool, agent stri
 // end) as a span in the session's trace.
 func (r *runner) lifecycle(event string, attrs ...attribute.KeyValue) {
 	ctx := telemetry.WithTraceParent(r.ctx, r.traceParent)
-	r.mu.Lock()
-	model, effort := r.model, r.effort
-	r.mu.Unlock()
 	_, span := r.c.tracer.Start(ctx, "session "+event, trace.WithAttributes(append(attrs,
 		telemetry.AttrSession.String(r.id), telemetry.AttrPool.String(r.pool),
-		telemetry.AttrModel.String(model), telemetry.AttrEffort.String(effort))...))
+		telemetry.AttrModel.String(r.model), telemetry.AttrEffort.String(r.effort))...))
 	span.End()
 }
 

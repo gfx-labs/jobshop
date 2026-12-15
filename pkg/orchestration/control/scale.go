@@ -117,23 +117,11 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if p.MaxSessions == 0 {
 			continue // manual sessions only
 		}
-		ready, err := c.store.List(ctx, store.Filter{Project: p.Project, Pool: name, Ready: true, Limit: p.MaxSessions + len(parked)})
+		ready, keyReady, err := c.scaleDemand(ctx, name, p, parked)
 		if err != nil {
 			continue
 		}
-		// A ready ticket held for a parked session is not demand: no new
-		// session can claim it.
-		heldForParked := func(t domain.Ticket) bool {
-			return slices.ContainsFunc(parked, func(ps parkedSession) bool { return ps.ID == t.Holder })
-		}
-		ready = slices.DeleteFunc(ready, heldForParked)
-		var keyReady map[string]int
-		if len(p.Repos) > 0 {
-			if keyReady, err = c.readyByRepo(ctx, name, p, len(parked), heldForParked); err != nil {
-				continue
-			}
-		}
-		desired := c.desired(name, p, len(ready)+working, len(sessions), now)
+		desired := c.desired(name, p, ready+working, len(sessions), now)
 		c.metrics.PoolDesired.Record(ctx, int64(desired), metric.WithAttributes(telemetry.AttrPool.String(name)))
 		cordoned := 0
 		for _, s := range sessions {
@@ -145,9 +133,11 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if c.poolDrained(name) {
 			continue // the drain path ends its sessions as drained
 		}
-		plan := scaleplan.ForPool(desired, sessions)
+		var plan scaleplan.Plan
 		if keyReady != nil {
 			plan, startKeys[name] = scaleplan.ForKeys(desired, keyReady, sessionsByRepo(sessions))
+		} else {
+			plan = scaleplan.ForPool(desired, sessions)
 		}
 		apply := func(op string, ids []string, cd *domain.Cordon) {
 			for _, id := range ids {
@@ -215,7 +205,7 @@ func (c *Controller) scaleSessions(ctx context.Context, pool string, held map[st
 		if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil {
 			if f.Suspended {
 				if f.Parked != "" {
-					parked = append(parked, parkedSession{ID: t.ID, Ticket: f.Parked})
+					parked = append(parked, parkedSession{ID: t.ID})
 				}
 				continue
 			}
@@ -239,30 +229,31 @@ func (c *Controller) scaleSessions(ctx context.Context, pool string, held map[st
 	return out, working, parked, nil
 }
 
-// readyByRepo counts a keyed pool's ready tickets per repo key, "" for
-// the tickets its default sessions claim (JOB-207). Each count is capped
-// like the pool's ready list. skip drops tickets held for a parked
-// session.
-func (c *Controller) readyByRepo(ctx context.Context, name string, p config.Pool, parked int, skip func(domain.Ticket) bool) (map[string]int, error) {
-	out := map[string]int{}
-	count := func(key string, f store.Filter) error {
-		f.Project, f.Pool, f.Ready, f.Limit = p.Project, name, true, p.MaxSessions+parked
+// scaleDemand counts ready work for the pool and, if keyed, for each
+// repo. Work reserved for a parked session cannot go to a new one.
+func (c *Controller) scaleDemand(ctx context.Context, name string, p config.Pool, parked []parkedSession) (int, map[string]int, error) {
+	reserved := make(map[string]bool, len(parked))
+	for _, ps := range parked {
+		reserved[ps.ID] = true
+	}
+	count := func(f store.Filter) (int, error) {
+		f.Project, f.Pool, f.Ready, f.Limit = p.Project, name, true, p.MaxSessions+len(parked)
 		ts, err := c.store.List(ctx, f)
-		if err != nil {
-			return err
+		return len(slices.DeleteFunc(ts, func(t domain.Ticket) bool { return reserved[t.Holder] })), err
+	}
+	ready, err := count(store.Filter{})
+	if err != nil || len(p.Repos) == 0 {
+		return ready, nil, err
+	}
+	keys := p.RepoKeys()
+	byRepo := map[string]int{}
+	for _, key := range keys {
+		if byRepo[key], err = count(store.Filter{Repo: key}); err != nil {
+			return 0, nil, err
 		}
-		out[key] = len(slices.DeleteFunc(ts, skip))
-		return nil
 	}
-	for _, k := range p.RepoKeys() {
-		if err := count(k, store.Filter{Repo: k}); err != nil {
-			return nil, err
-		}
-	}
-	if err := count("", store.Filter{RepoNotIn: p.RepoKeys()}); err != nil {
-		return nil, err
-	}
-	return out, nil
+	byRepo[""], err = count(store.Filter{RepoNotIn: keys})
+	return ready, byRepo, err
 }
 
 // sessionsByRepo groups sessions by their repo key.

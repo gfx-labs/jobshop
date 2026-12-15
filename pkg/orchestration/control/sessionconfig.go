@@ -48,43 +48,29 @@ func noteAdvertised(f *domain.SessionFields, opts []acp.SessionConfigOption) {
 	f.Model, f.Effort = cur[config.OptionModel], cur[config.OptionEffort]
 }
 
-// wantOptions is what the session should run with now: the pool's and
-// agent's options, then the session's override.
-func (r *runner) wantOptions(f domain.SessionFields) map[string]string {
-	want := r.c.config().SessionOptions(r.pool, f.Agent)
-	maps.Copy(want, f.Override)
-	return want
-}
-
 // applyConfig sets every option whose wanted value differs from what the
 // controller last set on the conversation. It runs only where no turn is
 // running: after session/new or load, and between turns in work. An id the
 // agent did not advertise is logged once per session and skipped. A set
 // that fails twice ends the session config_failed.
 func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection) error {
-	t, err := r.c.store.Get(ctx, r.id)
+	_, f, err := r.c.loadSession(ctx, r.id)
 	if err != nil {
 		return err
 	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
-	if err != nil {
-		return err
-	}
-	want := r.wantOptions(f)
+	want := r.c.config().SessionOptions(r.pool, f.Agent)
+	maps.Copy(want, f.Override)
 	for _, id := range slices.Sorted(maps.Keys(want)) {
 		v := want[id]
 		if f.Options[id] == v {
 			continue
 		}
 		if !slices.Contains(f.ConfigIDs, id) {
-			r.mu.Lock()
-			if r.skipped == nil {
-				r.skipped = map[string]bool{}
-			}
-			first := !r.skipped[id]
-			r.skipped[id] = true
-			r.mu.Unlock()
-			if first {
+			if !r.skipped[id] {
+				if r.skipped == nil {
+					r.skipped = map[string]bool{}
+				}
+				r.skipped[id] = true
 				r.log.WarnContext(ctx, "agent does not advertise config option, skipping", "option", id, "value", v, "advertised", f.ConfigIDs)
 			}
 			continue
@@ -130,7 +116,7 @@ func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection
 			Option: id, Old: old, New: v, Time: r.c.now(),
 		}})
 	}
-	r.setModel(f.Model, f.Effort)
+	r.model, r.effort = f.Model, f.Effort
 	return nil
 }
 
@@ -147,12 +133,6 @@ func agentMessage(err error) string {
 	return err.Error()
 }
 
-func (r *runner) setModel(model, effort string) {
-	r.mu.Lock()
-	r.model, r.effort = model, effort
-	r.mu.Unlock()
-}
-
 // updateSessionFields applies fn to a session's fields with a revision
 // check, retrying on a concurrent change.
 func (c *Controller) updateSessionFields(ctx context.Context, id string, fn func(*domain.SessionFields)) error {
@@ -165,32 +145,23 @@ func (c *Controller) sessionConfigRPC(ctx context.Context, sc scope, p rpc.Sessi
 	if err := c.requireGrant(sc, "session-config", "session config"); err != nil {
 		return nil, err
 	}
-	t, err := c.store.Get(ctx, p.ID)
-	if err != nil {
+	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
 		return nil, err
-	}
-	if t.Kind != domain.KindSession {
-		return nil, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
-	}
-	if t.Status == domain.StatusClosed {
-		return nil, fmt.Errorf("%w: session %s", domain.ErrClosed, p.ID)
 	}
 	if !p.Reset && len(p.Options) == 0 {
 		return nil, fmt.Errorf("%w: give options (model=<value>) or reset", domain.ErrInvalid)
 	}
+	opts := map[string]string{}
 	for k, v := range p.Options {
 		if k == "" || v == "" {
 			return nil, fmt.Errorf("%w: option %q=%q: id and value are required", domain.ErrInvalid, k, v)
 		}
-	}
-	opts := map[string]string{}
-	for k, v := range p.Options {
 		if k == "effort" {
 			k = config.OptionEffort
 		}
 		opts[k] = v
 	}
-	err = c.updateSessionFields(ctx, p.ID, func(f *domain.SessionFields) {
+	err := c.updateSessionFields(ctx, p.ID, func(f *domain.SessionFields) {
 		if p.Reset {
 			// Back to the pool's values: clear what was set so applyConfig
 			// sets the pool's value again.

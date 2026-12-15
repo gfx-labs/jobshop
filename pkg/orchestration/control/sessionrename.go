@@ -32,15 +32,8 @@ func (c *Controller) sessionRenameRPC(ctx context.Context, sc scope, p rpc.Sessi
 	if utf8.RuneCountInString(name) > maxDisplayName {
 		return nil, fmt.Errorf("%w: name is longer than %d characters", domain.ErrInvalid, maxDisplayName)
 	}
-	t, err := c.store.Get(ctx, p.ID)
-	if err != nil {
+	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
 		return nil, err
-	}
-	if t.Kind != domain.KindSession {
-		return nil, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
-	}
-	if t.Status == domain.StatusClosed {
-		return nil, fmt.Errorf("%w: session %s", domain.ErrClosed, p.ID)
 	}
 	if err := c.setDisplayName(ctx, sc.actor, p.ID, name); err != nil {
 		return nil, err
