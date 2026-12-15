@@ -1,6 +1,7 @@
 package tickprobe
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -147,4 +148,70 @@ func TestTickProbeWriterCollection(t *testing.T) {
 	require.NotNil(t, r.LongestHold)
 	assert.Equal(t, "(*collection).Put[journals]", r.LongestHold.Label())
 	assert.Equal(t, "js-s-1", r.LongestHold.Key)
+}
+
+// TestTickProbeStepWaits (#1468): every tick step that queued on the writer
+// is listed with its calls, their waits and the holder with its hold, and
+// the list is bounded per step and per tick.
+func TestTickProbeStepWaits(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	a := p.Snap()
+	b := a
+	b.at = a.at.Add(10 * time.Second)
+	at := func(d time.Duration) time.Time { return a.at.Add(d) }
+	calls := []sqlite.WriterCall{
+		{Op: "Put", Collection: "hook_invocations", Start: at(0), Hold: 3 * time.Second},
+		{Step: "sweep_runs", Op: "Update", Start: at(time.Second), Wait: 2500 * time.Millisecond, Hold: time.Millisecond, BlockedBy: "Put[hook_invocations]"},
+		{Step: "supervise", Op: "Claim", Start: at(4 * time.Second), Wait: 500 * time.Millisecond, Hold: time.Second, BlockedBy: "sweep_runs/Update"},
+		{Step: "supervise", Op: "Update", Start: at(5 * time.Second), Wait: 1500 * time.Millisecond, Hold: time.Millisecond, BlockedBy: "supervise/Claim"},
+		{Step: "supervise", Op: "Quick", Start: at(5 * time.Second), Wait: time.Millisecond, Hold: time.Millisecond}, // under the floor
+		{Step: "sweep", Op: "Expire", Start: at(-time.Hour), Wait: time.Second, Hold: time.Second},                   // before the tick
+	}
+	for i := range 8 { // more steps than kept, each with little wait
+		calls = append(calls, sqlite.WriterCall{Step: fmt.Sprintf("minor%d", i), Op: "Put", Start: at(8 * time.Second), Wait: 20 * time.Millisecond, Hold: time.Millisecond})
+	}
+	p.writers = func() []sqlite.WriterCall { return calls }
+	r := p.Report(a, b, map[string]float64{"sweep_runs": 3})
+
+	require.Len(t, r.StepWaits, stepsKept)
+	sr := r.StepWaits[0]
+	assert.Equal(t, "sweep_runs", sr.Step)
+	require.Len(t, sr.Waits, 1)
+	assert.Equal(t, CallWait{Call: "sweep_runs/Update", WaitSeconds: 2.5, BlockedBy: "Put[hook_invocations]", BlockedByHold: 3}, sr.Waits[0])
+	sv := r.StepWaits[1]
+	assert.Equal(t, "supervise", sv.Step)
+	assert.Equal(t, 2, sv.Calls)
+	assert.InDelta(t, 2.0, sv.Seconds, 1e-9)
+	require.Len(t, sv.Waits, 2)
+	assert.Equal(t, "supervise/Update", sv.Waits[0].Call)
+	assert.Equal(t, "supervise/Claim", sv.Waits[0].BlockedBy)
+	assert.Equal(t, 1.0, sv.Waits[0].BlockedByHold)
+	assert.Equal(t, "supervise/Claim", sv.Waits[1].Call)
+	assert.Equal(t, "sweep_runs/Update", sv.Waits[1].BlockedBy)
+
+	var got string
+	for _, kv := range r.Attrs() {
+		if kv.Key == "jobshop.tick.step_waits" {
+			got = kv.Value.AsString()
+		}
+	}
+	assert.Contains(t, got, `"step":"sweep_runs"`)
+	assert.Contains(t, got, `"call":"sweep_runs/Update","wait_seconds":2.5,"blocked_by":"Put[hook_invocations]","blocked_by_hold_seconds":3`)
+	assert.Contains(t, got, `"step":"supervise"`)
+	assert.NotContains(t, got, "Quick")
+	assert.NotContains(t, got, "Expire")
+
+	// Calls per step are capped, longest wait first.
+	calls = nil
+	for i := range 7 {
+		calls = append(calls, sqlite.WriterCall{Step: "supervise", Op: fmt.Sprintf("Op%d", i), Start: at(time.Second), Wait: time.Duration(i+1) * 100 * time.Millisecond, Hold: time.Millisecond})
+	}
+	r = p.Report(a, b, map[string]float64{"supervise": 1})
+	require.Len(t, r.StepWaits, 1)
+	assert.Equal(t, 7, r.StepWaits[0].Calls)
+	require.Len(t, r.StepWaits[0].Waits, stepWaitsKept)
+	assert.Equal(t, "supervise/Op6", r.StepWaits[0].Waits[0].Call)
 }
