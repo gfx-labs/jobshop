@@ -75,25 +75,8 @@ func (c *Controller) linearWaitSrc() linearWaitSource {
 // waitOf returns fields.wait of a task or step, nil for none.
 func waitOf(t domain.Ticket) *domain.Wait { return domain.WaitOf(t) }
 
-// withWait returns t's fields with wait set (nil removes it), keeping
-// the other fields.
 func withWait(t domain.Ticket, w *domain.Wait) (json.RawMessage, error) {
-	m := map[string]json.RawMessage{}
-	if len(t.Fields) > 0 {
-		if err := json.Unmarshal(t.Fields, &m); err != nil {
-			return nil, err
-		}
-	}
-	if w == nil {
-		delete(m, "wait")
-	} else {
-		b, err := json.Marshal(w)
-		if err != nil {
-			return nil, err
-		}
-		m["wait"] = b
-	}
-	return json.Marshal(m)
+	return workflow.WithWait(t, w)
 }
 
 // Wait decisions only apply to the snapshot that was evaluated.
@@ -148,10 +131,12 @@ func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams)
 	if p.Resume {
 		w.Session = cmp.Or(t.Holder, sc.session)
 	}
-	if err := w.Validate(); err != nil {
-		return nil, err
-	}
-	if err := c.checkWaitConds(ctx, t, w); err != nil {
+	if err := workflow.TicketSource(c.store.Get).ValidateWait(ctx, w, c.opt.Commit, func(q domain.Ticket) error {
+		if q.Project != t.Project {
+			return forbidden("question %s is in another project", q.ID)
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	if t, err = c.writeWait(ctx, sc.actor, t, w, store.Update{}); err != nil {
@@ -210,19 +195,9 @@ func (c *Controller) waitClear(ctx context.Context, sc scope, p rpc.WaitClearPar
 
 // waiting is every open task or step with a wait, in project (empty: all).
 func (c *Controller) waiting(ctx context.Context, project string) ([]domain.Ticket, error) {
-	var out []domain.Ticket
-	for _, k := range []domain.Kind{domain.KindTask, domain.KindStep} {
-		ts, err := c.store.List(ctx, store.Filter{Project: project, Kind: k, Status: domain.StatusOpen, Limit: math.MaxInt32})
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range ts {
-			if waitOf(t) != nil {
-				out = append(out, t)
-			}
-		}
-	}
-	return out, nil
+	return workflow.Waiting(func(k domain.Kind) ([]domain.Ticket, error) {
+		return c.store.List(ctx, store.Filter{Project: project, Kind: k, Status: domain.StatusOpen, Limit: math.MaxInt32})
+	})
 }
 
 // clearWait removes the wait, notes why on the ticket and, with resume,
@@ -235,7 +210,10 @@ func (c *Controller) clearWait(ctx context.Context, t domain.Ticket, w *domain.W
 		u.RemoveLabels = []string{needsHumanLabel}
 	}
 	if w.Resume && w.Session != "" && t.Holder == "" {
-		switch holder, busy := c.resumeHolder(ctx, w.Session); {
+		holder, busy := workflow.TicketSource(c.store.Get).ResumeHolder(ctx, w.Session, func() ([]domain.Ticket, error) {
+			return c.store.List(ctx, store.Filter{Holder: w.Session, Status: domain.StatusInProgress, Limit: 1})
+		})
+		switch {
 		case holder != "":
 			u.Holder = &holder
 		case busy != "":
@@ -248,28 +226,6 @@ func (c *Controller) clearWait(ctx context.Context, t domain.Ticket, w *domain.W
 	}
 	c.log.InfoContext(ctx, "wait cleared", "ticket", t.ID, "why", why)
 	return t, nil
-}
-
-// resumeHolder is the session a resumed ticket is pre-assigned to: the
-// parking session, while it is open and holds no claimed ticket. A session
-// claims its in-progress work before anything pre-assigned, so a busy one
-// would leave the resumed ticket behind unrelated work for as long as that
-// takes (JOB-120). Then holder is empty and busy names the work; the
-// ticket stays in its pool, and the PR and the ticket's comments carry
-// the context to whichever session claims it.
-func (c *Controller) resumeHolder(ctx context.Context, id string) (holder, busy string) {
-	s, err := c.store.Get(ctx, id)
-	if err != nil || s.Kind != domain.KindSession || s.Status == domain.StatusClosed {
-		return "", ""
-	}
-	held, err := c.store.List(ctx, store.Filter{Holder: id, Status: domain.StatusInProgress, Limit: 1})
-	if err != nil {
-		return "", "" // unknown: the pool is never wrong, only slower
-	}
-	if len(held) > 0 {
-		return "", held[0].ID
-	}
-	return id, ""
 }
 
 // pollWaits runs one pass over every waiting ticket.
@@ -347,11 +303,12 @@ func (c *Controller) evalWait(ctx context.Context, pass *workflow.Pass, t domain
 // adapters, this controller's runs and subscription filters, and its
 // build commit.
 func (c *Controller) waitSources(src workflow.Source, ths threads.Source) workflow.Sources {
+	tickets := workflow.TicketSource(c.store.Get)
 	return workflow.Sources{
 		GitHub:    src,
 		Linear:    c.linearWaitSrc(),
-		Runs:      runWaitSource{c: c},
-		Questions: questionWaitSource{c: c},
+		Runs:      tickets,
+		Questions: tickets,
 		Replies:   threads.Replies{E: c.threadEngine(), Src: ths},
 		Commit:    c.opt.Commit,
 	}
@@ -359,56 +316,4 @@ func (c *Controller) waitSources(src workflow.Source, ths threads.Source) workfl
 
 func (c *Controller) newWaitPass(src workflow.Source, ths threads.Source) *workflow.Pass {
 	return workflow.NewPass(c.waitSources(src, ths))
-}
-
-// questionWaitSource reads question tickets for the question condition.
-type questionWaitSource struct{ c *Controller }
-
-func (q questionWaitSource) Question(ctx context.Context, id string) (workflow.QuestionState, error) {
-	t, err := q.c.store.Get(ctx, id)
-	if err != nil {
-		return workflow.QuestionState{}, err
-	}
-	return workflow.QuestionState{Closed: t.Status == domain.StatusClosed, Resolution: t.Resolution}, nil
-}
-
-// checkWaitConds refuses conditions that can never hold for t: a deploy
-// wait on a controller with no build commit, a question that is not a
-// question ticket or lives in another project (JOB-202). An
-// already-closed question is fine, the wait clears on its first
-// evaluation.
-func (c *Controller) checkWaitConds(ctx context.Context, t domain.Ticket, w *domain.Wait) error {
-	for _, cd := range w.Conds {
-		if cd.Type == domain.WaitDeploy && c.opt.Commit == "" {
-			return fmt.Errorf("%w: deploy wait: this controller reports no build commit, so it cannot tell what is deployed", domain.ErrInvalid)
-		}
-		if cd.Type != domain.WaitQuestion {
-			continue
-		}
-		q, err := c.store.Get(ctx, cd.Question)
-		if errors.Is(err, domain.ErrNotFound) {
-			return fmt.Errorf("%w: question wait: %s is not a ticket", domain.ErrInvalid, cd.Question)
-		}
-		if err != nil {
-			return err
-		}
-		if _, ok := questionOf(q); !ok {
-			return fmt.Errorf("%w: question wait: %s is not a question", domain.ErrInvalid, cd.Question)
-		}
-		if q.Project != t.Project {
-			return forbidden("question %s is in another project", cd.Question)
-		}
-	}
-	return nil
-}
-
-// runWaitSource reads run tickets for the run condition.
-type runWaitSource struct{ c *Controller }
-
-func (r runWaitSource) Run(ctx context.Context, id string) (workflow.RunState, error) {
-	t, f, err := r.c.loadRun(ctx, id)
-	if err != nil {
-		return workflow.RunState{}, err
-	}
-	return workflow.RunState{Closed: t.Status == domain.StatusClosed, State: f.State}, nil
 }

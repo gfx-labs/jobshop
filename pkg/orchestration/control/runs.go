@@ -499,12 +499,7 @@ func (c *Controller) runResult(ctx context.Context, run domain.Ticket) (rpc.RunR
 
 // loadRun reads an internal run reference. RPCs use getRun to check scope first.
 func (c *Controller) loadRun(ctx context.Context, id string) (domain.Ticket, domain.RunFields, error) {
-	t, err := c.store.Get(ctx, id)
-	if err != nil {
-		return t, domain.RunFields{}, err
-	}
-	f, err := domain.DecodeFields[domain.RunFields](t)
-	return t, f, err
+	return workflow.TicketSource(c.store.Get).LoadRun(ctx, id)
 }
 
 // getRun loads a run the caller may see.
