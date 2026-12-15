@@ -149,31 +149,17 @@ jobs:
     runs-on: talos-metal-gfx-public
     permissions:
       contents: read
-      actions: read # hestia: detect evicted cache entries upfront
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
-        with:
-          # go2nix's plugin needs Nix 2.34, the Nix it is built against.
-          install_url: https://releases.nixos.org/nix/nix-2.34.9/install
-      # Binary cache in the Actions cache: uploads each path this job builds
-      # and substitutes them next run. Paths cache.nixos.org already serves
-      # are not stored. PRs only read it, like the Go cache.
-      - uses: Mic92/hestia@v3
-        with:
-          upstream-cache-filter: true
-          read-only: ${{ github.event_name == 'pull_request' }}
       # Nix files stay formatted with the flake's formatter (#583).
       - name: nix fmt check
         run: nix fmt -- --check $(git ls-files '*.nix')
-      # Check the vendorHash with the fallback builder too.
-      - run: nix build .#jobshop --out-link result-fallback --print-build-logs
-      - run: ./result-fallback/bin/jobshop version
-      # Loads go2nix's plugin so jobshop builds one derivation per Go package,
-      # each cached on its own by hestia.
-      - name: go2nix plugin
-        run: echo "plugin-files = $(nix build --no-link --print-out-paths .#go2nix-plugin)/lib/nix/plugins/libgo2nix_plugin.so" | sudo tee -a /etc/nix/nix.conf
-      - run: nix build .#jobshop --print-build-logs
+      # Build jobshop with buildGo127Module (which also verifies vendorHash)
+      # and the NixOS/home-manager module check together. Skip go2nix-plugin
+      # and hestia in CI: on self-hosted arc-cache-server runners, hestia's
+      # manifest accumulates evicted packs that cannot be GC'd via GitHub's
+      # REST API, making the 733-derivation go2nix build ~4x slower than one
+      # buildGo127Module build.
+      - run: nix build .#jobshop .#checks.x86_64-linux.module --print-build-logs
       - run: ./result/bin/jobshop version
-      # NixOS module evaluation checks (nix/module-test.nix).
-      - run: nix build .#checks.x86_64-linux.module --print-build-logs
