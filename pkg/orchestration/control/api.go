@@ -9,79 +9,78 @@ import (
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
-	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketview"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-func (c *Controller) api() *controlapi.Service {
-	return &controlapi.Service{
-		Host: c.services.apiHost.get(c.apiHost),
-		Pass: c.passAPI(), Root: c.root, Cancel: c.cancel,
-		Build: rpc.VersionResult{Version: c.opt.Version, Commit: c.opt.Commit},
-	}
-}
-
-func (c *Controller) passAPI() controlapi.Pass {
-	return controlapi.Pass{
-		CloseHost: c.services.apiClose.get(c.apiCloseHost), Now: c.now,
-		Store: c.store, Log: c.log, Metrics: c.metrics, Events: c.events,
-		Ticks: &c.ticks, Outages: &c.outages,
-	}
-}
-
-func (c *Controller) apiCloseHost() *controlapi.CloseHost {
-	return &controlapi.CloseHost{
-		NoteExistingPRs: c.noteExistingPRs,
-		CloseRequestChanges: func(ctx context.Context, cfg *config.Config, w rpc.Whoami, id string, cl *store.Claim, findings string) (domain.Ticket, error) {
-			return c.conversations().CloseRequestChanges(ctx, cfg, w, id, cl, findings)
-		},
-		RebaseResolution: c.rebaseResolution, ReleaseForOutage: c.releaseForOutage,
-		RecordStepFailure: c.recordStepFailure, FailedReason: failedReason,
-		ReconcileParents: c.reconcileParents, WakePass: c.wakePass,
-		StopRunner: c.stopRunner, EndSession: c.endSession,
-		EscalationClosed: c.escalationClosed, WakeQuestionClosed: c.wakeQuestionClosed,
-	}
-}
+// DefaultEventBuffer is the per-subscriber event buffer.
+const DefaultEventBuffer = eventstream.DefaultEventBuffer
 
 func scopeOf(w rpc.Whoami) scope {
 	return scope{admin: w.Admin, actor: w.Actor, session: w.Session, project: w.Project, pool: w.Pool}
 }
 
-func (c *Controller) apiHost() *controlapi.Host {
-	return &controlapi.Host{
-		Config: c.config, StopAll: c.stopAll,
-		TicketHost: controlapi.TicketHost{
-			Orphaned: c.orphaned, CheckAssign: c.checkAssign, CheckInterrupt: c.checkInterrupt,
-			RedactWrite:    c.redactWhoami,
-			NotePRRecorded: c.notePRRecorded, HoldChat: c.holdChat,
-			LeaseDur: c.leaseDur, ClaimDenyDefer: claimDenyDefer,
-			ClaimHook:     c.claimHook,
-			SessionCordon: c.sessionCordon, SessionRepo: c.sessionRepo, ClaimNext: c.claimNext,
-			RunChanged: c.runChanged, AssignDeferred: c.assignDeferred, StepEvent: c.stepEvent,
-		},
-		SessionHost: controlapi.SessionHost{
-			HumanSlot: c.humanSlot, SocketPath: c.socketPath, SessionBusy: c.sessionBusy,
-			NewSession: func(ctx context.Context, cfg *config.Config, actor, project string, p rpc.SessionNewParams) (domain.Ticket, error) {
-				return c.newSession(ctx, cfg, actor, project, p.Pool, p.Agent, p.Key, p.Title, p.DisplayName, p.Repo)
-			},
-			SessionInfoOf: c.sessionInfoOf, OpenSessionTicket: c.openSessionTicket,
-			RestartRunner: c.super.RestartRequest, CancelTurn: c.super.Cancel,
-			HostAlive: session.HostAlive, HostPID: session.HostPid, StopHost: c.stopHost,
-			ScannedOrphans: func(ctx context.Context, open []domain.Ticket) []string {
-				return c.sessionScanner().ScannedOrphans(ctx, open)
-			},
-			Orphans:        func(ctx context.Context, open []domain.Ticket) []string { return c.sessionScanner().Orphans(ctx, open) },
-			RemoveWorktree: c.removeWorktree, AttachmentDir: c.attachmentDir,
-		},
-		DeskHost: controlapi.DeskHost{
-			AttentionSource: func() attention.Source { return attentionSource{c, c.config()} },
-		},
+func (sc scope) identity() rpc.Whoami {
+	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Session: sc.session, Project: sc.project, Pool: sc.pool}
+}
+
+func forbidden(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", rpc.ErrForbidden, fmt.Sprintf(format, args...))
+}
+
+func requireAdminWhoami(sc rpc.Whoami, what string) error {
+	if !sc.Admin {
+		return forbidden("%s needs the admin socket", what)
 	}
+	return nil
+}
+
+func requireAdmin(sc scope, what string) error {
+	return requireAdminWhoami(sc.identity(), what)
+}
+
+// Read the live config per call so a reload can revoke a grant immediately.
+func (c *Controller) hasGrant(sc scope, method string) bool {
+	if sc.admin {
+		return true
+	}
+	p, ok := c.config().Pools[sc.pool]
+	return ok && p.Allows(method)
+}
+
+func (c *Controller) requireGrant(sc scope, method, what string) error {
+	if c.hasGrant(sc, method) {
+		return nil
+	}
+	return forbidden("%s needs the admin socket or pool admin grant %q", what, method)
+}
+
+func (c *Controller) requireGrantWhoami(w rpc.Whoami, method, what string) error {
+	return c.requireGrant(scopeOf(w), method, what)
+}
+
+// project picks the request's project: a session is pinned to its own.
+func (c *Controller) project(sc scope, asked string) (string, error) {
+	if !sc.admin {
+		if asked != "" && asked != sc.project {
+			return "", forbidden("session is scoped to project %s", sc.project)
+		}
+		return sc.project, nil
+	}
+	if asked == "" {
+		asked = c.config().DefaultProject
+	}
+	if asked == "" {
+		return "", fmt.Errorf("%w: no project given and no default_project configured", domain.ErrInvalid)
+	}
+	if _, ok := c.config().Projects[asked]; !ok {
+		return "", fmt.Errorf("%w: unknown project %q", domain.ErrInvalid, asked)
+	}
+	return asked, nil
 }
 
 // clk is the controller's clock; the wall clock for a Controller built
@@ -133,72 +132,88 @@ func (c *Controller) sessionBusy(id string) bool {
 	return c.super.Busy(id)
 }
 
-func (sc scope) identity() rpc.Whoami {
-	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Session: sc.session, Project: sc.project, Pool: sc.pool}
+func (c *Controller) whoami(_ context.Context, sc scope, _ struct{}) (any, error) {
+	return sc.identity(), nil
 }
 
-func forbidden(format string, args ...any) error { return controlapi.Forbidden(format, args...) }
-func requireAdmin(sc scope, what string) error   { return controlapi.RequireAdmin(sc.identity(), what) }
-
-func (c *Controller) requireGrant(sc scope, method, what string) error {
-	return c.api().RequireGrant(sc.identity(), method, what)
+// version is open to every caller: post-merge sessions check the deploy
+// with it.
+func (c *Controller) version(_ context.Context, _ scope, _ struct{}) (any, error) {
+	return rpc.VersionResult{Version: c.opt.Version, Commit: c.opt.Commit}, nil
 }
 
-func (c *Controller) project(sc scope, asked string) (string, error) {
-	return c.api().Project(sc.identity(), asked)
+func (c *Controller) deskConfig(_ context.Context, sc scope, _ struct{}) (any, error) {
+	if err := requireAdmin(sc, "desk config"); err != nil {
+		return nil, err
+	}
+	return c.config().Desk, nil
 }
 
-func (c *Controller) current(ctx context.Context, sc scope, id string) (string, error) {
-	return c.passAPI().Current(ctx, sc.identity(), id)
+func (c *Controller) shutdown(_ context.Context, sc scope, p rpc.ShutdownParams) (any, error) {
+	if err := requireAdmin(sc, "shutdown"); err != nil {
+		return nil, err
+	}
+	if p.All {
+		// Ending sessions takes a while; the caller waits for the socket to
+		// close rather than for this response.
+		go c.stopAll()
+		return struct{}{}, nil
+	}
+	// Let the response flush before sockets close.
+	time.AfterFunc(50*time.Millisecond, c.cancel)
+	return struct{}{}, nil
 }
 
-func (c *Controller) currentTicket(ctx context.Context, sc scope, id string) (domain.Ticket, error) {
-	return c.passAPI().CurrentTicket(ctx, sc.identity(), id)
+// finishTick publishes the last completed pass to system status subscribers.
+func (c *Controller) finishTick(start time.Time) {
+	status, first := c.ticks.Finish(c.now(), start)
+	if first != nil {
+		c.log.Info("first ticks", first...)
+	}
+	if c.events != nil {
+		c.events.Publish([]rpc.Event{{Kind: rpc.EventKindSystem, System: &status, Time: status.LastTick}})
+	}
 }
 
-func (c *Controller) heldClaim(ctx context.Context, sc scope, id string) (store.Claim, error) {
-	return c.passAPI().HeldClaim(ctx, sc.identity(), id)
+// systemStatus answers any caller, admin socket or session of any project
+// (#1292). rpc.SystemStatus holds only timings, counts and the names of
+// the fixed tick steps: no paths, tickets or tokens. A field that carries
+// anything else must be left out for a caller without the pool-list grant.
+func (c *Controller) systemStatus(_ context.Context, _ scope, _ struct{}) (any, error) {
+	return c.ticks.Snapshot(), nil
 }
 
-func (c *Controller) countClose(ctx context.Context, t domain.Ticket) {
-	c.passAPI().CountClose(ctx, t)
+// eventsSubscribe streams change events as events.event notifications
+// until the caller hangs up, the controller stops or the caller lags.
+func (c *Controller) eventsSubscribe(ctx context.Context, sc scope, p rpc.EventsSubscribeParams) (any, error) {
+	if err := requireAdmin(sc, "events subscribe"); err != nil {
+		return nil, err
+	}
+	if sc.peer == nil || sc.peer.conn == nil {
+		return nil, fmt.Errorf("%w: subscribe needs a socket connection", domain.ErrInvalid)
+	}
+	emit := func(ev rpc.Event) error { return sc.peer.conn.SendNotification(ctx, rpc.NotifyEvent, ev) }
+	return c.events.Subscribe(ctx, c.store, p, emit)
 }
 
-func (c *Controller) sessionInfo(ctx context.Context, id string) (rpc.SessionInfo, error) {
-	return c.api().SessionInfo(ctx, id)
+func (c *Controller) views() *ticketview.View {
+	return &ticketview.View{Store: c.store, Config: c.config, Now: c.now, Busy: c.sessionBusy, Current: c.currentWhoami, Log: c.log}
 }
 
-func (c *Controller) closeTicket(ctx context.Context, sc scope, p rpc.CloseParams) (any, error) {
-	return c.api().CloseTicket(ctx, sc.identity(), p)
+func (c *Controller) ticketGraph(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
+	return c.views().Graph(ctx, sc.identity(), p)
 }
 
-func (c *Controller) comment(ctx context.Context, sc scope, p rpc.CommentParams) (any, error) {
-	return c.api().Comment(ctx, sc.identity(), p)
+func (c *Controller) ticketTimeline(ctx context.Context, sc scope, p rpc.GraphParams) (any, error) {
+	return c.views().Timeline(ctx, sc.identity(), p)
 }
 
-func (c *Controller) release(ctx context.Context, sc scope, p rpc.ReleaseParams) (any, error) {
-	return c.api().Release(ctx, sc.identity(), p)
-}
-
-func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionListParams) (any, error) {
-	return c.api().SessionList(ctx, sc.identity(), p)
+func (c *Controller) ticketTrace(ctx context.Context, sc scope, p rpc.TraceParams) (any, error) {
+	return c.views().Trace(ctx, sc.identity(), p)
 }
 
 func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []domain.Ticket) ([]string, string, error) {
-	return c.api().RunLinks(ctx, run, steps)
-}
-
-func (c *Controller) finishTick(start time.Time) { c.passAPI().FinishTick(start) }
-
-// DefaultEventBuffer is the per-subscriber event buffer.
-const DefaultEventBuffer = controlapi.DefaultEventBuffer
-
-func (c *Controller) eventsSubscribe(ctx context.Context, sc scope, p rpc.EventsSubscribeParams) (any, error) {
-	var emit func(rpc.Event) error
-	if sc.peer != nil && sc.peer.conn != nil {
-		emit = func(ev rpc.Event) error { return sc.peer.conn.SendNotification(ctx, rpc.NotifyEvent, ev) }
-	}
-	return c.api().EventsSubscribe(ctx, sc.identity(), p, emit)
+	return c.views().RunLinks(ctx, run, steps)
 }
 
 func (c *Controller) upsert(ctx context.Context, sc scope, p rpc.UpsertParams) (any, error) {

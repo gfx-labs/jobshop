@@ -13,7 +13,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
@@ -107,10 +106,9 @@ func (c *Controller) runService() *runservice.Service {
 }
 
 func (c *Controller) liveRuns() *runservice.Live {
-	svc := c.hooks()
 	return &runservice.Live{
 		Service: c.runService(), Config: c.config, RunLinks: c.runLinks, HoldChat: c.holdChat,
-		FollowLiveLocked: svc.FollowLiveLocked, RepinRun: svc.RepinRun, ResumeHook: svc.ResumeHook, EscalatePool: c.escalatePool,
+		FollowLiveLocked: c.followLiveLocked, RepinRun: c.repinRun, ResumeHook: c.resumeHook, EscalatePool: c.escalatePool,
 	}
 }
 
@@ -271,9 +269,8 @@ func (h stepHost) Execute(ctx context.Context, a stepexec.Attempt) stepexec.Resu
 	c := h.c
 	a.Store = c.store
 	if a.Step.Type == domain.StepScript {
-		svc := c.hooks()
-		a.Engine = svc.Engine
-		scripts := runservice.Scripts{Store: c.store, FollowLive: svc.FollowLive, CurrentHooks: svc.CurrentHooks}
+		a.Engine = c.hookEngine()
+		scripts := runservice.Scripts{Store: c.store, FollowLive: c.followLive, CurrentHooks: c.liveHooks}
 		a.Inputs = func(ctx context.Context) (stepexec.ScriptInputs, error) {
 			return scripts.Inputs(ctx, a.Ticket, a.Fields)
 		}
@@ -287,11 +284,11 @@ type stepHost struct{ c *Controller }
 // Run runs a step command isolated as its pool says (#810): the pool's
 // sandbox, user and cgroup, as its sessions get.
 func (h stepHost) Run(ctx context.Context, cmd stepexec.Cmd) (proc.Exit, error) {
-	ic := hooksvc.Command{Argv: cmd.Argv, Dir: cmd.Dir, Own: cmd.Own, Env: cmd.Env, Name: "step", Cfg: cmd.Cfg, Stdout: cmd.Stdout, Stderr: cmd.Stderr}
-	if hooksvc.Isolates(cmd.Cfg, cmd.Pool) {
+	ic := isolatedCommand{Argv: cmd.Argv, Dir: cmd.Dir, Own: cmd.Own, Env: cmd.Env, Name: "step", Cfg: cmd.Cfg, Stdout: cmd.Stdout, Stderr: cmd.Stderr}
+	if isolates(cmd.Cfg, cmd.Pool) {
 		ic.Pool = cmd.Pool
 	}
-	return h.c.hooks().RunIsolated(ctx, ic)
+	return h.c.runIsolated(ctx, ic)
 }
 
 func (h stepHost) Worktree(repo, ref, dir, reason, what string) error {

@@ -1,4 +1,4 @@
-package hooksvc
+package control
 
 import (
 	"cmp"
@@ -18,23 +18,32 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
+// hookHost adapts the controller as hooks.Host for durable callbacks.
+type hookHost struct{ c *Controller }
+
+// CurrentHooks returns the programs and configuration from the same reload.
+func (h hookHost) CurrentHooks() *hooks.Runtime { return h.c.liveHooks() }
+
 // AdmitHook rechecks a queued invocation before the engine runs any code.
-func (s *Service) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hooks.Invocation) (string, error) {
-	if !hooks.ReadSetCurrent(ctx, s.tickets, in.ReadSet) {
+func (h hookHost) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hooks.Invocation) (string, error) {
+	c := h.c
+	if !hooks.ReadSetCurrent(ctx, c.store, in.ReadSet) {
 		return "superseded", nil
 	}
 	if in.Trigger == "" {
-		run, fields, err := s.loadRun(ctx, in.Run)
+		run, fields, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return "", err
 		}
 		// A reload since the invocation was queued: move the run to the
 		// live callbacks first. That changes the run, so this invocation
 		// is superseded and the next drain queues it again.
-		moved, _, err := s.FollowLive(ctx, run, fields)
+		moved, _, err := c.followLive(ctx, run, fields)
 		if err != nil {
 			return "", err
 		}
@@ -56,7 +65,7 @@ func (s *Service) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hook
 		// evalScan admitted the finding; max_open is checked again on commit.
 		return "", nil
 	}
-	st, err := s.deps.Eval(ctx, runtime.Config, in.Trigger, tr)
+	st, err := c.triggerEngine().Eval(ctx, runtime.Config, in.Trigger, tr)
 	if err != nil {
 		return "", err
 	}
@@ -66,57 +75,65 @@ func (s *Service) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hook
 	return "", nil
 }
 
-// Resolve intake and titles before taking runMu. The controller chooses
-// the scope and prepares child runs exactly as for an explicit run start.
-func (s *Service) prepareRuns(ctx context.Context, cfg *config.Config, in hooks.Invocation) (map[int]hooks.PreparedRun, error) {
+// prepareHookRuns resolves intake and titles before taking runMu. The
+// controller chooses the scope and prepares child runs exactly as for an
+// explicit run start.
+func (h hookHost) prepareHookRuns(ctx context.Context, cfg *config.Config, in hooks.Invocation) (map[int]hooks.PreparedRun, error) {
+	c := h.c
 	plans := map[int]hooks.PreparedRun{}
-	var automation *domain.RunAutomation
+	var auto *domain.RunAutomation
 	if in.Trigger == "" {
-		_, fields, err := s.loadRun(ctx, in.Run)
+		_, fields, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return nil, err
 		}
-		automation = fields.Automation
+		auto = fields.Automation
 	}
+	runs := c.runService()
 	for i, action := range in.Actions {
 		if action.Kind != "start_run" {
 			continue
 		}
-		workflow, vars, err := hooks.ResolveStart(cfg, in, automation, action)
+		wf, vars, err := hooks.ResolveStart(cfg, in, auto, action)
 		if err != nil {
 			return nil, err
 		}
-		start := Start{Admin: in.Run == "", Workflow: workflow, Key: action.Key, Title: action.Title, Inputs: action.Inputs, Vars: vars}
+		sc := scope{admin: in.Run == "", actor: "automation"}
 		if in.RunInput != nil {
-			start.Project = in.RunInput.Project
+			sc.project = in.RunInput.Project
 		}
-		plans[i], err = s.deps.PrepareRun(ctx, cfg, start)
+		p := rpc.RunStartParams{Workflow: wf, Key: action.Key, Title: action.Title, Inputs: action.Inputs, Vars: vars}
+		plan, err := runs.PrepareRun(ctx, cfg, sc.identity(), p)
 		if err != nil {
 			return nil, err
 		}
+		plans[i] = hooks.PreparedRun{Workflow: p.Workflow, Key: p.Key, Build: func(extra map[string]any) (store.Graph, error) {
+			return runs.BuildRun(cfg, plan, extra, "")
+		}}
 	}
 	return plans, nil
 }
 
 // CommitHook holds the run lock from the final configuration check through
 // planning, journaling and applying the graph.
-func (s *Service) CommitHook(ctx context.Context, runtime *hooks.Runtime, key string, in hooks.Invocation, journal hooks.JournalPlan) (hooks.Invocation, error) {
-	if !hooks.ReadSetCurrent(ctx, s.tickets, in.ReadSet) {
+func (h hookHost) CommitHook(ctx context.Context, runtime *hooks.Runtime, key string, in hooks.Invocation, journal hooks.JournalPlan) (hooks.Invocation, error) {
+	c := h.c
+	if !hooks.ReadSetCurrent(ctx, c.store, in.ReadSet) {
 		return in, domain.ErrConflict
 	}
-	if s.CurrentHooks() != runtime {
+	if c.liveHooks() != runtime {
 		return in, fmt.Errorf("%w: hook configuration changed", domain.ErrConflict)
 	}
-	plans, err := s.prepareRuns(ctx, runtime.Config, in)
+	plans, err := h.prepareHookRuns(ctx, runtime.Config, in)
 	if err != nil {
 		return in, err
 	}
-	s.deps.RunMu.Lock()
-	defer s.deps.RunMu.Unlock()
-	if s.CurrentHooks() != runtime {
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
+	if c.liveHooks() != runtime {
 		return in, fmt.Errorf("%w: hook configuration changed", domain.ErrConflict)
 	}
-	graph, err := (hooks.Planner{Store: s.tickets, Runs: plans, OpenCount: s.deps.OpenCount}).Plan(ctx, runtime, key, in)
+	graph, err := (hooks.Planner{Store: c.store, Runs: plans, OpenCount: c.triggerEngine().OpenCount}).Plan(ctx, runtime, key, in)
 	if err != nil {
 		return in, err
 	}
@@ -125,34 +142,35 @@ func (s *Service) CommitHook(ctx context.Context, runtime *hooks.Runtime, key st
 		in.Targets = append(in.Targets, ticket.ID)
 	}
 	for _, plan := range plans {
-		if existing, err := store.OpenRun(ctx, s.tickets, plan.Workflow, plan.Key); err == nil && !slices.Contains(in.Targets, existing.ID) {
+		if existing, err := store.OpenRun(ctx, c.store, plan.Workflow, plan.Key); err == nil && !slices.Contains(in.Targets, existing.ID) {
 			in.Targets = append(in.Targets, existing.ID)
 		}
 	}
 	if err := journal(in); err != nil {
 		return in, err
 	}
-	return in, s.applyPlannedHook(ctx, key, in)
+	return in, h.applyPlannedHook(ctx, key, in)
 }
 
 // ApplyHookPlan replays a journaled graph without rerunning its handler.
-func (s *Service) ApplyHookPlan(ctx context.Context, key string, in hooks.Invocation) error {
-	s.deps.RunMu.Lock()
-	defer s.deps.RunMu.Unlock()
-	return s.applyPlannedHook(ctx, key, in)
+func (h hookHost) ApplyHookPlan(ctx context.Context, key string, in hooks.Invocation) error {
+	h.c.runMu.Lock()
+	defer h.c.runMu.Unlock()
+	return h.applyPlannedHook(ctx, key, in)
 }
 
 // HookFailed stops a running workflow or records the failure on its ticket.
-func (s *Service) HookFailed(ctx context.Context, key string, in hooks.Invocation) {
+func (h hookHost) HookFailed(ctx context.Context, key string, in hooks.Invocation) {
+	c := h.c
 	if in.Run == "" {
 		return
 	}
 	comment := "Automation invocation " + key + " failed: " + in.Error
-	s.deps.RunMu.Lock()
-	stopped := s.stopFailedRun(ctx, in.Run, in.Error, comment)
-	s.deps.RunMu.Unlock()
+	c.runMu.Lock()
+	stopped := h.stopFailedRun(ctx, in.Run, in.Error, comment)
+	c.runMu.Unlock()
 	if !stopped {
-		_, _ = store.AddComment(ctx, s.tickets, "controller", in.Run, comment)
+		_, _ = store.AddComment(ctx, c.store, "controller", in.Run, comment)
 	}
 }
 
@@ -161,26 +179,28 @@ func (s *Service) HookFailed(ctx context.Context, key string, in hooks.Invocatio
 // escalation round named for the hook error, so a failure after a resume
 // files a fresh escalation (#1246). The caller holds runMu. It reports
 // whether the comment was written.
-func (s *Service) stopFailedRun(ctx context.Context, id, hookErr, comment string) bool {
-	t, f, err := s.loadRun(ctx, id)
+func (h hookHost) stopFailedRun(ctx context.Context, id, hookErr, comment string) bool {
+	c := h.c
+	t, f, err := c.loadRun(ctx, id)
 	if err != nil || t.Status == domain.StatusClosed || f.State != domain.RunRunning {
 		return false
 	}
 	f.State = domain.RunNeedsHuman
 	f.Escalations++
 	f.HookError = cmp.Or(hookErr, "unknown error")
-	nt, err := s.deps.WriteRunFields(ctx, "controller", t, f, comment)
+	nt, err := c.writeRunFields(ctx, "controller", t, f, comment)
 	if err != nil {
 		return false
 	}
-	s.deps.RecordRunFinding(ctx, nt, f)
+	c.recordRunFinding(ctx, nt, f)
 	// A run wait reads the state: wake the waits on this run (#679).
-	s.deps.WakeRun(t.ID)
+	c.waits.Subjects(workflow.RunSubject(t.ID))
 	return true
 }
 
 // HookApplied notifies the scheduler and waiters after a successful commit.
-func (s *Service) HookApplied(ctx context.Context, in hooks.Invocation) {
+func (h hookHost) HookApplied(ctx context.Context, in hooks.Invocation) {
+	c := h.c
 	// New tickets are the only readiness change a callback makes (edges
 	// only join new steps to existing ones). Command and http steps start
 	// and sessions are sized in the pass, so ask for one now instead of
@@ -188,30 +208,31 @@ func (s *Service) HookApplied(ctx context.Context, in hooks.Invocation) {
 	// created nothing asks for nothing: a run with nothing due applies no
 	// invocation, so a pass cannot cause the next one.
 	if in.Plan != nil && len(in.Plan.Tickets) > 0 {
-		s.deps.WakePass()
+		c.wakePass()
 	}
 	if in.Run == "" {
 		return
 	}
-	s.deps.WakeRun(in.Run)
-	if run, err := s.tickets.Get(ctx, in.Run); err == nil && run.Status == domain.StatusClosed {
-		s.deps.RemoveRunDir(run.ID)
+	c.waits.Subjects(workflow.RunSubject(in.Run))
+	if run, err := c.store.Get(ctx, in.Run); err == nil && run.Status == domain.StatusClosed {
+		c.removeRunDir(run.ID)
 	}
-	s.deps.RunChanged(ctx, in.Run)
+	c.runChanged(ctx, in.Run)
 }
 
 // GitHubClient serves the github built-in: the shared client of the GitHub
 // identity covering repo. An empty repo takes the first github-token
 // identity, since an App token needs an owner. There is no fallback to the
 // gh CLI.
-func (s *Service) GitHubClient(_ context.Context, repo string) (*github.Client, error) {
-	cfg := s.CurrentHooks().Config
+func (h hookHost) GitHubClient(_ context.Context, repo string) (*github.Client, error) {
+	c := h.c
+	cfg := c.liveHooks().Config
 	if repo != "" {
-		return s.deps.GitHubForRepo(cfg, "", repo)
+		return c.githubForRepo(cfg, "", repo)
 	}
 	for _, n := range cfg.IdentityNames() {
 		if id := cfg.Identities[n]; id.Kind == config.IdentityGitHubToken {
-			return s.deps.GitHubFor(n, id, ""), nil
+			return c.githubFor(n, id, ""), nil
 		}
 	}
 	return nil, errors.New("no github-token identity answers a call without repo; pass repo=")
@@ -219,8 +240,9 @@ func (s *Service) GitHubClient(_ context.Context, repo string) (*github.Client, 
 
 // LinearClient serves the linear built-in: the shared client of the Linear
 // identity covering team. An empty team takes the only Linear identity.
-func (s *Service) LinearClient(_ context.Context, team string) (*linear.Client, error) {
-	cfg := s.CurrentHooks().Config
+func (h hookHost) LinearClient(_ context.Context, team string) (*linear.Client, error) {
+	c := h.c
+	cfg := c.liveHooks().Config
 	var names []string
 	for _, n := range cfg.IdentityNames() {
 		id := cfg.Identities[n]
@@ -236,35 +258,36 @@ func (s *Service) LinearClient(_ context.Context, team string) (*linear.Client, 
 	case team == "" && len(names) > 1:
 		return nil, fmt.Errorf("%d Linear identities; pass team=", len(names))
 	}
-	return s.deps.LinearFor(cfg, names[0]), nil
+	return c.linearFor(cfg, names[0]), nil
 }
 
-func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Invocation) error {
-	var automation *domain.RunAutomation
+func (h hookHost) applyPlannedHook(ctx context.Context, key string, in hooks.Invocation) error {
+	c := h.c
+	var auto *domain.RunAutomation
 	switch {
 	case in.Run != "":
-		run, f, err := s.loadRun(ctx, in.Run)
+		run, f, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return err
 		}
-		automation = f.Automation
+		auto = f.Automation
 		if err := hooks.CheckRunScope(f.Automation); err != nil {
 			return err
 		}
-		if slices.Contains(automation.Applied, key) {
+		if slices.Contains(auto.Applied, key) {
 			return nil
 		}
 		// A reload since the plan was journaled: a run that follows the
 		// live callbacks moves to them first. The move changes the run, so
 		// this plan is superseded and its callback runs again under them.
-		if moved, _, err := s.FollowLiveLocked(ctx, run, f); err != nil {
+		if moved, _, err := c.followLiveLocked(ctx, run, f); err != nil {
 			return err
 		} else if moved.Revision != run.Revision {
 			return fmt.Errorf("%w: run moved to the live callbacks", domain.ErrConflict)
 		}
 	case len(in.Plan.Tickets) > 0:
 		// Stable IDs were journaled before Apply. The graph is all-or-nothing.
-		if _, err := s.tickets.Get(ctx, in.Plan.Tickets[0].ID); err == nil {
+		if _, err := c.store.Get(ctx, in.Plan.Tickets[0].ID); err == nil {
 			return nil
 		} else if !errors.Is(err, domain.ErrNotFound) {
 			return err
@@ -273,7 +296,7 @@ func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Inv
 		// A comment-only plan has no ticket to find: look for its first
 		// comment by this invocation's actor.
 		first := in.Plan.Comments[0]
-		comments, err := store.Comments(ctx, s.tickets, first.TicketID)
+		comments, err := store.Comments(ctx, c.store, first.TicketID)
 		if err != nil {
 			return err
 		}
@@ -283,10 +306,10 @@ func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Inv
 			}
 		}
 	}
-	if err := s.CurrentHooks().CheckPlan(ctx, s.tickets, in, automation); err != nil {
+	if err := c.liveHooks().CheckPlan(ctx, c.store, in, auto); err != nil {
 		return err
 	}
-	_, err := s.tickets.Apply(ctx, "automation:"+key, *in.Plan)
+	_, err := c.store.Apply(ctx, "automation:"+key, *in.Plan)
 	if err != nil {
 		return fmt.Errorf("apply hook actions: %w", err)
 	}
@@ -299,9 +322,10 @@ func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Inv
 // workflow names map to its pack instance's prefixed names, as
 // create_ticket and start_run resolve them, so an instance reads its own
 // pools (#1221).
-func (s *Service) ReadTickets(ctx context.Context, owner string, q automation.TicketQuery) ([]any, error) {
+func (h hookHost) ReadTickets(ctx context.Context, owner string, q automation.TicketQuery) ([]any, error) {
+	c := h.c
 	if owner != "" {
-		cfg := s.CurrentHooks().Config
+		cfg := c.liveHooks().Config
 		q.Pool = cfg.HookReadName(owner, "pool", q.Pool)
 		q.Workflow = cfg.HookReadName(owner, "workflow", q.Workflow)
 	}
@@ -317,7 +341,7 @@ func (s *Service) ReadTickets(ctx context.Context, owner string, q automation.Ti
 		pack, key, _ := strings.Cut(k, ".")
 		f.Meta = append(f.Meta, store.MetaMatch{Pack: pack, Key: key, Value: q.Meta[k]})
 	}
-	ts, err := s.tickets.List(ctx, f)
+	ts, err := c.store.List(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +364,7 @@ func (s *Service) ReadTickets(ctx context.Context, owner string, q automation.Ti
 	for i, t := range ts {
 		ids[i] = t.ID
 	}
-	byTicket, err := s.tickets.CommentsFor(ctx, ids)
+	byTicket, err := c.store.CommentsFor(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

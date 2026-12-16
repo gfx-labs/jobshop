@@ -2,12 +2,13 @@ package control
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/artifacts"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
@@ -26,11 +27,8 @@ func newTicketService(c *Controller) *ticketservice.Service {
 		Store: c.store, Config: c.config, Root: c.root, Clock: c.clk(), Started: c.started,
 		Log: c.log, Metrics: c.metrics, Queue: c.queue(),
 		GitHubApp: c.githubApp, LinearClient: c.linearClientIn, AskedHuman: c.askedHuman,
-		// Hooks and the tracker both depend on this service during construction.
-		RunHooks: func(ctx context.Context, cfg *config.Config, ev hooks.GuardEvent) hooks.Answer {
-			return c.hooks().Run(ctx, cfg, ev)
-		},
-		EnqueueHooks: func(ctx context.Context, rows []domain.InboxItem) error { return c.hooks().EnqueueEvents(ctx, rows) },
+		RunHooks:     c.runHooks,
+		EnqueueHooks: c.enqueueHookEvents,
 		Events:       func(rows []domain.InboxItem) { c.triggerEngine().Events(rows) },
 		Threads:      c.threadEngine,
 		DeliverThread: func(ctx context.Context, th threads.Thread, cs []threads.Comment, fs []*threads.Follower, now time.Time, window time.Duration) error {
@@ -119,41 +117,185 @@ func (h queueHost) SpoolPath() string                { return h.c.config().Inges
 func (h queueHost) WakeWaits(its []domain.InboxItem) { h.c.waits.Items(its) }
 func (h queueHost) Drained(its []domain.InboxItem)   { h.c.linearSvc().Delivered(its) }
 
-func (c *Controller) artifacts(sc scope) artifacts.Service {
-	return artifacts.Service{
-		Root: c.root, Store: c.store, Config: c.config, Actor: sc.actor, Project: sc.project, Pool: sc.pool, Session: sc.session, Admin: sc.admin,
-		CurrentTicket:  func(ctx context.Context, id string) (domain.Ticket, error) { return c.currentTicket(ctx, sc, id) },
-		RedactFile:     func(path string) (bool, error) { return ticketservice.RedactFile(c.redactor(nil), path) },
-		RecordRedacted: func(id string) { c.tickets().RecordRedacted(sc.actor, "artifact", id) },
-		RedactWrite:    func(id string, texts ...*string) { c.redactWrite(sc, "artifact", id, texts...) }, SetPackMeta: c.tickets().SetPackMeta,
+func (c *Controller) ticketCreate(ctx context.Context, sc scope, p rpc.CreateParams) (any, error) {
+	proj, err := c.project(sc, p.Project)
+	if err != nil {
+		return nil, err
 	}
-}
-
-func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.ArtifactDeliverParams) (any, error) {
-	return c.artifacts(sc).Deliver(ctx, p)
-}
-
-func (c *Controller) artifactList(ctx context.Context, sc scope, p rpc.ArtifactListParams) (any, error) {
-	return c.artifacts(sc).List(ctx, p)
-}
-
-func (c *Controller) artifactShow(ctx context.Context, sc scope, p rpc.IDParams) (any, error) {
-	return c.artifacts(sc).Show(ctx, p)
-}
-
-func (c *Controller) artifactAck(ctx context.Context, sc scope, p rpc.ArtifactAckParams) (any, error) {
-	return c.artifacts(sc).Ack(ctx, p)
-}
-
-// pruneArtifacts deletes attachments of artifacts acked longer than
-// artifacts.retention ago and marks their files pruned. The ticket stays.
-func (c *Controller) pruneArtifacts(ctx context.Context, cfg *config.Config) {
-	now := c.now()
-	if !c.cleanup.ArtifactsDue(now) {
-		return
+	ticket, err := p.NewTicket(proj)
+	if err != nil {
+		return nil, err
 	}
-	n, err := c.artifacts(scope{}).PruneBefore(ctx, now.Add(-cfg.Artifacts.RetentionDuration()))
-	c.logPrune(ctx, "artifact prune", "artifacts pruned", "artifacts", int64(n), err)
+	var holder *string
+	if ticket.Holder != "" {
+		holder = &ticket.Holder
+	}
+	if err := c.checkTicketWrite(ctx, sc, holder, p.Force, ticket.Meta); err != nil {
+		return nil, err
+	}
+	// A session's follow-up task with no pool would never be claimed (#244);
+	// it goes to the creator's pool, which can reroute it.
+	if ticket.Kind == domain.KindTask && ticket.Pool == "" && !sc.admin {
+		ticket.Pool = sc.pool
+	}
+	if ticket.Kind == domain.KindMessage {
+		// A message's sender is the caller; sessions cannot speak for others.
+		var f domain.MessageFields
+		if len(ticket.Fields) > 0 {
+			if err := json.Unmarshal(ticket.Fields, &f); err != nil {
+				return nil, fmt.Errorf("%w: message fields: %w", domain.ErrInvalid, err)
+			}
+		}
+		if !sc.admin || f.From == "" {
+			f.From = sc.actor
+		}
+		if f.Interrupt {
+			if err := c.checkInterrupt(ctx, f.To); err != nil {
+				return nil, err
+			}
+		}
+		if ticket.Fields, err = json.Marshal(f); err != nil {
+			return nil, err
+		}
+	}
+	return store.Create(ctx, c.store, sc.actor, ticket)
+}
+
+func (c *Controller) ticketShow(ctx context.Context, sc scope, p rpc.IDParams) (any, error) {
+	t, err := c.currentTicket(ctx, sc, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	th, err := c.store.Thread(ctx, t.ID, store.AllParts)
+	if err != nil {
+		return nil, err
+	}
+	return rpc.ShowResult{Ticket: t, Edges: th.Edges, Comments: th.Comments, History: th.History}, nil
+}
+
+// ticketList limits session queries to the socket project.
+func (c *Controller) ticketList(ctx context.Context, sc scope, p rpc.ListParams) (any, error) {
+	if !sc.admin {
+		p.Project = sc.project
+	}
+	if p.Orphaned {
+		return c.orphaned(ctx, c.config(), p.Project, p.Limit)
+	}
+	f, err := p.Filter()
+	if err != nil {
+		return nil, err
+	}
+	if p.Report != "" {
+		f.MetaPack, f.MetaKey, f.MetaValue = conversation.ReportPack, "state", p.Report
+	}
+	return c.store.List(ctx, f)
+}
+
+func (c *Controller) ready(ctx context.Context, sc scope, p rpc.ReadyParams) (any, error) {
+	proj, err := c.project(sc, p.Project)
+	if err != nil {
+		return nil, err
+	}
+	return c.store.List(ctx, store.Filter{Project: proj, Pool: p.Pool, Ready: true, Limit: p.Limit})
+}
+
+func (c *Controller) checkTicketWrite(ctx context.Context, sc scope, holder *string, force bool, meta json.RawMessage) error {
+	// An explicit empty holder on update clears the assignment and needs admin too.
+	if holder != nil {
+		if err := requireAdmin(sc, "assigning"); err != nil {
+			return err
+		}
+		if err := c.checkAssign(ctx, *holder, force); err != nil {
+			return err
+		}
+	}
+	return rpc.CheckMetaPacks(c.config(), meta)
+}
+
+func (c *Controller) ticketUpdate(ctx context.Context, sc scope, p rpc.UpdateParams) (any, error) {
+	if err := c.checkTicketWrite(ctx, sc, p.Holder, p.Force, p.Meta); err != nil {
+		return nil, err
+	}
+	id, err := c.current(ctx, sc, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !sc.admin && len(p.Fields) > 0 {
+		if p.IfRevision, err = c.checkCommandSpec(ctx, id, p); err != nil {
+			return nil, err
+		}
+	}
+	return c.store.Update(ctx, sc.actor, id, p.Update())
+}
+
+// checkCommandSpec refuses a session's fields update that adds, replaces
+// or removes a step's command definition: what a command step runs was
+// accepted from a callback, and a session may edit data, not that. It
+// returns the revision the update must apply to, so the check and the
+// write see the same ticket.
+func (c *Controller) checkCommandSpec(ctx context.Context, id string, p rpc.UpdateParams) (int64, error) {
+	ifRevision := p.IfRevision
+	ticket, err := c.store.Get(ctx, id)
+	if err != nil || ticket.Kind != domain.KindStep {
+		return ifRevision, err
+	}
+	changed, err := p.ChangesCommand(ticket)
+	if err != nil {
+		return ifRevision, err
+	}
+	if changed {
+		return ifRevision, forbidden("changing command definitions needs the admin socket")
+	}
+	if ifRevision == 0 {
+		ifRevision = ticket.Revision
+	}
+	return ifRevision, nil
+}
+
+func (c *Controller) ticketReopen(ctx context.Context, sc scope, p rpc.IDParams) (any, error) {
+	if err := requireAdmin(sc, "reopen"); err != nil {
+		return nil, err
+	}
+	return store.Reopen(ctx, c.store, sc.actor, p.ID)
+}
+
+// comment redacts a comment before storing it and checking for PR links.
+func (c *Controller) comment(ctx context.Context, sc scope, p rpc.CommentParams) (any, error) {
+	id, err := c.current(ctx, sc, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	c.redactWrite(sc, "comment on", id, &p.Body)
+	cm, err := store.AddComment(ctx, c.store, sc.actor, id, p.Body)
+	if err != nil {
+		return nil, err
+	}
+	if t, gerr := c.store.Get(ctx, id); gerr == nil {
+		c.notePRRecorded(ctx, t, p.Body) // JOB-219
+	}
+	return cm, nil
+}
+
+func (c *Controller) edgeAdd(ctx context.Context, sc scope, p rpc.EdgeParams) (any, error) {
+	return struct{}{}, store.AddEdge(ctx, c.store, sc.actor, domain.Edge{From: p.From, To: p.To, Kind: p.Kind})
+}
+
+func (c *Controller) edgeRemove(ctx context.Context, sc scope, p rpc.EdgeParams) (any, error) {
+	return struct{}{}, store.RemoveEdge(ctx, c.store, sc.actor, domain.Edge{From: p.From, To: p.To, Kind: p.Kind})
+}
+
+func (c *Controller) labelAdd(ctx context.Context, sc scope, p rpc.LabelParams) (any, error) {
+	if err := store.AddLabel(ctx, c.store, sc.actor, p.ID, p.Label); err != nil {
+		return nil, err
+	}
+	if p.Label == triggers.NeedsHumanLabel {
+		c.holdChat(ctx, p.ID)
+	}
+	return struct{}{}, nil
+}
+
+func (c *Controller) labelRemove(ctx context.Context, sc scope, p rpc.LabelParams) (any, error) {
+	return struct{}{}, store.RemoveLabel(ctx, c.store, sc.actor, p.ID, p.Label)
 }
 
 func countedSessions(open []domain.Ticket) int { return scaleplan.Counted(open) }

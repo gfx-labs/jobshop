@@ -132,8 +132,6 @@ func owners() []Owner {
 		{Pkg: "./pkg/conversation/question", Target: "stay (question ticket content, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 
 		// orchestration
-		{Pkg: "./pkg/orchestration/controlapi", Target: "orchestration/controlapi", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/hooksvc", Target: "orchestration/hooksvc", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/knowledgesvc", Target: "orchestration/knowledgesvc", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/poolservice", Target: "orchestration/poolservice", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/runservice", Target: "orchestration/runservice", Family: "orchestration", Child: "-"},
@@ -150,13 +148,10 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/offpass", Target: "orchestration/offpass", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/scaleplan", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/slotprovider", Target: "stay", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/status", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/stepexec", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/threads", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/triggers", Target: "stay", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/prcheck", Target: "orchestration/prcheck", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/sessionrun", Target: "orchestration/sessionrun", Family: "orchestration", Child: "#1454"},
-		{Pkg: "./pkg/orchestration/artifacts", Target: "orchestration/artifacts", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/eventstream", Target: "orchestration/eventstream", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ticketview", Target: "orchestration/ticketview", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/tickprobe", Target: "orchestration/tickprobe", Family: "orchestration", Child: "#1454"},

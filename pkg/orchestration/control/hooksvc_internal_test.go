@@ -1,10 +1,8 @@
-package hooksvc_test
+package control
 
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,22 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
-
-func hookSignature(secret, body []byte) string {
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
-}
 
 func TestHookURLConfiguration(t *testing.T) {
 	t.Parallel()
@@ -49,11 +42,11 @@ func TestHookURLConfiguration(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	svc := hooksvc.New(nil, hooksvc.Deps{Dir: dir, Log: testutil.DiscardLog()})
 	cfg := &config.Config{
 		Hooks: []config.Hook{{On: config.HookAction, URL: srv.URL, SecretFile: config.SecretPath("sec")}},
 	}
-	got := svc.Run(t.Context(), cfg, hooks.GuardEvent{On: config.HookAction, Action: "push"})
+	c := fixtureController(t, config.Root{Dir: dir}, cfg, nil, nil)
+	got := c.runHooks(t.Context(), cfg, hooks.GuardEvent{On: config.HookAction, Action: "push"})
 	assert.Equal(t, hooks.Answer{Decision: domain.GuardDeny, Reason: "remote says no"}, got)
 }
 
@@ -78,12 +71,12 @@ hooks:
     command: 'if cat %s >/dev/null 2>&1; then r=read; else r=hidden; fi; echo "{\"decision\":\"deny\",\"reason\":\"$r\"}"'
 `, dir, "[/nix/store, /etc, /run/current-system, /bin, /usr/bin, /lib, /lib64, /usr/lib, /usr/lib64]", secret)
 	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfgYAML)
-	cfg, err := config.Load(config.Root{Dir: dir})
-	require.NoError(t, err)
-	svc := hooksvc.New(nil, hooksvc.Deps{Dir: dir, Log: testutil.DiscardLog(), Exe: os.Executable})
+	root := config.Root{Dir: dir}
+	cfg := loadConfig(t, root)
+	c := fixtureController(t, root, cfg, nil, nil)
 
 	run := func(pool string) hooks.Answer {
-		return svc.Run(context.Background(), cfg, hooks.GuardEvent{On: config.HookAction, Action: "push", Pool: pool})
+		return c.runHooks(context.Background(), cfg, hooks.GuardEvent{On: config.HookAction, Action: "push", Pool: pool})
 	}
 	assert.Equal(t, "hidden", run("dev").Reason, "sandboxed hook cannot read the secret")
 	assert.Equal(t, "read", run("").Reason, "no pool: unsandboxed, reads it")
@@ -144,15 +137,16 @@ func pendingHookInvocations(t *testing.T, s store.Store) []hooks.Invocation {
 
 func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 	t.Parallel()
-	st, clk := sqlitetest.Open(t)
+	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	c := fixtureController(t, config.Root{Dir: t.TempDir()}, &config.Config{}, clk, nil)
+	s := &hookChildReads{Store: c.store}
+	c.store = s
 	ctx := t.Context()
-	s := &hookChildReads{Store: st}
-	svc := hooksvc.New(s, hooksvc.Deps{Log: testutil.DiscardLog(), Now: clk.Now})
 
 	var runs []domain.Ticket
 	var expectedFirst, expectedSecond, note domain.Ticket
 	for i := range 34 {
-		clk.Advance(time.Second)
+		clk.advance(time.Second)
 		run := hookFixtureTicket(t, s, domain.KindRun, "", domain.RunFields{
 			State: domain.RunRunning, Workflow: "w", Key: fmt.Sprint(i),
 			Automation: &domain.RunAutomation{Digest: "digest", Version: 1, OnStepCompleted: "complete"},
@@ -173,7 +167,7 @@ func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 			note = hookFixtureTicket(t, s, domain.KindTask, run.ID, nil)
 		}
 	}
-	require.NoError(t, svc.EnqueueRuns(ctx))
+	require.NoError(t, c.enqueueHookRuns(ctx))
 	assert.Equal(t, []int{32, 2}, s.batches)
 	assert.Empty(t, s.points)
 	hs := pendingHookInvocations(t, s)
@@ -188,35 +182,109 @@ func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 	require.Len(t, first.RunInput.Steps, 2)
 	assert.Equal(t, expectedFirst.ID, first.RunInput.Steps[0].TicketID)
 	assert.Equal(t, expectedSecond.ID, first.RunInput.Steps[1].TicketID)
-	require.NoError(t, svc.EnqueueRuns(ctx))
+	require.NoError(t, c.enqueueHookRuns(ctx))
 	assert.Len(t, pendingHookInvocations(t, s), 2, "repeat offers retain the same keys")
 
 	title := "changed after snapshot"
 	_, err := s.Update(ctx, "controller", note.ID, store.Update{Title: &title})
 	require.NoError(t, err)
-	state, err := svc.AdmitHook(ctx, nil, first)
+	state, err := hookHost{c}.AdmitHook(ctx, nil, first)
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", state, "a changed non-step child also invalidates the snapshot")
 }
 
 func TestEnqueueRunHookBatchFailurePreservesOffers(t *testing.T) {
 	t.Parallel()
-	st, clk := sqlitetest.Open(t)
-	s := &hookChildReads{Store: st, batchFails: true}
-	svc := hooksvc.New(s, hooksvc.Deps{Log: testutil.DiscardLog(), Now: clk.Now})
+	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	c := fixtureController(t, config.Root{Dir: t.TempDir()}, &config.Config{}, clk, nil)
+	s := &hookChildReads{Store: c.store, batchFails: true}
+	c.store = s
 	var runs []domain.Ticket
 	for i := range 3 {
-		clk.Advance(time.Second)
+		clk.advance(time.Second)
 		runs = append(runs, hookFixtureTicket(t, s, domain.KindRun, "", domain.RunFields{
 			State: domain.RunRunning, Workflow: "w", Key: fmt.Sprint(i),
 			Automation: &domain.RunAutomation{Digest: "digest", OnStart: "start"},
 		}))
 	}
 	s.pointFailure = runs[1].ID
-	require.ErrorIs(t, svc.EnqueueRuns(t.Context()), errHookChildRead)
+	require.ErrorIs(t, c.enqueueHookRuns(t.Context()), errHookChildRead)
 	assert.Equal(t, []int{3}, s.batches)
 	assert.Equal(t, []string{runs[0].ID, runs[1].ID}, s.points)
 	hs := pendingHookInvocations(t, s)
 	require.Len(t, hs, 1)
 	assert.Equal(t, runs[0].ID, hs[0].Run)
+}
+
+func TestHookAppliedWakesPassOnlyForNewSteps(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := fixtureController(t, config.Root{Dir: dir}, &config.Config{}, nil, nil)
+	c.offWake = make(chan struct{}, 1)
+	ctx := t.Context()
+
+	openRun := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "open", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
+	closedRun := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "closed", Fields: json.RawMessage(`{"workflow":"w","state":"done"}`)})
+	mustClose(t, c, "controller", closedRun.ID, "done")
+
+	openDir := stepexec.RunDir(dir, openRun.ID)
+	closedDir := stepexec.RunDir(dir, closedRun.ID)
+	require.NoError(t, os.MkdirAll(openDir, 0o700))
+	require.NoError(t, os.MkdirAll(closedDir, 0o700))
+
+	hookHost{c}.HookApplied(ctx, hooks.Invocation{})
+	hookHost{c}.HookApplied(ctx, hooks.Invocation{Run: openRun.ID, Plan: &store.Graph{}})
+	assert.Empty(t, c.offWake, "no new tickets asks for no pass")
+	assert.DirExists(t, openDir, "open run keeps run dir")
+	pending := c.waits.Take()
+	assert.False(t, pending.All)
+	assert.True(t, pending.Subjects[workflow.RunSubject(openRun.ID)])
+
+	hookHost{c}.HookApplied(ctx, hooks.Invocation{Run: closedRun.ID, Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}})
+	assert.Len(t, c.offWake, 1, "new tickets ask for a pass")
+	assert.NoDirExists(t, closedDir, "closed run removes run dir")
+	pending = c.waits.Take()
+	assert.True(t, pending.Subjects[workflow.RunSubject(closedRun.ID)])
+}
+
+func TestLinearClientSelection(t *testing.T) {
+	t.Parallel()
+	c := fixtureController(t, config.Root{Dir: t.TempDir()}, &config.Config{}, nil, nil)
+	ctx := t.Context()
+
+	_, err := hookHost{c}.LinearClient(ctx, "")
+	require.ErrorContains(t, err, "no Linear identity configured")
+	_, err = hookHost{c}.LinearClient(ctx, "ENG")
+	require.ErrorContains(t, err, "no Linear identity covers team ENG")
+
+	// A single Linear identity answers both an empty team and its own team.
+	installConfig(t, c, &config.Config{Identities: map[string]config.Identity{
+		"eng": {Kind: config.IdentityLinear, Workspace: "acme", APIURL: "https://eng.example", Teams: []string{"ENG"}},
+	}})
+	got, err := hookHost{c}.LinearClient(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, "https://eng.example", got.URL)
+	same, err := hookHost{c}.LinearClient(ctx, "ENG")
+	require.NoError(t, err)
+	assert.Same(t, got, same)
+	_, err = hookHost{c}.LinearClient(ctx, "OPS")
+	require.ErrorContains(t, err, "no Linear identity covers team OPS")
+
+	// Multiple Linear identities require team= when unspecified.
+	installConfig(t, c, &config.Config{Identities: map[string]config.Identity{
+		"eng": {Kind: config.IdentityLinear, Workspace: "acme", APIURL: "https://eng.example", Teams: []string{"ENG"}},
+		"ops": {Kind: config.IdentityLinear, Workspace: "acme", APIURL: "https://ops.example", Teams: []string{"OPS"}},
+	}})
+	ops, err := hookHost{c}.LinearClient(ctx, "OPS")
+	require.NoError(t, err)
+	assert.Equal(t, "https://ops.example", ops.URL)
+	eng, err := hookHost{c}.LinearClient(ctx, "ENG")
+	require.NoError(t, err)
+	assert.Same(t, got, eng)
+	assert.NotSame(t, ops, eng)
+
+	_, err = hookHost{c}.LinearClient(ctx, "")
+	require.ErrorContains(t, err, "pass team=")
+	_, err = hookHost{c}.LinearClient(ctx, "SALES")
+	require.ErrorContains(t, err, "no Linear identity covers team SALES")
 }

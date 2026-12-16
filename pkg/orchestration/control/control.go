@@ -23,7 +23,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
@@ -169,7 +168,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 	c.cgroups = sandbox.Cgroups{Setup: sandbox.Setup, Log: c.log}
 	c.super, c.minter = sessionmanager.NewSupervisor(), identity.NewMinter()
 	c.backgroundChecks, c.offWake = true, env.Wake
-	c.hooks().Remember(c.live.Load().runtime)
+	c.hookEngine().Remember(c.live.Load().runtime)
 	// The stream starts at the current end of history. Older rows are replay only.
 	last, err := store.LastSeq(ctx, c.store)
 	if err != nil {
@@ -281,17 +280,52 @@ func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error
 	if err := c.checkReadOnly(*sc, name); err != nil {
 		return rpc.Whoami{}, err
 	}
-	who, err := controlapi.Authorize(sc.identity(), actor)
-	if err == nil {
-		sc.actor = who.Actor
+	if actor != "" {
+		if !sc.admin {
+			return rpc.Whoami{}, forbidden("only the admin socket can set _meta.actor")
+		}
+		if err := rpc.ValidActor(actor); err != nil {
+			return rpc.Whoami{}, err
+		}
+		sc.actor = actor
 	}
-	return who, err
+	return sc.identity(), nil
 }
 
 var methods map[string]rpc.Method[*Controller, scope]
 
 func init() {
 	methods = map[string]rpc.Method[*Controller, scope]{
+		rpc.MethodWhoami:            rpc.Bind((*Controller).whoami),
+		rpc.MethodVersion:           rpc.Bind((*Controller).version),
+		rpc.MethodTicketCreate:      rpc.Bind((*Controller).ticketCreate),
+		rpc.MethodTicketShow:        rpc.Bind((*Controller).ticketShow),
+		rpc.MethodTicketTrace:       rpc.Bind((*Controller).ticketTrace),
+		rpc.MethodTicketGraph:       rpc.Bind((*Controller).ticketGraph),
+		rpc.MethodTicketTimeline:    rpc.Bind((*Controller).ticketTimeline),
+		rpc.MethodTicketList:        rpc.Bind((*Controller).ticketList),
+		rpc.MethodTicketUpdate:      rpc.Bind((*Controller).ticketUpdate),
+		rpc.MethodTicketClose:       rpc.Bind((*Controller).closeTicket),
+		rpc.MethodTicketReopen:      rpc.Bind((*Controller).ticketReopen),
+		rpc.MethodReady:             rpc.Bind((*Controller).ready),
+		rpc.MethodCommentAdd:        rpc.Bind((*Controller).comment),
+		rpc.MethodEdgeAdd:           rpc.Bind((*Controller).edgeAdd),
+		rpc.MethodEdgeRemove:        rpc.Bind((*Controller).edgeRemove),
+		rpc.MethodLabelAdd:          rpc.Bind((*Controller).labelAdd),
+		rpc.MethodLabelRemove:       rpc.Bind((*Controller).labelRemove),
+		rpc.MethodClaim:             rpc.Bind((*Controller).claim),
+		rpc.MethodHeartbeat:         rpc.Bind((*Controller).heartbeat),
+		rpc.MethodRelease:           rpc.Bind((*Controller).release),
+		rpc.MethodHandoff:           rpc.Bind((*Controller).handoff),
+		rpc.MethodSessionNew:        rpc.Bind((*Controller).sessionNew),
+		rpc.MethodSessionList:       rpc.Bind((*Controller).sessionList),
+		rpc.MethodSessionReap:       rpc.Bind((*Controller).sessionReap),
+		rpc.MethodSessionRestart:    rpc.Bind((*Controller).sessionRestart),
+		rpc.MethodSessionCancel:     rpc.Bind((*Controller).sessionCancel),
+		rpc.MethodShutdown:          rpc.Bind((*Controller).shutdown),
+		rpc.MethodDeskConfig:        rpc.Bind((*Controller).deskConfig),
+		rpc.MethodStatusSummary:     rpc.Bind((*Controller).statusSummary),
+		rpc.MethodSystemStatus:      rpc.Bind((*Controller).systemStatus),
 		rpc.MethodIdentityList:      rpc.Bind((*Controller).identityList),
 		rpc.MethodIdentityCheck:     rpc.Bind((*Controller).identityCheck),
 		rpc.MethodIdentityToken:     rpc.Bind((*Controller).identityToken),
@@ -373,9 +407,6 @@ func init() {
 		rpc.MethodDecisionResolve:   rpc.Bind((*Controller).decisionResolve),
 		rpc.MethodTicketUndefer:     rpc.Bind((*Controller).ticketUndefer),
 	}
-	controlapi.Register(methods, func(c *Controller, sc scope) (*controlapi.Service, rpc.Whoami) {
-		return c.api(), sc.identity()
-	})
 }
 
 func (c *Controller) housekeeping() {

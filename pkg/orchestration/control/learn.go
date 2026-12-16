@@ -6,7 +6,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -20,13 +19,9 @@ func (c *Controller) knowledge() *knowledgesvc.Service {
 			Log:          c.log,
 			Config:       c.config,
 			Now:          c.now,
-			RequireAdmin: controlapi.RequireAdmin,
-			RequireGrant: func(w rpc.Whoami, method, what string) error {
-				return c.api().RequireGrant(w, method, what)
-			},
-			Current: func(ctx context.Context, w rpc.Whoami, id string) (string, error) {
-				return c.passAPI().Current(ctx, w, id)
-			},
+			RequireAdmin: requireAdminWhoami,
+			RequireGrant: c.requireGrantWhoami,
+			Current:      c.currentWhoami,
 			RedactWrite:  c.redactWhoami,
 			EditPools:    c.editPools,
 			RecordEdit:   c.recordEdit,

@@ -8,9 +8,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/service"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
@@ -30,9 +28,7 @@ import (
 // Each service starts independently on first use, even without Run.
 type services struct {
 	chats     lazy[service.Service]
-	hooks     lazy[hooksvc.Service]
-	apiHost   lazy[controlapi.Host]
-	apiClose  lazy[controlapi.CloseHost]
+	hooks     lazy[hookRuntime]
 	tracker   lazy[tracker.Service]
 	ingestQ   lazy[queue.Service]
 	compress  lazy[journal.Sweeper]
@@ -147,7 +143,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 		SetResources: c.store.SetResources, Preflight: c.preflightFailures, ForgetTokens: c.minter.Forget,
 		Escalate: c.ensurePoolEscalation, Tune: c.cgroups.Tune, ReportOrphans: c.tickets().ReportOrphans, Trace: c.tracing(),
 		Swap: func(next runtime.Snapshot) *config.Config {
-			c.hooks().Remember(next.Runtime)
+			c.hookEngine().Remember(next.Runtime)
 			return c.live.Swap(liveSnapshot(next)).cfg
 		},
 	}
