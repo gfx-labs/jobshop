@@ -288,6 +288,10 @@ type Report struct {
 	// tick. Holders add calls up by label, so a long total there can be
 	// many short holds (#1338).
 	LongestHold *sqlite.WriterCall
+	// Checkpoints counts the writes in the tick whose COMMIT ran a WAL
+	// checkpoint, CheckpointSeconds the time those commits took (#1489).
+	Checkpoints       int
+	CheckpointSeconds float64
 	// StepWaits lists, per tick step, the calls that queued for the writer
 	// (#1468), steps with the most total wait first.
 	StepWaits []StepWait
@@ -370,6 +374,7 @@ func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 	}
 	p.mu.Unlock()
 	r.SlowCall, r.LongestHold, r.Holders = p.writerEvidence(a.at, b.at, r.SlowestStep)
+	r.Checkpoints, r.CheckpointSeconds = p.checkpoints(a.at, b.at)
 	r.StepWaits = p.stepWaits(a.at, b.at)
 	r.Hints = hints(r, d)
 	return r
@@ -377,6 +382,21 @@ func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 
 // holdersKept is how many holders a report names.
 const holdersKept = 5
+
+// checkpoints counts the writer calls overlapping [from, to] whose COMMIT
+// ran a WAL checkpoint, and the commit time they spent.
+func (p *Probe) checkpoints(from, to time.Time) (n int, seconds float64) {
+	if p.writers == nil {
+		return 0, 0
+	}
+	for _, c := range p.writers() {
+		if c.Checkpoint && !c.End().Before(from) && !c.Start.After(to) {
+			n++
+			seconds += c.Commit.Seconds()
+		}
+	}
+	return n, seconds
+}
 
 // writerEvidence picks the slowest writer call and the longest holders
 // among the calls that overlap [from, to].
@@ -526,6 +546,9 @@ func hints(r Report, d time.Duration) []string {
 	if r.DBWritten {
 		h = append(h, "db_file_written")
 	}
+	if r.Checkpoints > 0 {
+		h = append(h, "wal_checkpoint")
+	}
 	if w, ok := r.Pool["writer"]; ok && frac(w.Duration, 0.2) {
 		h = append(h, "writer_queue")
 	}
@@ -567,7 +590,14 @@ func (r Report) Attrs() []attribute.KeyValue {
 			attribute.String("jobshop.tick.longest_hold_call", c.Label()),
 			attribute.String("jobshop.tick.longest_hold_key", c.Key),
 			attribute.Float64("jobshop.tick.longest_hold_seconds", c.Hold.Seconds()),
+			attribute.Float64("jobshop.tick.longest_hold_commit_seconds", c.Commit.Seconds()),
+			attribute.Bool("jobshop.tick.longest_hold_checkpoint", c.Checkpoint),
 			attribute.Bool("jobshop.tick.longest_hold_active", c.Active))
+	}
+	if r.Checkpoints > 0 {
+		a = append(a,
+			attribute.Int("jobshop.tick.checkpoints", r.Checkpoints),
+			attribute.Float64("jobshop.tick.checkpoint_commit_seconds", r.CheckpointSeconds))
 	}
 	if len(r.Holders) > 0 {
 		a = append(a, attribute.StringSlice("jobshop.tick.writer_holders", r.Holders))

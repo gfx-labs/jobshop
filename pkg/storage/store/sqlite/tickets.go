@@ -47,6 +47,9 @@ type Store struct {
 	// busyRetry reruns a transaction on SQLITE_BUSY (Concurrent only).
 	busyRetry bool
 	commit    func()
+	// dbPath is the database file, for noticing a checkpoint in COMMIT
+	// (#1489); empty for a database with no file of its own.
+	dbPath string
 	// wlog records who queues for and holds the writer (#1273).
 	wlog writerLog
 }
@@ -147,7 +150,10 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err := fn(tx); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	before, start := stampDB(s.dbPath), h.log.now()
+	err = tx.Commit()
+	h.committed(start, s.dbPath != "" && stampDB(s.dbPath) != before)
+	if err != nil {
 		return err
 	}
 	if s.commit != nil {

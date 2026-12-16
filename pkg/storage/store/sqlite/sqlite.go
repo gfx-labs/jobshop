@@ -84,6 +84,9 @@ func Open(ctx context.Context, path string, opt Options) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if fileBacked(path) {
+		s.dbPath = path
+	}
 	return s, nil
 }
 

@@ -30,3 +30,21 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
    problem (JOB-191, not explained): read its `slow tick` record as in
    `slow-tick.md`, and
    `/proc/pressure/cpu`, before changing anything.
+7. **A single write holding the writer (#1489, 2026-12-16).** On
+   2026-12-16T07:11Z one `Put[hook_calls]` held the SQLite writer 1.25s
+   (tick 1.29s, `db_written=true`, `wal_bytes=5570272`, no CPU, IO, memory or
+   GC pressure). The `Put` does nothing but one single-row `INSERT` (`hook_calls`
+   has no search fields); its JSON encoding and artifact file are done before
+   the store call, so there was no work to move out of the transaction.
+   The WAL (5.3 MiB) was past SQLite's automatic checkpoint size (1000 pages),
+   so the best explanation is the checkpoint SQLite runs inside the `COMMIT`
+   that crosses it (page copy into the database file plus an fsync), on the
+   writer's only connection. That was inferred, not measured, so the writer
+   log now records, per call, the `COMMIT` time and whether the database file
+   changed in it. A `slow tick` record then has the `wal_checkpoint` hint,
+   `jobshop.tick.checkpoints` and `jobshop.tick.checkpoint_commit_seconds`,
+   and `longest_hold_commit_seconds` / `longest_hold_checkpoint` on the longest
+   hold. Nothing else changed: the journal content is the same. If records show
+   the hold is the checkpoint, the fix is to run it off the writer connection
+   (disable `wal_autocheckpoint` there and `PRAGMA wal_checkpoint(PASSIVE)`
+   from a reader connection).
