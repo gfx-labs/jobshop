@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // DrainBatch is how many spool rows one drain step moves.
@@ -28,7 +29,7 @@ type DrainResult struct {
 // from the spool, so a crash between the two, or a failure part way
 // through a batch, re-drains it and the inbox dedupes it. A row that
 // does not parse moves to spool_bad with the error; it is never dropped.
-func Drain(ctx context.Context, sp *Spool, in InboxStore, now func() time.Time, log *slog.Logger) (DrainResult, error) {
+func Drain(ctx context.Context, sp *Spool, in store.Store, now func() time.Time, log *slog.Logger) (DrainResult, error) {
 	var res DrainResult
 	for {
 		rows, err := sp.Rows(ctx, DrainBatch)

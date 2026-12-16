@@ -237,7 +237,7 @@ func testListLinearIssue(t *testing.T, s store.Store, _ *Clock) {
 	newRun("ENG-43")
 	task(t, s, "task", "p", withMeta(`{"linear":{"issue":"ENG-42"}}`))
 
-	f := store.Filter{Kind: domain.KindRun, Statuses: store.OpenStatuses, LinearIssue: "eng-42", Limit: 1}
+	f := store.Filter{Kind: domain.KindRun, Statuses: domain.OpenStatuses, LinearIssue: "eng-42", Limit: 1}
 	rows, err := s.List(ctx, f)
 	require.NoError(t, err)
 	assert.Equal(t, []string{mixed.ID}, ids(rows))

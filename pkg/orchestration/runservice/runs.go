@@ -24,7 +24,7 @@ import (
 // separate (#90).
 
 // Start applies the RPC intake gate before preparing the run.
-func (c *Live) Start(ctx context.Context, sc Scope, p rpc.RunStartParams) (any, error) {
+func (c *Live) Start(ctx context.Context, sc rpc.Whoami, p rpc.RunStartParams) (any, error) {
 	if !p.Force {
 		if err := c.eligibleRun(ctx, p); err != nil {
 			return nil, err
@@ -50,7 +50,7 @@ func (c *Live) eligibleRun(ctx context.Context, p rpc.RunStartParams) error {
 		return nil // PlanRun reports a bad key
 	}
 	if p.Key != "" {
-		if _, err := c.Store.OpenRun(ctx, p.Workflow, p.Key); err == nil {
+		if _, err := store.OpenRun(ctx, c.Store, p.Workflow, p.Key); err == nil {
 			return nil
 		}
 	}
@@ -106,7 +106,7 @@ func (c *Live) linearSkipLabels(key string) []string {
 
 // StartRun is run start for the RPC and for run: triggers. extra is added
 // to the run ticket's meta (the trigger link); steps do not get it.
-func (c *Service) StartRun(ctx context.Context, cfg *config.Config, sc Scope, p rpc.RunStartParams, extra map[string]any) (any, error) {
+func (c *Service) StartRun(ctx context.Context, cfg *config.Config, sc rpc.Whoami, p rpc.RunStartParams, extra map[string]any) (any, error) {
 	start, err := c.PrepareRun(ctx, cfg, sc, p)
 	if err != nil {
 		return nil, err
@@ -115,7 +115,7 @@ func (c *Service) StartRun(ctx context.Context, cfg *config.Config, sc Scope, p 
 	c.RunMu.Lock()
 	defer c.RunMu.Unlock()
 	if p.Key != "" {
-		t, err := c.Store.OpenRun(ctx, p.Workflow, p.Key)
+		t, err := store.OpenRun(ctx, c.Store, p.Workflow, p.Key)
 		if err == nil {
 			res, err := c.RunResult(ctx, t)
 			if err != nil {
@@ -142,7 +142,7 @@ func (c *Service) StartRun(ctx context.Context, cfg *config.Config, sc Scope, p 
 }
 
 // PrepareRun completes intake and title reads before the caller takes RunMu.
-func (c *Service) PrepareRun(ctx context.Context, cfg *config.Config, sc Scope, p rpc.RunStartParams) (workflow.RunPlan, error) {
+func (c *Service) PrepareRun(ctx context.Context, cfg *config.Config, sc rpc.Whoami, p rpc.RunStartParams) (workflow.RunPlan, error) {
 	plan, err := c.PlanRun(ctx, cfg, sc, p)
 	if err != nil {
 		return workflow.RunPlan{}, err
@@ -152,7 +152,7 @@ func (c *Service) PrepareRun(ctx context.Context, cfg *config.Config, sc Scope, 
 }
 
 // PlanRun checks placement, project scope, dependencies and intake.
-func (c *Service) PlanRun(ctx context.Context, cfg *config.Config, sc Scope, p rpc.RunStartParams) (workflow.RunPlan, error) {
+func (c *Service) PlanRun(ctx context.Context, cfg *config.Config, sc rpc.Whoami, p rpc.RunStartParams) (workflow.RunPlan, error) {
 	start := workflow.Start{Name: p.Workflow, RequestedProject: p.Project, Key: p.Key, Supplied: p.Vars, Inputs: p.Inputs, After: p.After}
 	plan, err := workflow.PlanRun(cfg, start, c.Placement, func(project string) error {
 		if !sc.Admin && sc.Project != project {
@@ -207,7 +207,7 @@ func (c *Service) gateSteps(ctx context.Context, runID string) []domain.Ticket {
 	c.RunMu.Lock()
 	defer c.RunMu.Unlock()
 	for range 64 { // bound: each pass finishes at least one step
-		steps, err := c.Store.Children(ctx, runID)
+		steps, err := store.Children(ctx, c.Store, runID)
 		if err != nil {
 			return nil
 		}
@@ -228,7 +228,7 @@ func (c *Service) gateSteps(ctx context.Context, runID string) []domain.Ticket {
 					c.Log.ErrorContext(ctx, "skip step", "step", d.ID, "err", err)
 					return nil
 				}
-				_, _ = c.Store.AddComment(ctx, "controller", d.ID, fmt.Sprintf("Skipped: step %s outcome %q, wanted %q.",
+				_, _ = store.AddComment(ctx, c.Store, "controller", d.ID, fmt.Sprintf("Skipped: step %s outcome %q, wanted %q.",
 					d.Source, d.Outcome, d.Want))
 
 				c.Log.InfoContext(ctx, "step skipped", "run", runID, "step", d.Name)
@@ -240,7 +240,7 @@ func (c *Service) gateSteps(ctx context.Context, runID string) []domain.Ticket {
 
 // RunResult loads the run's steps and outstanding resource waits.
 func (c *Service) RunResult(ctx context.Context, run domain.Ticket) (rpc.RunResult, error) {
-	steps, err := c.Store.Children(ctx, run.ID)
+	steps, err := store.Children(ctx, c.Store, run.ID)
 	if err != nil {
 		return rpc.RunResult{}, err
 	}
@@ -257,7 +257,7 @@ func (c *Service) LoadRun(ctx context.Context, id string) (domain.Ticket, domain
 }
 
 // getRun loads a run the caller may see.
-func (c *Service) getRun(ctx context.Context, sc Scope, id string) (domain.Ticket, domain.RunFields, error) {
+func (c *Service) getRun(ctx context.Context, sc rpc.Whoami, id string) (domain.Ticket, domain.RunFields, error) {
 	t, err := c.Store.Get(ctx, id)
 	if err != nil {
 		return t, domain.RunFields{}, err
@@ -273,7 +273,7 @@ func (c *Service) getRun(ctx context.Context, sc Scope, id string) (domain.Ticke
 }
 
 // Show includes tracker links and PR state for a visible run.
-func (c *Live) Show(ctx context.Context, sc Scope, p rpc.IDParams) (any, error) {
+func (c *Live) Show(ctx context.Context, sc rpc.Whoami, p rpc.IDParams) (any, error) {
 	t, _, err := c.getRun(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
@@ -287,7 +287,7 @@ func (c *Live) Show(ctx context.Context, sc Scope, p rpc.IDParams) (any, error) 
 }
 
 // List returns the newest runs visible in the requested scope.
-func (c *Service) List(ctx context.Context, sc Scope, p rpc.RunListParams) ([]domain.Ticket, error) {
+func (c *Service) List(ctx context.Context, sc rpc.Whoami, p rpc.RunListParams) ([]domain.Ticket, error) {
 	if !sc.Admin {
 		p.Project = sc.Project
 	}
@@ -355,7 +355,7 @@ func (c *Service) Cancel(ctx context.Context, sc Caller, p rpc.RunCancelParams) 
 func (c *Service) cancelRun(ctx context.Context, sc Caller, p rpc.RunCancelParams) (any, error) {
 	c.RunMu.Lock()
 	defer c.RunMu.Unlock()
-	t, f, err := c.getRun(ctx, sc.Scope, p.ID)
+	t, f, err := c.getRun(ctx, sc.Whoami, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -366,11 +366,11 @@ func (c *Service) cancelRun(ctx context.Context, sc Caller, p rpc.RunCancelParam
 	// cancel can take no comment.
 	if reason := strings.TrimSpace(p.Reason); reason != "" {
 		sc.RedactComment(t.ID, &reason)
-		if _, err := c.Store.AddComment(ctx, sc.Actor, t.ID, "Cancelled: "+reason); err != nil {
+		if _, err := store.AddComment(ctx, c.Store, sc.Actor, t.ID, "Cancelled: "+reason); err != nil {
 			return nil, err
 		}
 	}
-	steps, err := c.Store.Children(ctx, t.ID)
+	steps, err := store.Children(ctx, c.Store, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +412,7 @@ func (c *Live) Resume(ctx context.Context, sc Caller, p rpc.RunResumeParams) (an
 func (c *Live) ResumeSteps(ctx context.Context, sc Caller, p rpc.RunResumeParams) (any, error) {
 	c.RunMu.Lock()
 	defer c.RunMu.Unlock()
-	t, f, err := c.getRun(ctx, sc.Scope, p.ID)
+	t, f, err := c.getRun(ctx, sc.Whoami, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +447,7 @@ func (c *Live) ResumeSteps(ctx context.Context, sc Caller, p rpc.RunResumeParams
 			return c.currentRunResult(ctx, t.ID)
 		}
 	}
-	steps, err := c.Store.Children(ctx, t.ID)
+	steps, err := store.Children(ctx, c.Store, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +480,7 @@ func (c *Live) ResumeSteps(ctx context.Context, sc Caller, p rpc.RunResumeParams
 			return nil, err
 		}
 	}
-	_, _ = c.Store.AddComment(ctx, sc.Actor, step.ID, fmt.Sprintf("Resumed by %s; failures and review rounds reset.", sc.Actor))
+	_, _ = store.AddComment(ctx, c.Store, sc.Actor, step.ID, fmt.Sprintf("Resumed by %s; failures and review rounds reset.", sc.Actor))
 	c.Log.InfoContext(ctx, "run resumed", "run", t.ID, "step", sf.Step, "by", sc.Actor)
 	return c.currentRunResult(ctx, t.ID)
 }
@@ -492,7 +492,7 @@ func (c *Live) ResumeSteps(ctx context.Context, sc Caller, p rpc.RunResumeParams
 // reports false when a step is unfinished, which plain resume handles.
 // The caller holds RunMu.
 func (c *Service) recompleteRun(ctx context.Context, actor string, t domain.Ticket, f domain.RunFields) (bool, error) {
-	steps, err := c.Store.Children(ctx, t.ID)
+	steps, err := store.Children(ctx, c.Store, t.ID)
 	if err != nil {
 		return false, err
 	}
@@ -503,7 +503,7 @@ func (c *Service) recompleteRun(ctx context.Context, actor string, t domain.Tick
 	if _, err := c.SetRunState(ctx, actor, t, f, domain.RunRunning, ""); err != nil {
 		return false, err
 	}
-	_, _ = c.Store.AddComment(ctx, actor, t.ID, fmt.Sprintf("Resumed by %s: every step finished, so on_step_completed runs again for %s.", actor, last))
+	_, _ = store.AddComment(ctx, c.Store, actor, t.ID, fmt.Sprintf("Resumed by %s: every step finished, so on_step_completed runs again for %s.", actor, last))
 	return true, nil
 }
 
@@ -518,7 +518,7 @@ func (c *Service) CompleteRun(ctx context.Context, runID string) {
 	if err != nil || t.Kind != domain.KindRun || t.Status == domain.StatusClosed || f.State != domain.RunRunning || f.Automation != nil {
 		return
 	}
-	steps, err := c.Store.Children(ctx, runID)
+	steps, err := store.Children(ctx, c.Store, runID)
 	if err != nil || workflow.RunDecision(f, steps) != domain.RunDone {
 		return
 	}

@@ -136,7 +136,7 @@ type AttentionChatResult struct {
 
 // IncidentsParams selects the report window. Zero Since means 24h.
 type IncidentsParams struct {
-	Since time.Duration `json:"since,omitempty"`
+	Since time.Duration `json:"since,omitempty" default:"24h" help:"How far back to look. Log lines go back to the controller start at most."`
 }
 
 // IncidentsResult is the evidence for a planner reliability pass: grouped

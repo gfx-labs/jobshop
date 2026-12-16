@@ -8,15 +8,14 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/service"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tracker"
@@ -29,15 +28,14 @@ import (
 // Each service starts independently on first use, even without Run.
 type services struct {
 	chats     lazy[service.Service]
-	hooks     lazy[hooksvc.Service]
-	apiHost   lazy[controlapi.Host]
-	apiClose  lazy[controlapi.CloseHost]
+	hooks     lazy[hookRuntime]
 	tracker   lazy[tracker.Service]
 	ingestQ   lazy[queue.Service]
 	compress  lazy[journal.Sweeper]
 	ship      lazy[journal.Shipper]
 	off       lazy[offpass.Calls]
 	pools     lazy[poolservice.Service]
+	sessions  lazy[sessionmanager.Manager]
 	tickets   lazy[ticketservice.Service]
 	knowledge lazy[knowledgesvc.Service]
 }
@@ -61,11 +59,24 @@ func (c *Controller) queue() *queue.Service {
 }
 
 func (c *Controller) compressor() *journal.Sweeper {
-	return c.services.compress.get(func() *journal.Sweeper { return journal.NewSweeper(compressHost{journalHost{c}}, c.log) })
+	return c.services.compress.get(func() *journal.Sweeper {
+		return &journal.Sweeper{Store: c.store, SessionDir: c.root.SessionDir, Log: c.log}
+	})
 }
 
 func (c *Controller) shipper() *journal.Shipper {
-	return c.services.ship.get(func() *journal.Shipper { return journal.NewShipper(shipHost{journalHost{c}}, c.log, c.metrics) })
+	return c.services.ship.get(func() *journal.Shipper {
+		return journal.NewShipper(journal.ShipOptions{
+			Store:      c.store,
+			Config:     c.config,
+			Now:        c.now,
+			After:      c.after,
+			SessionDir: c.root.SessionDir,
+			Redactor:   func(id string) *redact.Redactor { return c.redactor(sessionEnv(c.root.SessionDir(id))) },
+			Log:        c.log,
+			Metrics:    c.metrics,
+		})
+	})
 }
 
 func (c *Controller) linearSvc() *linearsvc.Service {
@@ -132,7 +143,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 		SetResources: c.store.SetResources, Preflight: c.preflightFailures, ForgetTokens: c.minter.Forget,
 		Escalate: c.ensurePoolEscalation, Tune: c.cgroups.Tune, ReportOrphans: c.tickets().ReportOrphans, Trace: c.tracing(),
 		Swap: func(next runtime.Snapshot) *config.Config {
-			c.hooks().Remember(next.Runtime)
+			c.hookEngine().Remember(next.Runtime)
 			return c.live.Swap(liveSnapshot(next)).cfg
 		},
 	}

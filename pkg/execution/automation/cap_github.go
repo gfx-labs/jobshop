@@ -60,11 +60,8 @@ func githubCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []s
 		if method == http.MethodGet {
 			return nil, errors.New("github.get does not accept a body")
 		}
-		data, err := FromValue(jsonBody, options.Limits.DataBytes)
-		if err != nil {
-			return nil, err
-		}
-		if body, err = json.Marshal(data); err != nil {
+		var err error
+		if body, err = encodeJSONBody(jsonBody, options.Limits.DataBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -85,21 +82,13 @@ func githubCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []s
 			}
 		}
 	}
-	extra := map[string]string{}
-	if headers != nil {
-		raw, err := FromValue(headers, options.Limits.DataBytes)
-		if err != nil {
-			return nil, err
-		}
-		for key, value := range raw.(map[string]any) {
-			text, ok := value.(string)
-			if !ok {
-				return nil, errors.New("github: header values must be strings")
-			}
-			if strings.EqualFold(key, "authorization") {
-				return nil, errors.New("github: the host sets Authorization")
-			}
-			extra[key] = text
+	extra, err := parseHeaders(headers, options.Limits.DataBytes, "github: header values must be strings")
+	if err != nil {
+		return nil, err
+	}
+	for key := range extra {
+		if strings.EqualFold(key, "authorization") {
+			return nil, errors.New("github: the host sets Authorization")
 		}
 	}
 	ctx, cancel, err := CallContext(host, timeout)
@@ -111,7 +100,7 @@ func githubCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []s
 	if err != nil {
 		return nil, fmt.Errorf("github: %w", err)
 	}
-	ctx = observeGitHub(ctx, host)
+	ctx = observeAPICall(ctx, host)
 	req := gh.Request{Method: method, Path: path, Query: query, Header: extra}
 	if body != nil {
 		req.Body = body
@@ -151,30 +140,34 @@ func githubCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []s
 		resp.Body = data
 		resp.Header.Del("Link")
 	}
-	respHeaders := map[string]any{}
-	for key, values := range resp.Header {
-		respHeaders[strings.ToLower(key)] = strings.Join(values, ", ")
-	}
-	return httpResponseValue(resp.Status, resp.Body, respHeaders, options)
+	return httpResponseValue(resp.Status, resp.Body, lowerHeaders(resp.Header), options)
 }
 
-// observe redacts the tokens a call sends and marks when it reaches
-// GitHub, for the journal's started/completed outcome.
-func observeGitHub(ctx context.Context, host Host) context.Context {
+type graphqlClient interface {
+	GraphQL(ctx context.Context, query string, vars map[string]any, out any) error
+}
+
+// observeAPICall redacts the tokens a call sends and marks when it reaches the
+// upstream API, for the journal's started/completed outcome.
+func observeAPICall(ctx context.Context, host Host) context.Context {
 	return apicall.WithObserver(ctx, apicall.Observer{Token: host.AddSecret, Sent: host.MarkStarted, Done: host.MarkCompleted})
 }
 
-// GraphQL runs github.graphql(query, variables={}, repo="", timeout="") and
-// returns the data object. A transport error, a non-200 status or a
-// response with errors raises, with GitHub's error messages.
-func githubGraphQL(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func graphqlCall[C graphqlClient, F ~func(context.Context, string) (C, error)](
+	host Host,
+	fn *starlark.Builtin,
+	args starlark.Tuple,
+	kwargs []starlark.Tuple,
+	service, scopeArg string,
+	connect F,
+) (starlark.Value, error) {
 	options := host.Options()
-	if options.GitHub == nil {
-		return nil, errors.New("github capability is disabled by host")
+	if connect == nil {
+		return nil, fmt.Errorf("%s capability is disabled by host", service)
 	}
-	var query, repo, timeout string
+	var query, scope, timeout string
 	var variables *starlark.Dict
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "query", &query, "variables?", &variables, "repo?", &repo, "timeout?", &timeout); err != nil {
+	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "query", &query, "variables?", &variables, scopeArg+"?", &scope, "timeout?", &timeout); err != nil {
 		return nil, err
 	}
 	vars := map[string]any{}
@@ -190,20 +183,30 @@ func githubGraphQL(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs 
 		return nil, err
 	}
 	defer cancel()
-	cl, err := options.GitHub(ctx, repo)
+	cl, err := connect(ctx, scope)
 	if err != nil {
-		return nil, fmt.Errorf("github: %w", err)
+		return nil, fmt.Errorf("%s: %w", service, err)
 	}
 	var data json.RawMessage
-	if err := cl.GraphQL(observeGitHub(ctx, host), query, vars, &data); err != nil {
+	if err := cl.GraphQL(observeAPICall(ctx, host), query, vars, &data); err != nil {
 		return nil, err
 	}
 	if len(data) > options.Limits.OutputBytes {
-		return nil, errors.New("github.graphql: output byte limit exceeded")
+		return nil, fmt.Errorf("%s: output byte limit exceeded", fn.Name())
+	}
+	if len(data) == 0 || string(data) == "null" {
+		return nil, fmt.Errorf("%s: response has no data", fn.Name())
 	}
 	value, err := DecodeJSON(data)
 	if err != nil {
-		return nil, errors.New("github.graphql: invalid data")
+		return nil, fmt.Errorf("%s: invalid data", fn.Name())
 	}
 	return ToValue(value, options.Limits.DataBytes)
+}
+
+// GraphQL runs github.graphql(query, variables={}, repo="", timeout="") and
+// returns the data object. A transport error, a non-200 status or a
+// response with errors raises, with GitHub's error messages.
+func githubGraphQL(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	return graphqlCall(host, fn, args, kwargs, "github", "repo", host.Options().GitHub)
 }

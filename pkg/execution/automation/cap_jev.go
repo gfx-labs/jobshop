@@ -74,17 +74,12 @@ func jevCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []star
 			return nil, errors.New("jev: default must name a supplied option")
 		}
 	}
-	stateData := any(map[string]any{})
-	var err error
+	stateJSON := []byte("{}")
 	if state != nil {
-		stateData, err = FromValue(state, options.Limits.DataBytes)
-		if err != nil {
+		var err error
+		if stateJSON, err = encodeJSONBody(state, options.Limits.DataBytes); err != nil {
 			return nil, err
 		}
-	}
-	stateJSON, err := json.Marshal(stateData)
-	if err != nil {
-		return nil, errors.New("jev: invalid structured state")
 	}
 	// Verified against Jcode's shared Decisions client and generic decision tool.
 	body, err := json.Marshal(jevRequest{
@@ -165,13 +160,10 @@ func jevCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []star
 	return finish(Decision{Choice: answer.Choice, Confidence: answer.Confidence, Reason: "selected and validated a supplied option"})
 }
 
-// Restore validates a recorded decision against the original offered choices.
-// The engine bounds the encoded JSON before dispatching it here.
+// restoreJev validates a recorded decision against the original offered choices.
+// The engine checks the grant and bounds the encoded JSON before dispatching here.
 func restoreJev(host Host, data []byte, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	options := host.Options()
-	if !options.Jev.Enabled {
-		return nil, errors.New("jev capability is disabled by host")
-	}
 	invalid := errors.New("recorded capability result does not match its capability contract")
 	var recorded struct {
 		Choice     string   `json:"choice"`

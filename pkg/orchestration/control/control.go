@@ -22,14 +22,13 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
-	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
@@ -68,7 +67,10 @@ type Controller struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	configWatch    runtime.WatchState
-	super          supervisor
+	super          *sessionmanager.Supervisor
+	sessionSocksMu sync.Mutex
+	sessionSocks   map[string]context.CancelFunc
+	draining       atomic.Bool
 	sched          scaleplan.Scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
@@ -164,9 +166,9 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 	c.log, c.incidents, c.metrics = env.Log, env.Incidents, env.Metrics
 	c.tracer, c.opt.Tracer = env.Tracer, env.Tracer
 	c.cgroups = sandbox.Cgroups{Setup: sandbox.Setup, Log: c.log}
-	c.super, c.minter = newSupervisor(), identity.NewMinter()
+	c.super, c.minter = sessionmanager.NewSupervisor(), identity.NewMinter()
 	c.backgroundChecks, c.offWake = true, env.Wake
-	c.hooks().Remember(c.live.Load().runtime)
+	c.hookEngine().Remember(c.live.Load().runtime)
 	// The stream starts at the current end of history. Older rows are replay only.
 	last, err := store.LastSeq(ctx, c.store)
 	if err != nil {
@@ -179,7 +181,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 		LoadScale: c.loadScale, StartGroups: c.cgroups.Start,
 		Background: []func(){
 			func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) }, c.pumpSubscriptions,
-			func() { c.waits.Run(c.ctx, c.waitHost(github.CLI{}, c.threadSrc())) },
+			func() { c.waits.Run(c.ctx, c.waitHost(liveGitHubWait{c}, c.threadSrc())) },
 			func() { c.activitySvc().Run(c.ctx, c.activitySource()) },
 			c.pumpDrain, func() { c.tickets().PumpReconcile(c.ctx) }, c.pumpPollers,
 			func() { c.queue().RunPass(c.ctx, c.tickets().IngestPass) }, func() { c.shipper().Run(c.ctx) },
@@ -187,7 +189,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 		},
 		StartAdmin:     func(ln net.Listener) { c.start(ln, scope{admin: true, actor: "admin"}) },
 		MetricsServing: func() { c.metricsServing = true }, ServeLinear: func() error { return c.linearSvc().Serve() },
-		List: c.store.List, SetReadOnly: c.super.setReadOnly, OpenSession: c.openSession, StartRunner: c.startRunner,
+		List: c.store.List, SetReadOnly: c.super.SetReadOnly, OpenSession: c.openSession, StartRunner: c.startRunner,
 		ReapOrphans: c.reapOrphans, PreflightPools: c.preflightPools,
 		Tick: c.tick, Housekeeping: c.housekeeping, Reload: c.reloadWith, CloseSpool: func() { c.queue().CloseSpool() },
 	}, nil
@@ -195,7 +197,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 
 func (c *Controller) tick() {
 	pass := runtime.Pass{
-		Tracing: c.tracing(), Lock: &c.tickMu, Finish: c.finishTick, Draining: c.super.drain.Load,
+		Tracing: c.tracing(), Lock: &c.tickMu, Finish: c.finishTick, Draining: c.draining.Load,
 		Load:       func() (*config.Config, time.Duration) { lc := c.live.Load(); return lc.cfg, lc.lease },
 		Expire:     func(ctx context.Context) ([]string, error) { return c.store.Expire(ctx, "controller", "", "") },
 		StepEvents: c.stepEvents, ProviderPass: c.providerPass, ProbeOutages: c.probeOutages, RunTriggers: c.runTriggers,
@@ -227,25 +229,28 @@ func (c *Controller) socketPath(session string) string {
 // session keeps the second call from removing or rebinding the live
 // socket (#479).
 func (c *Controller) openSession(t domain.Ticket) error {
-	c.super.mu.Lock()
-	defer c.super.mu.Unlock()
-	if _, ok := c.super.sessions[t.ID]; ok {
+	c.sessionSocksMu.Lock()
+	defer c.sessionSocksMu.Unlock()
+	if _, ok := c.sessionSocks[t.ID]; ok {
 		return nil
 	}
 	ln, err := runtime.Listen(c.socketPath(t.ID))
 	if err != nil {
 		return err
 	}
+	if c.sessionSocks == nil {
+		c.sessionSocks = map[string]context.CancelFunc{}
+	}
 	sc := scope{actor: t.ID, session: t.ID, project: t.Project, pool: t.Pool}
-	c.super.sessions[t.ID] = c.start(ln, sc)
+	c.sessionSocks[t.ID] = c.start(ln, sc)
 	return nil
 }
 
 func (c *Controller) closeSession(id string) {
-	c.super.mu.Lock()
-	stop := c.super.sessions[id]
-	delete(c.super.sessions, id)
-	c.super.mu.Unlock()
+	c.sessionSocksMu.Lock()
+	stop := c.sessionSocks[id]
+	delete(c.sessionSocks, id)
+	c.sessionSocksMu.Unlock()
 	if stop != nil {
 		stop()
 		_ = os.Remove(c.socketPath(id))
@@ -275,17 +280,52 @@ func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error
 	if err := c.checkReadOnly(*sc, name); err != nil {
 		return rpc.Whoami{}, err
 	}
-	who, err := controlapi.Authorize(sc.identity(), actor)
-	if err == nil {
-		sc.actor = who.Actor
+	if actor != "" {
+		if !sc.admin {
+			return rpc.Whoami{}, forbidden("only the admin socket can set _meta.actor")
+		}
+		if err := rpc.ValidActor(actor); err != nil {
+			return rpc.Whoami{}, err
+		}
+		sc.actor = actor
 	}
-	return who, err
+	return sc.identity(), nil
 }
 
 var methods map[string]rpc.Method[*Controller, scope]
 
 func init() {
 	methods = map[string]rpc.Method[*Controller, scope]{
+		rpc.MethodWhoami:            rpc.Bind((*Controller).whoami),
+		rpc.MethodVersion:           rpc.Bind((*Controller).version),
+		rpc.MethodTicketCreate:      rpc.Bind((*Controller).ticketCreate),
+		rpc.MethodTicketShow:        rpc.Bind((*Controller).ticketShow),
+		rpc.MethodTicketTrace:       rpc.Bind((*Controller).ticketTrace),
+		rpc.MethodTicketGraph:       rpc.Bind((*Controller).ticketGraph),
+		rpc.MethodTicketTimeline:    rpc.Bind((*Controller).ticketTimeline),
+		rpc.MethodTicketList:        rpc.Bind((*Controller).ticketList),
+		rpc.MethodTicketUpdate:      rpc.Bind((*Controller).ticketUpdate),
+		rpc.MethodTicketClose:       rpc.Bind((*Controller).closeTicket),
+		rpc.MethodTicketReopen:      rpc.Bind((*Controller).ticketReopen),
+		rpc.MethodReady:             rpc.Bind((*Controller).ready),
+		rpc.MethodCommentAdd:        rpc.Bind((*Controller).comment),
+		rpc.MethodEdgeAdd:           rpc.Bind((*Controller).edgeAdd),
+		rpc.MethodEdgeRemove:        rpc.Bind((*Controller).edgeRemove),
+		rpc.MethodLabelAdd:          rpc.Bind((*Controller).labelAdd),
+		rpc.MethodLabelRemove:       rpc.Bind((*Controller).labelRemove),
+		rpc.MethodClaim:             rpc.Bind((*Controller).claim),
+		rpc.MethodHeartbeat:         rpc.Bind((*Controller).heartbeat),
+		rpc.MethodRelease:           rpc.Bind((*Controller).release),
+		rpc.MethodHandoff:           rpc.Bind((*Controller).handoff),
+		rpc.MethodSessionNew:        rpc.Bind((*Controller).sessionNew),
+		rpc.MethodSessionList:       rpc.Bind((*Controller).sessionList),
+		rpc.MethodSessionReap:       rpc.Bind((*Controller).sessionReap),
+		rpc.MethodSessionRestart:    rpc.Bind((*Controller).sessionRestart),
+		rpc.MethodSessionCancel:     rpc.Bind((*Controller).sessionCancel),
+		rpc.MethodShutdown:          rpc.Bind((*Controller).shutdown),
+		rpc.MethodDeskConfig:        rpc.Bind((*Controller).deskConfig),
+		rpc.MethodStatusSummary:     rpc.Bind((*Controller).statusSummary),
+		rpc.MethodSystemStatus:      rpc.Bind((*Controller).systemStatus),
 		rpc.MethodIdentityList:      rpc.Bind((*Controller).identityList),
 		rpc.MethodIdentityCheck:     rpc.Bind((*Controller).identityCheck),
 		rpc.MethodIdentityToken:     rpc.Bind((*Controller).identityToken),
@@ -367,9 +407,6 @@ func init() {
 		rpc.MethodDecisionResolve:   rpc.Bind((*Controller).decisionResolve),
 		rpc.MethodTicketUndefer:     rpc.Bind((*Controller).ticketUndefer),
 	}
-	controlapi.Register(methods, func(c *Controller, sc scope) (*controlapi.Service, rpc.Whoami) {
-		return c.api(), sc.identity()
-	})
 }
 
 func (c *Controller) housekeeping() {

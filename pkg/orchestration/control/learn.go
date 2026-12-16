@@ -19,14 +19,10 @@ func (c *Controller) knowledge() *knowledgesvc.Service {
 			Log:          c.log,
 			Config:       c.config,
 			Now:          c.now,
-			RequireAdmin: func(w rpc.Whoami, what string) error { return requireAdmin(conversationScope(w), what) },
-			RequireGrant: func(w rpc.Whoami, method, what string) error {
-				return c.requireGrant(conversationScope(w), method, what)
-			},
-			Current: scopedCall(c.current),
-			RedactWrite: func(w rpc.Whoami, what, target string, texts ...*string) {
-				c.redactWrite(conversationScope(w), what, target, texts...)
-			},
+			RequireAdmin: requireAdminWhoami,
+			RequireGrant: c.requireGrantWhoami,
+			Current:      c.currentWhoami,
+			RedactWrite:  c.redactWhoami,
 			EditPools:    c.editPools,
 			RecordEdit:   c.recordEdit,
 			GitHubOrHost: c.githubOrHost,
@@ -100,7 +96,7 @@ func (c *Controller) expireLearnings(ctx context.Context, cfg *config.Config) {
 }
 
 func (c *Controller) editGate() *runservice.Gate {
-	return &runservice.Gate{Store: runTickets{c.store}, Now: c.now, RestoreEdit: c.restoreEdit}
+	return &runservice.Gate{Store: c.store, Now: c.now, RestoreEdit: c.restoreEdit}
 }
 
 func (c *Controller) editPools(ctx context.Context, ls []domain.Learning) []string {
@@ -120,5 +116,5 @@ func (c *Controller) learnEdits(ctx context.Context, _ scope, p rpc.LearnEditsPa
 }
 
 func (c *Controller) editsHold(ctx context.Context, w config.EditsWhen, now time.Time) (string, error) {
-	return (&runservice.Gate{Store: runTickets{c.store}, Now: c.now}).EditsHold(ctx, w, now)
+	return (&runservice.Gate{Store: c.store, Now: c.now}).EditsHold(ctx, w, now)
 }

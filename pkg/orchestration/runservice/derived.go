@@ -131,7 +131,7 @@ func (c *Service) CloseDerived(ctx context.Context, t domain.Ticket, resolution,
 	if t.Holder != "" {
 		text += fmt.Sprintf(" (closed while %s held it)", t.Holder)
 	}
-	if _, err := c.Store.AddComment(ctx, "controller", t.ID, text); err != nil {
+	if _, err := store.AddComment(ctx, c.Store, "controller", t.ID, text); err != nil {
 		c.Log.WarnContext(ctx, "derived close comment", "ticket", t.ID, "err", err)
 		return
 	}
@@ -150,7 +150,7 @@ func (c *Service) CloseDerived(ctx context.Context, t domain.Ticket, resolution,
 func (c *Service) CommentOnce(ctx context.Context, id, text string) {
 	c.CommentMu.Lock()
 	defer c.CommentMu.Unlock()
-	comments, err := c.Store.Comments(ctx, id)
+	comments, err := store.Comments(ctx, c.Store, id)
 	if err != nil {
 		return
 	}
@@ -159,7 +159,7 @@ func (c *Service) CommentOnce(ctx context.Context, id, text string) {
 			return
 		}
 	}
-	_, _ = c.Store.AddComment(ctx, "controller", id, text)
+	_, _ = store.AddComment(ctx, c.Store, "controller", id, text)
 }
 
 // SweepDerived repairs what the event hooks missed (a crash, a close by

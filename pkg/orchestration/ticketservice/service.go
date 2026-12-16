@@ -5,7 +5,6 @@ package ticketservice
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -30,21 +28,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Store exposes individual ticket operations and the collections used by
-// inbox leases and write keys. It does not grant graph or lifecycle access.
-type Store interface {
-	ingest.InboxStore
-	Get(context.Context, string) (domain.Ticket, error)
-	List(context.Context, store.Filter) ([]domain.Ticket, error)
-	Update(context.Context, string, string, store.Update) (domain.Ticket, error)
-	Create(context.Context, string, store.NewTicket) (domain.Ticket, error)
-	AddComment(context.Context, string, string, string) (domain.Comment, error)
-}
-
 // Service is shared by the controller's RPCs, pollers and supervisor.
 // Passes take their config snapshot explicitly. Independent calls use Config.
 type Service struct {
-	Store   Store
+	Store   store.Store
 	Config  func() *config.Config
 	Root    config.Root
 	Clock   clock.Clock
@@ -70,26 +57,6 @@ type Service struct {
 	reconcileAt  time.Time
 }
 
-// EditSession retries from fresh fields. Only background saves detach writes from cancellation.
-func (s *Service) EditSession(ctx, writeCtx context.Context, actor, id string, fn func(*domain.SessionFields)) error {
-	for range 5 {
-		t, f, err := s.LoadSession(ctx, id)
-		if err != nil {
-			return err
-		}
-		fn(&f)
-		b, err := json.Marshal(f)
-		if err != nil {
-			return err
-		}
-		_, err = s.Store.Update(writeCtx, actor, id, store.Update{Fields: b, IfRevision: t.Revision})
-		if !errors.Is(err, domain.ErrConflict) {
-			return err
-		}
-	}
-	return fmt.Errorf("%w: session %s kept changing", domain.ErrConflict, id)
-}
-
 // SetPackMeta replaces one pack without overwriting concurrent edits to other packs.
 func (s *Service) SetPackMeta(ctx context.Context, actor, id, pack string, value any) (domain.Ticket, error) {
 	return s.EditMeta(ctx, actor, id, func(_ domain.Ticket, m map[string]json.RawMessage) (bool, error) {
@@ -101,37 +68,7 @@ func (s *Service) SetPackMeta(ctx context.Context, actor, id, pack string, value
 
 // EditMeta replays the edit on conflict. Returning false skips the write.
 func (s *Service) EditMeta(ctx context.Context, actor, id string, edit func(domain.Ticket, map[string]json.RawMessage) (bool, error)) (domain.Ticket, error) {
-	for attempt := 0; ; attempt++ {
-		t, err := s.Store.Get(ctx, id)
-		if err != nil {
-			return t, err
-		}
-		m := domain.MetaMap(t.Meta)
-		if m == nil {
-			m = map[string]json.RawMessage{}
-		}
-		if changed, err := edit(t, m); err != nil || !changed {
-			return t, err
-		}
-		b, err := json.Marshal(m)
-		if err != nil {
-			return t, err
-		}
-		t, err = s.Store.Update(ctx, actor, id, store.Update{Meta: b, IfRevision: t.Revision})
-		if attempt >= 5 || !errors.Is(err, domain.ErrConflict) {
-			return t, err
-		}
-	}
-}
-
-// LoadSession reads the ticket and fields at the same revision.
-func (s *Service) LoadSession(ctx context.Context, id string) (domain.Ticket, domain.SessionFields, error) {
-	t, err := s.Store.Get(ctx, id)
-	if err != nil {
-		return t, domain.SessionFields{}, err
-	}
-	f, err := domain.DecodeFields[domain.SessionFields](t)
-	return t, f, err
+	return store.EditMeta(ctx, s.Store, actor, id, edit)
 }
 
 // upsertMetaPack holds the key of a ticket made by ticket.upsert (#577):
@@ -158,7 +95,7 @@ func (s *Service) Upsert(ctx context.Context, actor string, p rpc.UpsertParams, 
 			return rpc.UpsertResult{Op: "none"}, nil
 		}
 		if note := joinNonEmpty(p.Title, p.Body); note != "" {
-			if _, err := s.Store.AddComment(ctx, actor, cur.ID, note); err != nil {
+			if _, err := store.AddComment(ctx, s.Store, actor, cur.ID, note); err != nil {
 				return rpc.UpsertResult{}, err
 			}
 		}
@@ -176,7 +113,7 @@ func (s *Service) Upsert(ctx context.Context, actor string, p rpc.UpsertParams, 
 		if err != nil {
 			return rpc.UpsertResult{}, err
 		}
-		t, err := s.Store.Create(ctx, actor, store.NewTicket{
+		t, err := store.Create(ctx, s.Store, actor, store.NewTicket{
 			Project: p.Project, Kind: domain.KindTask, Title: p.Title, Body: p.Body,
 			Pool: p.Pool, Labels: p.Labels, Meta: meta,
 		})

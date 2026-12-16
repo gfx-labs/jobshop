@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,44 +13,33 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/pack/tmpl"
 )
 
-// packFile is the schema of the mergeable work sections exported by CUE.
-type packFile struct {
-	Agents      map[string]Agent    `yaml:"agents"`
-	Pools       map[string]Pool     `yaml:"pools"`
-	Triggers    map[string]Trigger  `yaml:"triggers"`
-	Workflows   map[string]Workflow `yaml:"workflows"`
-	PromptRules []PromptRule        `yaml:"prompt_rules"`
-	Hooks       []Hook              `yaml:"hooks"`
-	Escalation  *EscalationChat     `yaml:"escalation"`
-	// Learnings.Kinds are appended to the host's (#524).
-	Learnings *LearningsConfig `yaml:"learnings"`
-	// SandboxProfiles merge per name like pools (#625).
-	SandboxProfiles map[string]Sandbox `yaml:"sandbox_profiles"`
-	// IsolationProfiles merge per name like pools (JOB-83).
-	IsolationProfiles map[string]Isolation `yaml:"isolation_profiles"`
-}
-
-// rootPackFile adds shared work definitions to the reusable pack schema.
-type rootPackFile struct {
-	Work           packFile            `yaml:",inline"`
-	DefaultProject string              `yaml:"default_project"`
-	Projects       map[string]Project  `yaml:"projects"`
-	Resources      map[string]Resource `yaml:"resources"`
-	MetaPacks      []string            `yaml:"meta_packs"`
-}
+// packKeys and rootPackKeys are the top-level Config keys a reusable pack
+// or root pack may export.
+var (
+	packKeys = []string{
+		"agents", "pools", "triggers", "workflows", "prompt_rules", "hooks",
+		"escalation", "learnings", "sandbox_profiles", "isolation_profiles",
+	}
+	rootPackKeys = []string{"default_project", "projects", "resources", "meta_packs"}
+)
 
 // checkPackLayer decodes one pack file's content strictly, so an unknown
 // key fails at that file. It is pack.Options.CheckLayer.
 func checkPackLayer(m map[string]any, root bool) error {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if !slices.Contains(packKeys, k) && (!root || !slices.Contains(rootPackKeys, k)) {
+			return fmt.Errorf("unknown field %q", k)
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
 	b, err := yaml.Marshal(m)
 	if err != nil {
 		return err
 	}
-	var schema any = &packFile{}
-	if root {
-		schema = &rootPackFile{}
-	}
-	return yaml.UnmarshalWithOptions(b, schema, yaml.Strict())
+	var c Config
+	return yaml.UnmarshalWithOptions(b, &c, yaml.Strict())
 }
 
 // lateVars are the template vars filled after load, so a pack's text keeps

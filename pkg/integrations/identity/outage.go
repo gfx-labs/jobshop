@@ -3,7 +3,6 @@ package identity
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -77,25 +76,6 @@ func (m *Minter) Probe(ctx context.Context, name string, id config.Identity, tar
 	if !config.IsGitHub(id.Kind) {
 		return nil
 	}
-	base := id.APIURL
-	if base == "" {
-		base = DefaultAPIURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/rate_limit", nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+t.Token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := m.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("identity %s: GET /rate_limit: %w", name, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return &HTTPError{Op: "identity " + name + ": GET /rate_limit", Code: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body))}
-	}
-	return nil
+	_, err = m.githubGet(ctx, name, id.APIURL, "/rate_limit", t.Token)
+	return err
 }

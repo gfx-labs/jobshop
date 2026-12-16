@@ -7,6 +7,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
 // defaultRecallLimit bounds Recall when no limit is given.
@@ -45,7 +46,7 @@ func (s *Store) recall(ctx context.Context, match, project, ticket string, lim i
 		if err := rows.Scan(&h.Kind, &h.Ref, &h.TicketID, &h.Project, &at, &h.Snippet, &h.Score); err != nil {
 			return nil, err
 		}
-		h.At = fromNS(at)
+		h.At = ticketstore.FromNS(at)
 		out = append(out, h)
 	}
 	return out, rows.Err()

@@ -303,7 +303,7 @@ type WaitAddParams struct {
 // WaitListParams lists waiting tickets; Project empty is all (admin) or
 // the session's.
 type WaitListParams struct {
-	Project string `json:"project,omitempty"`
+	Project string `json:"project,omitempty" short:"p" help:"Project (admin; default all)."`
 }
 
 // WaitItem is one waiting ticket.
@@ -316,8 +316,8 @@ type WaitItem struct {
 
 // WaitClearParams removes a ticket's wait; the ticket becomes ready.
 type WaitClearParams struct {
-	ID     string `json:"id,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	ID     string `json:"id,omitempty" arg:"" help:"Ticket id."`
+	Reason string `json:"reason,omitempty" short:"r" help:"Why the wait is cleared."`
 }
 
 // Artifact methods (#508): deliverables a human reads and acks in Desk.
@@ -381,6 +381,6 @@ type ArtifactShowResult struct {
 
 // ArtifactAckParams is artifact.ack.
 type ArtifactAckParams struct {
-	ID   string `json:"id"`
-	Note string `json:"note,omitempty"`
+	ID   string `json:"id" arg:"" help:"Artifact ticket id."`
+	Note string `json:"note,omitempty" short:"n" help:"Note, added as a comment."`
 }

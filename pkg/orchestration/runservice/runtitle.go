@@ -9,6 +9,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -163,7 +164,7 @@ func (c *Service) planTitle(ctx context.Context, cfg *config.Config, w config.Wo
 		return "", nil
 	}
 	if p.Key != "" {
-		if _, err := c.Store.OpenRun(ctx, p.Workflow, p.Key); err == nil {
+		if _, err := store.OpenRun(ctx, c.Store, p.Workflow, p.Key); err == nil {
 			return "", nil
 		}
 	}
@@ -178,7 +179,7 @@ func (c *Service) FindingTitle(ctx context.Context, cfg *config.Config, tr confi
 	if !ok {
 		return "", nil
 	}
-	if _, err := c.Store.OpenRun(ctx, workflow, key); err == nil {
+	if _, err := store.OpenRun(ctx, c.Store, workflow, key); err == nil {
 		return "", nil
 	}
 	return c.sourceTitle(ctx, cfg, src)

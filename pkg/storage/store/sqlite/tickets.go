@@ -3,16 +3,14 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"math/rand/v2"
+	"encoding/json"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
+	"github.com/nullism/bqb"
 
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqldb"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
 // Options configures Open.
@@ -42,13 +40,10 @@ type Options struct {
 type Store struct {
 	*ticketstore.Core
 	db *sql.DB
-	q  *sqldb.Queries
-	// rdb and rq serve reads outside a transaction.
+	// rdb serves reads outside a transaction.
 	rdb *sql.DB
-	rq  *sqldb.Queries
 	// wc and rc are the statement caches of db and rdb (#433).
 	wc, rc *stmtCache
-	reg    *registry
 	// busyRetry reruns a transaction on SQLITE_BUSY (Concurrent only).
 	busyRetry bool
 	commit    func()
@@ -58,28 +53,65 @@ type Store struct {
 
 var _ store.Store = (*Store)(nil)
 
+// SQLite-specific dialect queries: json_each avoids variable-length IN
+// statements (#1366), and ticket_meta carries created_at for
+// ticket_meta_newest (#1314).
+const sqliteLabelsForSQL = `-- name: LabelsFor :many
+SELECT ticket_id, label FROM labels
+WHERE ticket_id IN (SELECT value FROM json_each($1))
+ORDER BY ticket_id, label
+`
+
+const sqliteAddTicketMetaSQL = `-- name: AddTicketMeta :exec
+INSERT INTO ticket_meta (ticket_id, pack, mkey, value, created_at)
+SELECT $1, $2, $3, $4, t.created_at FROM tickets t WHERE t.id = $1
+`
+
+func sqliteLabelsArg(ids []string) (any, error) {
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
 // newStore returns a store over the writer db and the reader pool rdb
 // (nil: read on db). Close closes both.
 func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 	s := &Store{
-		db: db, wc: newStmtCache(db), reg: &registry{}, busyRetry: opt.Concurrent,
+		db: db, wc: newStmtCache(db), busyRetry: opt.Concurrent,
 		commit: opt.OnCommit,
 	}
-	s.q = s.wc.bind(db)
-	s.rdb, s.rc, s.rq = db, s.wc, s.q
+	s.rdb, s.rc = db, s.wc
 	if rdb != nil {
 		s.rdb, s.rc = rdb, newStmtCache(rdb)
-		s.rq = s.rc.bind(rdb)
 	}
 	var err error
 	s.Core, err = ticketstore.New(db, ticketstore.Backend{
-		Reader: s.rq, Write: s.sqlTx, Candidate: s.claimCandidate, Each: s.each,
-		Bind: func(tx *sql.Tx) ticketstore.Queries { return s.wc.bind(tx) }, Constraint: classifyErr, PrecheckLeases: true,
+		Reader:           s.rc.conn(s.rdb),
+		Bind:             func(tx *sql.Tx) ticketstore.DBTX { return s.wc.conn(tx) },
+		Write:            s.sqlTx,
+		Render:           func(q *bqb.Query) (string, []any, error) { return q.ToSql() },
+		Candidate:        s.claimCandidate,
+		Constraint:       classifyErr,
+		LabelsForSQL:     sqliteLabelsForSQL,
+		LabelsArg:        sqliteLabelsArg,
+		AddTicketMetaSQL: sqliteAddTicketMetaSQL,
+		Collections:      s.collectionDialect(),
+		PrecheckLeases:   true,
 	}, opt.Now, opt.Prefix, opt.IDs)
 	if err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// DB is the store's write database. storemigrate copies into it.
+func (s *Store) DB() *sql.DB { return s.db }
+
+// WriteTx runs fn in a write transaction, as the ticket writes do.
+func (s *Store) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	return s.sqlTx(ctx, fn)
 }
 
 // Close closes the database.
@@ -90,45 +122,12 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// busyTries bounds how often tx reruns a transaction that lost a write
-// race. Only Concurrent databases hit it.
-const busyTries = 16
-
 // sqlTx runs fn in a write transaction, rerunning it when it loses a
 // write race. Collections (#579) use it with plain SQL.
 func (s *Store) sqlTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	var err error
-	for try := range busyTries {
-		if err = s.txOnce(ctx, fn); !s.isBusy(err) {
-			break
-		}
-		// Rerunning at once lets the same writers collide again in
-		// lockstep until the tries run out (#527); a random, growing
-		// wait spreads them.
-		if try < busyTries-1 && !busyWait(ctx, try) {
-			break
-		}
-	}
-	// A lost write race means the caller's read is stale, as with a
-	// revision mismatch, and retrying is safe.
-	if s.isBusy(err) {
-		return fmt.Errorf("%w: %w", domain.ErrConflict, err)
-	}
-	return err
-}
-
-// busyWait sleeps a random time up to 1ms<<try (capped at 64ms). It
-// reports false if ctx ends first.
-func busyWait(ctx context.Context, try int) bool {
-	d := time.Duration(rand.Int64N(int64(time.Millisecond << min(try, 6))))
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
+	return ticketstore.RetryTx(ctx, s.isBusy, nil, func() error {
+		return s.txOnce(ctx, fn)
+	})
 }
 
 func (s *Store) isBusy(err error) bool {

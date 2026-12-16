@@ -33,12 +33,12 @@ import (
 
 type stubQueueHost struct {
 	clk clock.Clock
-	st  ingest.InboxStore
+	st  store.Store
 	dir string
 }
 
 func (h stubQueueHost) Clock() clock.Clock           { return h.clk }
-func (h stubQueueHost) Store() ingest.InboxStore     { return h.st }
+func (h stubQueueHost) Store() store.Store           { return h.st }
 func (h stubQueueHost) SpoolPath() string            { return filepath.Join(h.dir, "spool") }
 func (h stubQueueHost) WakeWaits([]domain.InboxItem) {}
 func (h stubQueueHost) Drained([]domain.InboxItem)   {}
@@ -68,7 +68,7 @@ func newIngestHarness(t *testing.T, hooks []config.AdmissionHook, intake ...stri
 	q := queue.New(stubQueueHost{clk: clk, st: st, dir: dir}, testutil.DiscardLog())
 	h := &ingestHarness{t: t, dir: dir, st: st, clk: clk, cfg: cfg, q: q}
 	h.svc = &ticketservice.Service{
-		Store:   ticketStore{st},
+		Store:   st,
 		Config:  func() *config.Config { return h.cfg },
 		Root:    config.Root{Dir: dir},
 		Clock:   clk,

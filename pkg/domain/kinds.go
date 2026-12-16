@@ -496,16 +496,13 @@ func StepFailure(t *Ticket) (f StepFields, exhausted, isStep bool, err error) {
 	if t.Kind != KindStep {
 		return f, false, false, nil
 	}
-	if f, err = DecodeFields[StepFields](*t); err != nil {
+	if err = EditFields(t, func(sf *StepFields) {
+		sf.Failures++
+		sf.StructuredOutput = nil
+		f = *sf
+	}); err != nil {
 		return f, false, true, err
 	}
-	f.Failures++
-	f.StructuredOutput = nil
-	b, err := json.Marshal(f)
-	if err != nil {
-		return f, false, true, err
-	}
-	t.Fields = b
 	return f, f.Failures >= f.Retries, true, nil
 }
 
@@ -631,6 +628,22 @@ func DecodeFields[T Fields](t Ticket) (T, error) {
 	dec.UseNumber()
 	err := dec.Decode(&f)
 	return f, err
+}
+
+// EditFields decodes t's typed fields, passes them to fn and writes the
+// re-encoded JSON back to t.Fields. T must match t.Kind.
+func EditFields[T Fields](t *Ticket, fn func(*T)) error {
+	f, err := DecodeFields[T](*t)
+	if err != nil {
+		return err
+	}
+	fn(&f)
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	t.Fields = b
+	return nil
 }
 
 // NormalizeMeta checks that meta is an object whose values are objects, one

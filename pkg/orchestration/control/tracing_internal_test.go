@@ -305,7 +305,7 @@ func TestTickGaugeReadsWithoutListener(t *testing.T) {
 			c.store = reads
 			// A drained pass still heartbeats and sweeps runs, but does not
 			// read ready work for scale decisions. Any ready read is a gauge.
-			c.super.drain.Store(true)
+			c.draining.Store(true)
 			cfg := c.config()
 			c.supervise(t.Context(), cfg, time.Minute)
 			c.sweepRuns(t.Context(), cfg)

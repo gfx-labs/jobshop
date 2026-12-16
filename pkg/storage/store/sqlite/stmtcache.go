@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"sync"
 
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqldb"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
-// stmtCacheMax bounds the cache. sqldb queries are a fixed set, but
+// stmtCacheMax bounds the cache. Shared ticket queries are a fixed set, but
 // queries built in Go (List filters, IN lists) can make many texts, so the
 // cache stops growing once full and later texts run unprepared (#433).
 const stmtCacheMax = 512
@@ -159,19 +159,8 @@ func (t cachedTx) QueryRowContext(ctx context.Context, q string, args ...any) *s
 	return t.Tx.QueryRowContext(ctx, q, args...)
 }
 
-// bind returns the queries over d through the cache.
-func (c *stmtCache) bind(d sqldb.DBTX) *sqldb.Queries {
-	switch v := d.(type) {
-	case *sql.DB:
-		return sqldb.New(cachedDB{DB: v, c: c})
-	case *sql.Tx:
-		return sqldb.New(cachedTx{Tx: v, c: c})
-	}
-	return sqldb.New(d)
-}
-
-// conn returns d through the cache, for the store's queries built in Go.
-func (c *stmtCache) conn(d sqldb.DBTX) sqldb.DBTX {
+// conn returns d through the cache.
+func (c *stmtCache) conn(d ticketstore.DBTX) ticketstore.DBTX {
 	switch v := d.(type) {
 	case *sql.DB:
 		return cachedDB{DB: v, c: c}

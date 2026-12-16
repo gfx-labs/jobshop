@@ -119,12 +119,11 @@ func defaults(o Options) (Options, error) {
 	o.ShellEnv = slices.Clone(o.ShellEnv)
 	auth := make(map[string]Credential, len(o.Auth))
 	for name, cred := range o.Auth {
-		headers := make(map[string]string, len(cred.Headers))
-		for key, value := range cred.Headers {
-			headers[key] = value
-		}
 		cred.Secrets = slices.Clone(cred.Secrets)
-		cred.Headers, cred.Origins = headers, slices.Clone(cred.Origins)
+		cred.Headers, cred.Origins = maps.Clone(cred.Headers), slices.Clone(cred.Origins)
+		if cred.Headers == nil {
+			cred.Headers = map[string]string{}
+		}
 		for _, origin := range cred.Origins {
 			if _, err := parseHTTPOrigin(origin); err != nil {
 				return o, fmt.Errorf("credential %q: invalid origin", name)
@@ -406,7 +405,7 @@ func (e *Engine) invoke(ctx context.Context, entry string, fn *starlark.Function
 		return Result{}, err
 	}
 	value, err := starlark.Call(thread, fn, values, nil)
-	output := inv.redact(inv.output.String()).(string)
+	output := inv.redactString(inv.output.String())
 	if len(output) > e.options.Limits.OutputBytes {
 		return Result{Decisions: inv.decisions}, fmt.Errorf("hook %s: redacted output byte limit exceeded", entry)
 	}

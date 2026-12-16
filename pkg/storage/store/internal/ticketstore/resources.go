@@ -13,11 +13,11 @@ import (
 // one transaction.
 func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) error {
 	caps := r.Caps
-	return s.tx(ctx, func(q Queries) error {
-		if err := setProviders(ctx, q, r.Providers); err != nil {
+	return s.tx(ctx, func(db DBTX) error {
+		if err := setProviders(ctx, db, r.Providers); err != nil {
 			return err
 		}
-		if err := q.DeleteResourceCaps(ctx); err != nil {
+		if err := deleteResourceCaps(ctx, db); err != nil {
 			return err
 		}
 		for _, name := range slices.Sorted(maps.Keys(caps)) {
@@ -25,7 +25,7 @@ func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) error 
 			if n <= 0 {
 				return fmt.Errorf("%w: resource %s: capacity must be > 0", domain.ErrInvalid, name)
 			}
-			if err := q.InsertResourceCap(ctx, InsertResourceCapParams{Name: name, Capacity: int64(n)}); err != nil {
+			if err := insertResourceCap(ctx, db, name, int64(n)); err != nil {
 				return err
 			}
 		}
@@ -58,7 +58,7 @@ func (s *Core) Resources(ctx context.Context, pool string) (domain.ResourceRepor
 
 // resourceUse reports every key held or waited on, with its capacity.
 func (s *Core) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
-	caps, err := s.engine.Reader.ResourceCaps(ctx)
+	caps, err := resourceCaps(ctx, s.engine.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -66,11 +66,11 @@ func (s *Core) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
 	for _, c := range caps {
 		capOf[c.Name] = int(c.Capacity)
 	}
-	use, err := s.engine.Reader.ResourceUse(ctx)
+	use, err := resourceUseRows(ctx, s.engine.Reader)
 	if err != nil {
 		return nil, err
 	}
-	wait, err := s.engine.Reader.ResourceWaiting(ctx)
+	wait, err := resourceWaiting(ctx, s.engine.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (s *Core) resourceWaits(ctx context.Context, use []domain.ResourceUse) ([]d
 	if len(full) == 0 {
 		return nil, nil
 	}
-	rows, err := s.engine.Reader.ResourceWaiters(ctx, ns(s.now()))
+	rows, err := resourceWaiters(ctx, s.engine.Reader, NS(s.now()))
 	if err != nil {
 		return nil, err
 	}

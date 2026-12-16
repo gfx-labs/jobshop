@@ -382,12 +382,7 @@ func (c *Config) checkA2AGateway(g Gateway) error {
 			return fmt.Errorf("escalations: %q must be all or one of %v", k, EscalationCauses)
 		}
 	}
-	if g.Poll != "" {
-		if d, err := time.ParseDuration(g.Poll); err != nil || d < time.Second {
-			return fmt.Errorf("poll %q must be a duration of at least 1s", g.Poll)
-		}
-	}
-	return nil
+	return checkMinDuration("poll", g.Poll, time.Second, "1s", false)
 }
 
 // PollDuration is Poll parsed, or 30s.

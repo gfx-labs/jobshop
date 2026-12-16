@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"math"
-	"net/netip"
 	"os/user"
 	"strconv"
 	"strings"
@@ -72,14 +71,17 @@ func (u IsolationUser) GIDOrUID() int {
 	return u.UID
 }
 
+func (i *Isolation) profileNames() []string { return i.Profiles }
+
+func (r IsolationRule) ruleLabels() []string  { return r.Labels }
+func (r IsolationRule) ruleValue() *Isolation { return &r.Isolation }
+
 func (i *Isolation) check(profiles map[string]Isolation) error {
 	if i == nil {
 		return nil
 	}
-	for _, p := range i.Profiles {
-		if _, ok := profiles[p]; !ok {
-			return fmt.Errorf("isolation profile %q is not in isolation_profiles", p)
-		}
+	if err := checkProfileRefs("isolation", "isolation_profiles", i.Profiles, profiles); err != nil {
+		return err
 	}
 	if u := i.User; u != nil {
 		if u.UID < 0 || u.GIDOrUID() < 0 || u.MapUID <= 0 || u.MapGID <= 0 {
@@ -163,39 +165,6 @@ func ParseBytes(s string) (string, error) {
 	return strconv.FormatUint(n*mult, 10), nil
 }
 
-// isolationLevels lists the fragments that make up pool's isolation,
-// lowest precedence first, like sandboxLevels.
-func (c *Config) isolationLevels(pool string) []isolationLevel {
-	p := c.Pools[pool]
-	a := c.Agents[p.Agent]
-	var out []isolationLevel
-	add := func(source string, s *Isolation) {
-		if s == nil {
-			return
-		}
-		for _, name := range s.Profiles {
-			if pr, ok := c.IsolationProfiles[name]; ok {
-				out = append(out, isolationLevel{"profile " + name + " (" + source + ")", &pr})
-			}
-		}
-		out = append(out, isolationLevel{source, s})
-	}
-	add("defaults", c.Defaults.Isolation)
-	for i, r := range c.Defaults.IsolationByLabel {
-		if p.HasLabels(r.Labels) {
-			add(ruleSource(i, r.Labels), &r.Isolation)
-		}
-	}
-	add("agent "+p.Agent, a.Isolation)
-	add("pool", p.Isolation)
-	return out
-}
-
-type isolationLevel struct {
-	source string
-	iso    *Isolation
-}
-
 // IsolationFor merges the default, label rule, agent and pool isolation of
 // pool. Each of user and limits is taken whole from the most specific
 // level that sets it.
@@ -212,19 +181,19 @@ func (c *Config) ExplainIsolation(pool string) []MergedEntry {
 }
 
 func (c *Config) mergeIsolation(pool string) (Isolation, []MergedEntry) {
+	p := c.Pools[pool]
 	var out Isolation
 	var ex entries
-	for _, l := range c.isolationLevels(pool) {
-		if u := l.iso.User; u != nil {
+	walkLevels(p, c.IsolationProfiles, c.Defaults.Isolation, c.Defaults.IsolationByLabel, c.Agents[p.Agent].Isolation, p.Isolation, func(source string, iso *Isolation) {
+		if u := iso.User; u != nil {
 			out.User = u
-			gid := u.GIDOrUID()
-			ex.set("user", fmt.Sprintf("uid %d gid %d mapped to %d:%d groups %v", u.UID, gid, u.MapUID, u.MapGID, u.Groups), l.source)
+			ex.set("user", fmt.Sprintf("uid %d gid %d mapped to %d:%d groups %v", u.UID, u.GIDOrUID(), u.MapUID, u.MapGID, u.Groups), source)
 		}
-		if lim := l.iso.Limits; lim != nil {
+		if lim := iso.Limits; lim != nil {
 			out.Limits = lim
-			ex.set("limits", fmt.Sprintf("cpu %q memory %q memory_high %q swap %q pids %d", lim.CPU, lim.Memory, lim.MemoryHigh, lim.Swap, lim.Pids), l.source)
+			ex.set("limits", fmt.Sprintf("cpu %q memory %q memory_high %q swap %q pids %d", lim.CPU, lim.Memory, lim.MemoryHigh, lim.Swap, lim.Pids), source)
 		}
-	}
+	})
 	return out, ex.all
 }
 
@@ -241,17 +210,4 @@ func LookupGroup(g string) (int, error) {
 		return 0, fmt.Errorf("group %q: %w", g, err)
 	}
 	return strconv.Atoi(gr.Gid)
-}
-
-// checkDeny validates sandbox deny CIDRs.
-func checkDeny(network string, deny []string) error {
-	if len(deny) > 0 && network != NetworkPasta && network != "" {
-		return fmt.Errorf("sandbox deny needs network %s", NetworkPasta)
-	}
-	for _, d := range deny {
-		if _, err := netip.ParsePrefix(d); err != nil {
-			return fmt.Errorf("sandbox deny %q: %w", d, err)
-		}
-	}
-	return nil
 }

@@ -23,22 +23,12 @@ type runCmd struct {
 }
 
 type runStartCmd struct {
-	Workflow string            `arg:"" help:"Workflow name from the config."`
-	Var      map[string]string `short:"v" help:"Workflow var, k=v (repeatable)."`
-	Key      string            `short:"k" help:"Dedup key: returns the open run with this workflow and key instead of starting another."`
-	Project  string            `help:"Project (default: the first step's pool project)."`
-	Title    string            `help:"Run title (default: the title of the run's issue or PR, else the workflow and key)."`
-	After    []string          `help:"Ticket or run id the first step waits on (repeatable); the edge is created with the run."`
-	Force    bool              `help:"Skip the intake gate: start a Linear issue's run even when linear eligible refuses it."`
-	JSON     bool              `help:"Print JSON."`
-}
-
-func (c runStartCmd) params() rpc.RunStartParams {
-	return rpc.RunStartParams{Workflow: c.Workflow, Vars: c.Var, Key: c.Key, Project: c.Project, Title: c.Title, After: c.After, Force: c.Force}
+	rpc.RunStartParams `embed:""`
+	JSON               bool `help:"Print JSON."`
 }
 
 func (c runStartCmd) Run(g *Globals) error {
-	return g.runCall(rpc.MethodRunStart, c.params(), c.JSON)
+	return g.runCall(rpc.MethodRunStart, c.RunStartParams, c.JSON)
 }
 
 type runShowCmd struct {
@@ -51,25 +41,17 @@ func (c runShowCmd) Run(g *Globals) error {
 }
 
 type runListCmd struct {
-	Project  string `help:"Project."`
-	State    string `short:"s" enum:",open,running,needs_human,done,cancelled" default:"" help:"Run state; open is running and needs_human."`
-	Workflow string `help:"Only runs of this workflow (exact name)."`
-	Key      string `help:"Only runs with this key (exact), closed ones included."`
-	Limit    int    `short:"n" help:"Max results (default 500)."`
-	Brief    bool   `help:"Per run only id, state, workflow, key, title and resolution, not the full fields."`
-	JSON     bool   `help:"Accepted and ignored: the output is always JSON."`
-}
-
-func (c runListCmd) params() rpc.RunListParams {
-	return rpc.RunListParams{Project: c.Project, State: c.State, Workflow: c.Workflow, Key: c.Key, Limit: c.Limit}
+	rpc.RunListParams `embed:""`
+	Brief             bool `help:"Per run only id, state, workflow, key, title and resolution, not the full fields."`
+	JSON              bool `help:"Accepted and ignored: the output is always JSON."`
 }
 
 func (c runListCmd) Run(g *Globals) error {
 	if !c.Brief {
-		return g.call(rpc.MethodRunList, c.params(), nil)
+		return g.call(rpc.MethodRunList, c.RunListParams, nil)
 	}
 	var runs []domain.Ticket
-	if err := g.call(rpc.MethodRunList, c.params(), &runs); err != nil {
+	if err := g.call(rpc.MethodRunList, c.RunListParams, &runs); err != nil {
 		return err
 	}
 	out, err := briefRuns(runs)
@@ -107,28 +89,21 @@ func briefRuns(runs []domain.Ticket) ([]briefRun, error) {
 }
 
 type runCancelCmd struct {
-	ID     string `arg:"" help:"Run id."`
-	Reason string `short:"r" help:"Why the run is cancelled: added as a comment on the run before it is cancelled."`
-	JSON   bool   `help:"Print JSON."`
+	rpc.RunCancelParams `embed:""`
+	JSON                bool `help:"Print JSON."`
 }
 
 func (c runCancelCmd) Run(g *Globals) error {
-	return g.runCall(rpc.MethodRunCancel, rpc.RunCancelParams{ID: c.ID, Reason: c.Reason}, c.JSON)
+	return g.runCall(rpc.MethodRunCancel, c.RunCancelParams, c.JSON)
 }
 
 type runResumeCmd struct {
-	ID    string `arg:"" help:"Run id."`
-	Step  string `help:"Step id to reopen (default: the first step not closed done)."`
-	Repin bool   `help:"Move a callback workflow run to the live callback manifest first (admin socket): for 'hook manifest changed' after a deploy."`
-	JSON  bool   `help:"Print JSON."`
-}
-
-func (c runResumeCmd) params() rpc.RunResumeParams {
-	return rpc.RunResumeParams{ID: c.ID, Step: c.Step, Repin: c.Repin}
+	rpc.RunResumeParams `embed:""`
+	JSON                bool `help:"Print JSON."`
 }
 
 func (c runResumeCmd) Run(g *Globals) error {
-	return g.runCall(rpc.MethodRunResume, c.params(), c.JSON)
+	return g.runCall(rpc.MethodRunResume, c.RunResumeParams, c.JSON)
 }
 
 // runCall calls a method returning rpc.RunResult and prints it as text,
@@ -284,34 +259,23 @@ func (c batchShowCmd) Run(g *Globals) error {
 	return printBatch(os.Stdout, r)
 }
 
-type batchListCmd struct {
-	Project string `help:"Project."`
-	Limit   int    `short:"n" help:"Max results (default 500)."`
-}
+type batchListCmd rpc.BatchListParams
 
 func (c batchListCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodBatchList, rpc.BatchListParams(c), nil)
 }
 
 type batchStartCmd struct {
-	Key      string   `short:"k" required:"" help:"Batch key: returns the open batch with this key instead of starting another."`
-	Issues   []string `required:"" sep:"," help:"Issue numbers, comma separated (122,123,125)."`
-	Order    []string `help:"Order chain a>b>c: b's first step waits on a's last (repeatable)."`
-	Workflow string   `help:"Workflow each member runs (default pr-work)."`
-	Project  string   `help:"Project (default: the workflow's)."`
-	JSON     bool     `help:"Print JSON."`
-}
-
-func (c batchStartCmd) params() rpc.BatchStartParams {
-	return rpc.BatchStartParams{Key: c.Key, Issues: c.Issues, Order: c.Order, Workflow: c.Workflow, Project: c.Project}
+	rpc.BatchStartParams `embed:""`
+	JSON                 bool `help:"Print JSON."`
 }
 
 func (c batchStartCmd) Run(g *Globals) error {
 	if c.JSON {
-		return g.call(rpc.MethodBatchStart, c.params(), nil)
+		return g.call(rpc.MethodBatchStart, c.BatchStartParams, nil)
 	}
 	var r rpc.BatchResult
-	if err := g.call(rpc.MethodBatchStart, c.params(), &r); err != nil {
+	if err := g.call(rpc.MethodBatchStart, c.BatchStartParams, &r); err != nil {
 		return err
 	}
 	return printBatch(os.Stdout, r)

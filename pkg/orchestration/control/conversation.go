@@ -21,13 +21,8 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Only session.subscribe needs the socket. Internal calls keep the caller's identity.
-func conversationScope(w rpc.Whoami) scope {
-	return scope{actor: w.Actor, admin: w.Admin, session: w.Session, project: w.Project, pool: w.Pool}
-}
-
 func scopedCall[P, R any](f func(context.Context, scope, P) (R, error)) func(context.Context, rpc.Whoami, P) (R, error) {
-	return func(ctx context.Context, w rpc.Whoami, p P) (R, error) { return f(ctx, conversationScope(w), p) }
+	return func(ctx context.Context, w rpc.Whoami, p P) (R, error) { return f(ctx, scopeOf(w), p) }
 }
 
 func (c *Controller) conversations() *service.Service {
@@ -38,16 +33,13 @@ func (c *Controller) conversations() *service.Service {
 func newConversationService(c *Controller) *service.Service {
 	s := &service.Service{
 		Store: c.store, Root: c.root, Log: c.log, Config: c.config, Now: c.now, LeaseDur: c.leaseDur,
-		Source:   func(cfg *config.Config) attention.Source { return attentionSource{c, cfg} },
-		EditMeta: c.tickets().EditMeta, SetPackMeta: c.tickets().SetPackMeta,
-		RequireGrant: func(w rpc.Whoami, method, what string) error {
-			return c.requireGrant(conversationScope(w), method, what)
-		},
-		RedactWrite: func(w rpc.Whoami, what, target string, texts ...*string) {
-			c.redactWrite(conversationScope(w), what, target, texts...)
-		},
+		Source:       func(cfg *config.Config) attention.Source { return attentionSource{c: c, cfg: cfg} },
+		EditMeta:     c.tickets().EditMeta,
+		SetPackMeta:  c.tickets().SetPackMeta,
+		RequireGrant: c.requireGrantWhoami,
+		RedactWrite:  c.redactWhoami,
 		CloseTicket: func(ctx context.Context, cfg *config.Config, w rpc.Whoami, p rpc.CloseParams) (any, error) {
-			return c.closeTicketIn(ctx, cfg, conversationScope(w), p)
+			return c.closeTicketIn(ctx, cfg, scopeOf(w), p)
 		},
 		Sessions: service.Sessions{
 			Start: func(ctx context.Context, cfg *config.Config, actor, pool, key string) (domain.Ticket, error) {
@@ -63,8 +55,8 @@ func newConversationService(c *Controller) *service.Service {
 			},
 			Close: scopedCall(c.sessionCloseRPC), Info: c.sessionInfo, Load: c.loadSession,
 			UpdateFields: c.updateSessionFields, SetDisplayName: c.setDisplayName, Notify: c.notifySession,
-			Counted: countedSessions, Draining: c.super.drain.Load, Wake: c.super.wakeRunner,
-			Watch: c.super.watch, Watched: c.super.watched, IsReadOnly: c.super.isReadOnly, SetReadOnly: c.super.setReadOnly,
+			Counted: countedSessions, Draining: c.draining.Load, Wake: c.super.WakeRunner,
+			Watch: c.super.Watch, Watched: c.super.Watched, IsReadOnly: c.super.IsReadOnly, SetReadOnly: c.super.SetReadOnly,
 		},
 		Stream: service.Stream{Clock: c.clk, Redactor: func(id string) *redact.Redactor { return c.redactor(sessionEnv(c.root.SessionDir(id))) }},
 		Workflow: service.Workflow{
@@ -87,9 +79,12 @@ func newConversationService(c *Controller) *service.Service {
 			CountClose:        c.countClose, WakeWaits: c.waits.All,
 		},
 		Reports: service.Reports{
-			Current: scopedCall(c.current), HeldClaim: scopedCall(c.heldClaim), BlockedLabel: blockedLabel,
-			RecordAnswer: c.recordAnswer, WakeQuestionClosed: c.wakeQuestionClosed,
-			Unblock: func(ctx context.Context, qt domain.Ticket) { c.linearSvc().Unblock(ctx, qt) },
+			Current:            c.currentWhoami,
+			HeldClaim:          c.heldClaimWhoami,
+			BlockedLabel:       blockedLabel,
+			RecordAnswer:       c.recordAnswer,
+			WakeQuestionClosed: c.wakeQuestionClosed,
+			Unblock:            func(ctx context.Context, qt domain.Ticket) { c.linearSvc().Unblock(ctx, qt) },
 		},
 	}
 	if c.events != nil {
@@ -209,10 +204,6 @@ func (c *Controller) answerQuestion(ctx context.Context, sc scope, p rpc.AnswerP
 	return c.conversations().AnswerQuestion(ctx, sc.identity(), p)
 }
 
-func (c *Controller) closeRequestChanges(ctx context.Context, cfg *config.Config, sc scope, id string, cl *store.Claim, findings string) (domain.Ticket, error) {
-	return c.conversations().CloseRequestChanges(ctx, cfg, sc.identity(), id, cl, findings)
-}
-
 // The attention projection lives in pkg/conversation/attention (JOB-147).
 // The controller supplies subsystem and health snapshots for a single config.
 
@@ -222,10 +213,13 @@ const (
 )
 
 // attentionSource is the controller as attention.Source. cfg is the
-// config the caller holds, so one pass reads one config.
+// config the caller holds, so one pass reads one config. When decisionsOnly
+// is set, host rows (resources, ingest, journal lag, stale tickets, pools,
+// config) are skipped so status.summary pays no extra reads for them.
 type attentionSource struct {
-	c   *Controller
-	cfg *config.Config
+	c             *Controller
+	cfg           *config.Config
+	decisionsOnly bool
 }
 
 func (s attentionSource) Now() time.Time { return s.c.now() }
@@ -263,6 +257,9 @@ func (s attentionSource) TimedOut(ctx context.Context) ([]attention.Waiting, err
 // Subsystems are the rows the resource, ingest and journal shipping
 // subsystems own.
 func (s attentionSource) Subsystems(ctx context.Context) ([]rpc.AttentionItem, error) {
+	if s.decisionsOnly {
+		return nil, nil
+	}
 	items, err := s.c.resourceAttention(ctx, s.cfg)
 	if err != nil {
 		return nil, err
@@ -276,10 +273,16 @@ func (s attentionSource) Subsystems(ctx context.Context) ([]rpc.AttentionItem, e
 }
 
 func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error) {
+	if s.decisionsOnly {
+		return nil, nil
+	}
 	return s.c.tickets().StaleAttention(ctx, s.cfg)
 }
 
 func (s attentionSource) Health() attention.Health {
+	if s.decisionsOnly {
+		return attention.Health{}
+	}
 	c := s.c
 	health := c.sched.Health(c.now())
 	configHealth := c.configWatch.Health()

@@ -70,7 +70,7 @@ func newSlotManager(t *testing.T) (*sessionmanager.Manager, store.Store, *config
 func managerWith(dir string, st store.Store, cfg *config.Config) *sessionmanager.Manager {
 	return &sessionmanager.Manager{
 		Super:       sessionmanager.NewSupervisor(),
-		Store:       sessionmanager.BindStore(st),
+		Store:       st,
 		Root:        config.Root{Dir: dir},
 		Config:      func() *config.Config { return cfg },
 		Log:         testutil.DiscardLog(),

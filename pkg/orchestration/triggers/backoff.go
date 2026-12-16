@@ -2,7 +2,6 @@ package triggers
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -112,10 +111,8 @@ func (e *Engine) changedIn(ctx context.Context, name string, from, to time.Time)
 
 // filedBy reports whether t carries meta.trigger.name == name.
 func filedBy(t domain.Ticket, name string) bool {
-	var m struct {
-		Trigger struct {
-			Name string `json:"name"`
-		} `json:"trigger"`
-	}
-	return json.Unmarshal(t.Meta, &m) == nil && m.Trigger.Name == name
+	m, ok := domain.DecodeMeta[struct {
+		Name string `json:"name"`
+	}](t.Meta, Pack)
+	return ok && m.Name == name
 }

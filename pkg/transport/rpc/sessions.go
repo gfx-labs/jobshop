@@ -57,7 +57,7 @@ type SessionRestartParams struct {
 
 // SessionSandboxParams names the session whose sandbox to show.
 type SessionSandboxParams struct {
-	ID string `json:"id"`
+	ID string `json:"id" arg:"" help:"Session id."`
 }
 
 // SessionSandboxResult is the sandbox the session's next spawn would get.
@@ -80,7 +80,7 @@ type SessionSandboxResult struct {
 
 // SessionPromptParams names the session whose next prompt to show.
 type SessionPromptParams struct {
-	ID string `json:"id"`
+	ID string `json:"id" arg:"" help:"Session id."`
 }
 
 // PromptPart is one labeled piece of a prompt. Source is "pool",
@@ -422,11 +422,11 @@ var (
 // Since is a lookback when Start is zero. Limit defaults to 1000, at
 // most 10000.
 type JournalSearchParams struct {
-	Query string        `json:"query"`
-	Since time.Duration `json:"since,omitempty"`
-	Start time.Time     `json:"start,omitzero"`
-	Until time.Time     `json:"until,omitzero"`
-	Limit int           `json:"limit,omitempty"`
+	Query string        `json:"query" arg:"" help:"LogsQL query. Rows are deduped by (session, seq) with '| uniq by (session, seq)' if a resend made doubles."`
+	Since time.Duration `json:"since,omitempty" help:"Look back this far, e.g. 2h. Default: all."`
+	Start time.Time     `json:"start,omitzero" kong:"-"`
+	Until time.Time     `json:"until,omitzero" help:"End of the window (RFC3339)."`
+	Limit int           `json:"limit,omitempty" help:"Most rows (default 1000, max 10000)."`
 }
 
 // JournalSearchResult holds VictoriaLogs result rows as it returned them:
@@ -439,7 +439,7 @@ type JournalSearchResult struct {
 // JournalBackfillParams ships existing journals from their cursors.
 // Since limits it to sessions closed within it (open ones always).
 type JournalBackfillParams struct {
-	Since time.Duration `json:"since,omitempty"`
+	Since time.Duration `json:"since,omitempty" help:"Only sessions closed this recently, e.g. 168h (open sessions always). Default: all."`
 }
 
 // JournalBackfillResult counts what a backfill shipped.

@@ -160,7 +160,7 @@ func TestPassWakeCoalesces(t *testing.T) {
 	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
 	applied := hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}}
 	for range 5 {
-		c.hooks().HookApplied(t.Context(), applied)
+		hookHost{c}.HookApplied(t.Context(), applied)
 	}
 	c.wakePass()
 	unlock()

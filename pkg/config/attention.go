@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/pack"
+	"github.com/goccy/go-yaml/ast"
 )
 
 // Attention configures the attention view: what waits on a human.
@@ -159,27 +159,23 @@ func (c *Config) dropDisabled(src func(section, name string) string) error {
 	if p := c.Attention.PrestartPool; offPool(p) {
 		return fmt.Errorf("%s: attention.prestart_pool %s is disabled", FileName, p)
 	}
-	var d Disabled
-	for _, name := range slices.Sorted(maps.Keys(c.Pools)) {
-		if !on(c.Pools[name].Enabled) {
-			d.Pools = append(d.Pools, name)
-			delete(c.Pools, name)
-		}
+	c.Disabled = Disabled{
+		Pools:     pruneDisabled(c.Pools, func(p Pool) *bool { return p.Enabled }),
+		Workflows: pruneDisabled(c.Workflows, func(w Workflow) *bool { return w.Enabled }),
+		Triggers:  pruneDisabled(c.Triggers, func(t Trigger) *bool { return t.Enabled }),
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Workflows)) {
-		if !on(c.Workflows[name].Enabled) {
-			d.Workflows = append(d.Workflows, name)
-			delete(c.Workflows, name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Triggers)) {
-		if !on(c.Triggers[name].Enabled) {
-			d.Triggers = append(d.Triggers, name)
-			delete(c.Triggers, name)
-		}
-	}
-	c.Disabled = d
 	return nil
+}
+
+func pruneDisabled[T any](m map[string]T, enabled func(T) *bool) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		if !on(enabled(m[name])) {
+			out = append(out, name)
+			delete(m, name)
+		}
+	}
+	return out
 }
 
 // maxLabelLen bounds one pool label.
@@ -242,28 +238,60 @@ func (c *Config) addInstanceLabels() {
 	}
 }
 
+func astUnwrap(n ast.Node) ast.Node {
+	for {
+		switch v := n.(type) {
+		case *ast.AnchorNode:
+			n = v.Value
+		case *ast.AliasNode:
+			n = v.Value
+		default:
+			return n
+		}
+	}
+}
+
+func astKeyName(n ast.Node) string {
+	if s, ok := astUnwrap(n).(*ast.StringNode); ok {
+		return s.Value
+	}
+	return n.String()
+}
+
+func astField(n ast.Node, key string) ast.Node {
+	m, ok := astUnwrap(n).(*ast.MappingNode)
+	if !ok {
+		return nil
+	}
+	for _, kv := range m.Values {
+		if astKeyName(kv.Key) == key {
+			return kv.Value
+		}
+	}
+	return nil
+}
+
 // checkRawPoolLabels rejects a pool label that is not a YAML string. The
 // typed decode would accept 1 as "1"; a label is a name, so a number is
 // most likely a mistake.
-func checkRawPoolLabels(b []byte, src func(section, name string) string) error {
-	top, err := pack.DecodeMap(b)
-	if err != nil {
-		return nil // the typed decode reports the syntax error
+func checkRawPoolLabels(node ast.Node, src func(section, name string) string) error {
+	pools, ok := astUnwrap(astField(node, "pools")).(*ast.MappingNode)
+	if !ok {
+		return nil
 	}
-	pools, _ := top["pools"].(map[string]any)
-	for name, e := range pools {
-		em, _ := e.(map[string]any)
-		raw, ok := em["labels"]
-		if !ok || raw == nil {
+	for _, entry := range pools.Values {
+		name := astKeyName(entry.Key)
+		raw := astUnwrap(astField(entry.Value, "labels"))
+		if raw == nil || raw.Type() == ast.NullType {
 			continue
 		}
-		list, ok := raw.([]any)
+		seq, ok := raw.(*ast.SequenceNode)
 		if !ok {
 			return fmt.Errorf("%s: pool %s: labels must be a list of strings", src("pools", name), name)
 		}
-		for _, l := range list {
-			if _, ok := l.(string); !ok {
-				return fmt.Errorf("%s: pool %s: labels must be strings, got %v", src("pools", name), name, l)
+		for _, item := range seq.Values {
+			if v := astUnwrap(item); v.Type() != ast.StringType {
+				return fmt.Errorf("%s: pool %s: labels must be strings, got %s", src("pools", name), name, v.String())
 			}
 		}
 	}

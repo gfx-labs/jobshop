@@ -196,8 +196,8 @@ func (c *Config) checkRules() error {
 			if r.Command == "" {
 				return fmt.Errorf("%s: timeout needs a command", where)
 			}
-			if Duration(r.Timeout, 0) == 0 {
-				return fmt.Errorf("%s: timeout %q must be a positive duration", where, r.Timeout)
+			if err := checkDurations("timeout", r.Timeout); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
 			}
 		}
 		for _, g := range ruleGlobs(r.Match) {

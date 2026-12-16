@@ -73,16 +73,11 @@ type journalCmd struct {
 	Backfill journalBackfillCmd `cmd:"" help:"Ship existing journals to VictoriaLogs from their cursors now (admin)."`
 }
 
-type journalSearchCmd struct {
-	Query string        `arg:"" help:"LogsQL query. Rows are deduped by (session, seq) with '| uniq by (session, seq)' if a resend made doubles."`
-	Since time.Duration `help:"Look back this far, e.g. 2h. Default: all."`
-	Until time.Time     `help:"End of the window (RFC3339)."`
-	Limit int           `help:"Most rows (default 1000, max 10000)."`
-}
+type journalSearchCmd rpc.JournalSearchParams
 
 func (c journalSearchCmd) Run(g *Globals) error {
 	var res rpc.JournalSearchResult
-	if err := g.call(rpc.MethodJournalSearch, rpc.JournalSearchParams{Query: c.Query, Since: c.Since, Until: c.Until, Limit: c.Limit}, &res); err != nil {
+	if err := g.call(rpc.MethodJournalSearch, rpc.JournalSearchParams(c), &res); err != nil {
 		return err
 	}
 	// One JSON row per line, as VictoriaLogs sends them.
@@ -98,12 +93,10 @@ func (c journalSearchCmd) Run(g *Globals) error {
 	return nil
 }
 
-type journalBackfillCmd struct {
-	Since time.Duration `help:"Only sessions closed this recently, e.g. 168h (open sessions always). Default: all."`
-}
+type journalBackfillCmd rpc.JournalBackfillParams
 
 func (c journalBackfillCmd) Run(g *Globals) error {
-	return g.callTimeout(time.Hour, rpc.MethodJournalBackfill, rpc.JournalBackfillParams{Since: c.Since}, nil)
+	return g.callTimeout(time.Hour, rpc.MethodJournalBackfill, rpc.JournalBackfillParams(c), nil)
 }
 
 type eventsCmd struct {

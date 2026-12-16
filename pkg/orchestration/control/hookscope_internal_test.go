@@ -63,7 +63,7 @@ func startHookRun(t *testing.T, root config.Root, accepted *liveConfig) (*Contro
 func stagedHook(t *testing.T, c *Controller, rt *hooks.Runtime, in hooks.Invocation) hooks.Invocation {
 	t.Helper()
 	stop := errors.New("stop before apply")
-	planned, err := c.hooks().CommitHook(t.Context(), rt, "plan", in, func(hooks.Invocation) error { return stop })
+	planned, err := hookHost{c}.CommitHook(t.Context(), rt, "plan", in, func(hooks.Invocation) error { return stop })
 	require.ErrorIs(t, err, stop)
 	require.NotNil(t, planned.Plan)
 	return planned
@@ -106,7 +106,7 @@ packs: {one: onepack.#Pack, two: twopack.#Pack}`)
 	write("one/pack.cue", "package one\n#Pack: {path: \"one\", prefix: \"\"\n"+workflow+"}\n")
 	write("two/pack.cue", "package two\n#Pack: {path: \"two\", prefix: \"\"\n"+pool+"}\n")
 	c.live.Store(loadHookPack(t, root))
-	require.Error(t, c.hooks().ApplyHookPlan(t.Context(), "plan", in), "a prepared graph must not apply a now cross-instance step")
+	require.Error(t, hookHost{c}.ApplyHookPlan(t.Context(), "plan", in), "a prepared graph must not apply a now cross-instance step")
 	children := mustChildren(t, c, run.ID)
 	assert.Empty(t, children)
 }
@@ -150,12 +150,12 @@ packs: one: onepack.#Pack`)
 	require.NoError(t, err)
 	in.ReadSet = map[string]int64{run.ID: run.Revision}
 
-	_, err = c.hooks().AdmitHook(t.Context(), accepted.runtime, in)
+	_, err = hookHost{c}.AdmitHook(t.Context(), accepted.runtime, in)
 	assert.ErrorContains(t, err, "accepted reference scope", "execute")
-	_, err = c.hooks().CommitHook(t.Context(), accepted.runtime, "plan", in, func(hooks.Invocation) error { return errors.New("unexpected plan") })
+	_, err = hookHost{c}.CommitHook(t.Context(), accepted.runtime, "plan", in, func(hooks.Invocation) error { return errors.New("unexpected plan") })
 	assert.ErrorContains(t, err, "accepted reference scope", "commit")
-	assert.ErrorContains(t, c.hooks().ApplyHookPlan(t.Context(), "plan", in), "accepted reference scope", "prepared apply")
-	_, err = c.hooks().ResumeHook(t.Context(), "test", run, fields)
+	assert.ErrorContains(t, hookHost{c}.ApplyHookPlan(t.Context(), "plan", in), "accepted reference scope", "prepared apply")
+	_, err = c.resumeHook(t.Context(), "test", run, fields)
 	assert.ErrorContains(t, err, "accepted reference scope", "resume")
 	after := mustGet(t, c, run.ID)
 	assert.NotEqual(t, domain.StatusClosed, after.Status)
@@ -200,7 +200,7 @@ workflows: {
 
 	write("one/pack.cue", pack("other"))
 	c.live.Store(loadHookPack(t, root))
-	assert.ErrorContains(t, c.hooks().ApplyHookPlan(t.Context(), "plan", in), "planned pool retry changed")
+	assert.ErrorContains(t, hookHost{c}.ApplyHookPlan(t.Context(), "plan", in), "planned pool retry changed")
 	_, err := store.OpenRun(t.Context(), c.store, "child", "child")
 	assert.ErrorIs(t, err, domain.ErrNotFound, "no child run may be written")
 }

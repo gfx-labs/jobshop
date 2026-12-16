@@ -10,7 +10,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -121,8 +120,9 @@ func (c *Controller) placeSteps(ctx context.Context, cfg *config.Config) {
 func newPoolService(c *Controller) *poolservice.Service {
 	sessions := c.sessions()
 	return poolservice.New(poolservice.Deps{
-		Root: c.root, Config: c.config, Now: c.now, Log: c.log, Metrics: c.metrics, Publish: c.events.Publish,
-		Store: poolStore{c.store}, Scheduler: &c.sched, Outages: &c.outages,
+		Root: c.root, Config: c.config, Context: func() context.Context { return c.ctx }, Go: c.wg.Go,
+		Now: c.now, Log: c.log, Metrics: c.metrics, Publish: c.events.Publish,
+		Store: c.store, Scheduler: &c.sched, Outages: &c.outages,
 		Cgroups: &c.cgroups, DNSChecks: &c.dnsChecks, Preflight: c.opt.Preflight,
 		Calls: c.offCalls, StepEvent: c.stepEvent, EscalationChat: c.ensureEscalationChat,
 		Sessions: poolservice.Sessions{
@@ -142,7 +142,7 @@ func newPoolService(c *Controller) *poolservice.Service {
 				return "", false
 			},
 		},
-	}, slotHost{c})
+	})
 }
 
 func (c *Controller) sandboxInputs(t domain.Ticket, f domain.SessionFields) (host.Spec, string, string, error) {
@@ -155,50 +155,6 @@ func (c *Controller) sandboxInputs(t domain.Ticket, f domain.SessionFields) (hos
 		home = c.mappedHomeDir(t.Pool, f.Slot)
 	}
 	return spec.Spec, exe, home, nil
-}
-
-// poolStore adapts store helpers without handing the service the whole store.
-type poolStore struct{ store.Store }
-
-func (s poolStore) Edges(ctx context.Context, id string) ([]domain.Edge, error) {
-	return store.Edges(ctx, s.Store, id)
-}
-
-func (s poolStore) History(ctx context.Context, id string) ([]store.HistoryEntry, error) {
-	return store.History(ctx, s.Store, id)
-}
-
-func (s poolStore) AddLabel(ctx context.Context, id, label string) error {
-	return store.AddLabel(ctx, s.Store, "controller", id, label)
-}
-
-func (s poolStore) Comment(ctx context.Context, id, body string) {
-	_, _ = store.AddComment(ctx, s.Store, "controller", id, body)
-}
-
-func (s poolStore) CreateEscalation(ctx context.Context, t store.NewTicket) (domain.Ticket, error) {
-	return store.Create(ctx, s.Store, "controller", t)
-}
-
-func (s poolStore) LastActivity(ctx context.Context, t domain.Ticket) (time.Time, error) {
-	return triggers.LastActivity(ctx, s.Store, t)
-}
-
-func (s poolStore) LastUnblocked(ctx context.Context, t domain.Ticket, last time.Time) (time.Time, error) {
-	return triggers.LastUnblocked(ctx, s.Store, t, last)
-}
-
-// slotHost is the controller as slotprovider.Host.
-type slotHost struct{ c *Controller }
-
-func (h slotHost) Now() time.Time           { return h.c.now() }
-func (h slotHost) Go(f func())              { h.c.wg.Go(f) }
-func (h slotHost) Context() context.Context { return h.c.ctx }
-func (h slotHost) Dir() string              { return h.c.root.Dir }
-func (h slotHost) Env() []string            { return session.InheritedEnv() }
-
-func (h slotHost) Resources(ctx context.Context, pool string) (domain.ResourceReport, error) {
-	return h.c.store.Resources(ctx, pool)
 }
 
 func (c *Controller) sessionScope(id string) string {

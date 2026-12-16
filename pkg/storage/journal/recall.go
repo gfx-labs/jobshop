@@ -3,8 +3,8 @@ package journal
 // Recall over session journals (#265) on the journals store collection
 // (#579). Each session has one record, keyed by session id, holding a
 // summary of its journal; the controller rewrites it after every turn.
-// Text feeds the collection's full-text index; ticket and project are
-// indexed for recall's filters.
+// Text feeds the collection's full-text index; Recall filters hits by
+// ticket and project.
 
 import (
 	"context"
@@ -20,11 +20,7 @@ import (
 
 // Spec is the journals collection.
 var Spec = store.CollectionSpec{
-	Name: "journals",
-	Index: []store.Field{
-		{Name: "ticket", Path: "ticket"},
-		{Name: "project", Path: "project"},
-	},
+	Name:   "journals",
 	Search: []store.Field{{Name: "text", Path: "text"}},
 }
 

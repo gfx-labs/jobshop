@@ -436,24 +436,20 @@ const updatedAtQuery = `query($id: String!) { issue(id: $id) { id updatedAt team
 // PlanUpdate reads the issue, checks IfUpdatedAt and builds issueUpdate.
 // The result is verified by reading the issue back.
 func (c *Client) PlanUpdate(ctx context.Context, key string, p UpdateParams) (Mutation, error) {
-	var r struct {
-		Issue *struct {
-			ID        string    `json:"id"`
-			UpdatedAt time.Time `json:"updatedAt"`
-			Team      TeamInfo  `json:"team"`
-		} `json:"issue"`
+	type updatedIssue struct {
+		ID        string    `json:"id"`
+		UpdatedAt time.Time `json:"updatedAt"`
+		Team      TeamInfo  `json:"team"`
 	}
-	if err := c.GraphQL(ctx, updatedAtQuery, map[string]any{"id": key}, &r); err != nil {
+	is, err := queryIssue[updatedIssue](ctx, c, updatedAtQuery, key, nil)
+	if err != nil {
 		return Mutation{}, err
 	}
-	if r.Issue == nil {
-		return Mutation{}, fmt.Errorf("linear: issue %s not found", key)
-	}
-	if !p.IfUpdatedAt.IsZero() && !r.Issue.UpdatedAt.Equal(p.IfUpdatedAt) {
+	if !p.IfUpdatedAt.IsZero() && !is.UpdatedAt.Equal(p.IfUpdatedAt) {
 		return Mutation{}, fmt.Errorf("%w: %s updated at %s, not %s", ErrConflict, key,
-			r.Issue.UpdatedAt.UTC().Format(time.RFC3339Nano), p.IfUpdatedAt.UTC().Format(time.RFC3339Nano))
+			is.UpdatedAt.UTC().Format(time.RFC3339Nano), p.IfUpdatedAt.UTC().Format(time.RFC3339Nano))
 	}
-	t, err := c.team(ctx, r.Issue.Team.Key, teamNeed{states: p.State != "", labels: len(p.AddLabels)+len(p.RemoveLabels) > 0, members: p.Assignee != "" && !strings.EqualFold(p.Assignee, "me")})
+	t, err := c.team(ctx, is.Team.Key, teamNeed{states: p.State != "", labels: len(p.AddLabels)+len(p.RemoveLabels) > 0, members: p.Assignee != "" && !strings.EqualFold(p.Assignee, "me")})
 	if err != nil {
 		return Mutation{}, err
 	}
@@ -518,7 +514,7 @@ func (c *Client) PlanUpdate(ctx context.Context, key string, p UpdateParams) (Mu
 		return nil
 	})
 	return Mutation{
-		Op: OpUpdate, Query: updateIssueMutation, Variables: map[string]any{"id": r.Issue.ID, "input": in}, Issue: key,
+		Op: OpUpdate, Query: updateIssueMutation, Variables: map[string]any{"id": is.ID, "input": in}, Issue: key,
 		check: func(g Context) error {
 			for _, f := range checks {
 				if err := f(g); err != nil {

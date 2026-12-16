@@ -23,8 +23,7 @@ func prefixLayers(layers []layer, prefix string, pools map[string]string) {
 	}
 	for _, l := range layers {
 		for _, s := range mergedSections {
-			sm, _ := l.m[s].(map[string]any)
-			for n := range sm {
+			for n := range mapAt(l.m, s) {
 				rename[s][n] = prefix + n
 			}
 		}
@@ -33,6 +32,9 @@ func prefixLayers(layers []layer, prefix string, pools map[string]string) {
 		rename["pools"] = pools
 	}
 	ren := func(m map[string]any, key, section string) {
+		if m == nil {
+			return
+		}
 		if v, ok := m[key].(string); ok {
 			if to, ok := rename[section][v]; ok {
 				m[key] = to
@@ -50,20 +52,16 @@ func prefixLayers(layers []layer, prefix string, pools map[string]string) {
 	}
 	for _, l := range layers {
 		for _, s := range mergedSections {
-			sm, ok := l.m[s].(map[string]any)
-			if !ok {
+			sm := mapAt(l.m, s)
+			if sm == nil {
 				continue
 			}
 			out := make(map[string]any, len(sm))
 			for n, e := range sm {
-				em, _ := e.(map[string]any)
+				em := mapAt(e)
 				if s == "pools" || s == "agents" {
-					for key, section := range map[string]string{"sandbox": "sandbox_profiles", "isolation": "isolation_profiles"} {
-						if sb, ok := em[key].(map[string]any); ok {
-							list, _ := sb["profiles"].([]any)
-							renList(list, section)
-						}
-					}
+					renList(sliceAt(em, "sandbox", "profiles"), "sandbox_profiles")
+					renList(sliceAt(em, "isolation", "profiles"), "isolation_profiles")
 				}
 				switch {
 				case em == nil:
@@ -71,32 +69,18 @@ func prefixLayers(layers []layer, prefix string, pools map[string]string) {
 					ren(em, "agent", "agents")
 				case s == "workflows":
 					ren(em, "escalate_pool", "pools")
-					if e, ok := em["escalate"].(map[string]any); ok {
-						ren(e, "chat_pool", "pools")
-					}
-					steps, _ := em["steps"].([]any)
-					for _, st := range steps {
-						if sm, ok := st.(map[string]any); ok {
-							ren(sm, "pool", "pools")
-							ren(sm, "retry_pool", "pools")
-						}
+					ren(mapAt(em, "escalate"), "chat_pool", "pools")
+					for _, st := range sliceAt(em, "steps") {
+						sm := mapAt(st)
+						ren(sm, "pool", "pools")
+						ren(sm, "retry_pool", "pools")
 					}
 				case s == "triggers":
-					for _, k := range []string{"when", "ticket"} {
-						if m, ok := em[k].(map[string]any); ok {
-							ren(m, "pool", "pools")
-						}
-					}
-					if m, ok := em["run"].(map[string]any); ok {
-						ren(m, "workflow", "workflows")
-					}
-					if w, ok := em["when"].(map[string]any); ok {
-						sigs, _ := w["scan"].([]any)
-						for _, sig := range sigs {
-							if sm, ok := sig.(map[string]any); ok {
-								ren(sm, "start", "workflows")
-							}
-						}
+					ren(mapAt(em, "when"), "pool", "pools")
+					ren(mapAt(em, "ticket"), "pool", "pools")
+					ren(mapAt(em, "run"), "workflow", "workflows")
+					for _, sig := range sliceAt(em, "when", "scan") {
+						ren(mapAt(sig), "start", "workflows")
 					}
 				}
 				to, ok := rename[s][n]
@@ -109,27 +93,21 @@ func prefixLayers(layers []layer, prefix string, pools map[string]string) {
 		}
 		// Prompt rules are a list: prefix their names (unique across
 		// files) and the pack's own pools, agents and workflows they match.
-		rules, _ := l.m["prompt_rules"].([]any)
-		for _, r := range rules {
-			rm, _ := r.(map[string]any)
+		for _, r := range sliceAt(l.m, "prompt_rules") {
+			rm := mapAt(r)
 			if rm == nil {
 				continue
 			}
 			if n, ok := rm["name"].(string); ok && n != "" {
 				rm["name"] = prefix + n
 			}
-			match, _ := rm["match"].(map[string]any)
-			for key, section := range map[string]string{"pools": "pools", "agents": "agents", "workflows": "workflows"} {
-				list, _ := match[key].([]any)
-				renList(list, section)
+			for _, section := range []string{"pools", "agents", "workflows"} {
+				renList(sliceAt(rm, "match", section), section)
 			}
 		}
 		// Hooks name the pools they guard; the pack's own get the prefix.
-		hooks, _ := l.m["hooks"].([]any)
-		for _, h := range hooks {
-			hm, _ := h.(map[string]any)
-			list, _ := hm["pools"].([]any)
-			renList(list, "pools")
+		for _, h := range sliceAt(l.m, "hooks") {
+			renList(sliceAt(h, "pools"), "pools")
 		}
 	}
 }

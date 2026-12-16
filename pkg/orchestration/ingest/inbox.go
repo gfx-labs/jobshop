@@ -31,11 +31,6 @@ var InboxSpec = store.CollectionSpec{
 	Unique: []store.Field{{Name: "delivery_id", Path: "delivery_id"}, {Name: "natural_key", Path: "natural_key"}},
 }
 
-// InboxStore is the part of the store the inbox needs.
-type InboxStore interface {
-	Collection(ctx context.Context, spec store.CollectionSpec) (store.Collection, error)
-}
-
 type inboxValue struct {
 	ID          int64           `json:"id"`
 	Source      string          `json:"source"`
@@ -70,7 +65,7 @@ const (
 // terminal states are pruned.
 var terminal = []string{domain.InboxDispatched, domain.InboxDenied, domain.InboxFailed}
 
-func inboxCol(ctx context.Context, st InboxStore) (store.Collection, error) {
+func inboxCol(ctx context.Context, st store.Store) (store.Collection, error) {
 	return st.Collection(ctx, InboxSpec)
 }
 
@@ -78,7 +73,7 @@ func inboxKey(id int64) string { return strconv.FormatInt(id, 10) }
 
 // InboxPut stores an ingested item, deduped by delivery id and then natural
 // key (#321, #335). A repeat returns the stored item and dup true.
-func InboxPut(ctx context.Context, st InboxStore, it domain.InboxItem) (domain.InboxItem, bool, error) {
+func InboxPut(ctx context.Context, st store.Store, it domain.InboxItem) (domain.InboxItem, bool, error) {
 	if err := checkInbox(it); err != nil {
 		return domain.InboxItem{}, false, err
 	}
@@ -89,7 +84,7 @@ func InboxPut(ctx context.Context, st InboxStore, it domain.InboxItem) (domain.I
 	return put(ctx, col, ids, it)
 }
 
-func cols(ctx context.Context, st InboxStore) (col, ids store.Collection, err error) {
+func cols(ctx context.Context, st store.Store) (col, ids store.Collection, err error) {
 	if col, err = inboxCol(ctx, st); err != nil {
 		return nil, nil, err
 	}
@@ -101,7 +96,7 @@ func cols(ctx context.Context, st InboxStore) (col, ids store.Collection, err er
 // new ones as stored (with their ids): the targeted wait wake reads
 // their subjects (#679). It is not atomic: a failure part way leaves the
 // earlier items stored, and a retry dedupes them.
-func InboxPutBatch(ctx context.Context, st InboxStore, its []domain.InboxItem) ([]domain.InboxItem, error) {
+func InboxPutBatch(ctx context.Context, st store.Store, its []domain.InboxItem) ([]domain.InboxItem, error) {
 	for _, it := range its {
 		if err := checkInbox(it); err != nil {
 			return nil, err
@@ -223,7 +218,7 @@ func nextID(ctx context.Context, ids store.Collection) (int64, error) {
 
 // InboxClaim leases the oldest item in one of states whose lease is empty or
 // expired, adding one to attempts. ErrNotFound if none.
-func InboxClaim(ctx context.Context, st InboxStore, states []string, holder string, lease time.Duration) (domain.InboxItem, error) {
+func InboxClaim(ctx context.Context, st store.Store, states []string, holder string, lease time.Duration) (domain.InboxItem, error) {
 	if holder == "" || lease <= 0 || len(states) == 0 {
 		return domain.InboxItem{}, fmt.Errorf("%w: inbox claim needs states, a holder and a lease", domain.ErrInvalid)
 	}
@@ -242,7 +237,7 @@ func InboxClaim(ctx context.Context, st InboxStore, states []string, holder stri
 }
 
 // InboxRenew extends holder's live lease; ErrConflict if not held.
-func InboxRenew(ctx context.Context, st InboxStore, id int64, holder string, lease time.Duration) (domain.InboxItem, error) {
+func InboxRenew(ctx context.Context, st store.Store, id int64, holder string, lease time.Duration) (domain.InboxItem, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return domain.InboxItem{}, err
@@ -257,7 +252,7 @@ func InboxRenew(ctx context.Context, st InboxStore, id int64, holder string, lea
 // InboxSetState moves a held item to u.State and drops the lease. Nil
 // Admitted or HookResults keep the stored value. ErrConflict if holder
 // no longer holds a live lease.
-func InboxSetState(ctx context.Context, st InboxStore, id int64, holder string, u store.InboxUpdate) (domain.InboxItem, error) {
+func InboxSetState(ctx context.Context, st store.Store, id int64, holder string, u store.InboxUpdate) (domain.InboxItem, error) {
 	if err := checkStates(u.State); err != nil {
 		return domain.InboxItem{}, err
 	}
@@ -279,7 +274,7 @@ func InboxSetState(ctx context.Context, st InboxStore, id int64, holder string, 
 // InboxRequeue moves an item no one leases from state from to state to
 // (held -> pending once a human answered, #353). ErrConflict if it is
 // not in from or is leased.
-func InboxRequeue(ctx context.Context, st InboxStore, id int64, from, to string) (domain.InboxItem, error) {
+func InboxRequeue(ctx context.Context, st store.Store, id int64, from, to string) (domain.InboxItem, error) {
 	if err := checkStates(from, to); err != nil {
 		return domain.InboxItem{}, err
 	}
@@ -296,7 +291,7 @@ func InboxRequeue(ctx context.Context, st InboxStore, id int64, from, to string)
 
 // update reads id, applies fn and writes it back with the lease
 // cleared, retrying a lost compare-and-set.
-func update(ctx context.Context, st InboxStore, id int64, fn func(*store.Record, *inboxValue) error) (domain.InboxItem, error) {
+func update(ctx context.Context, st store.Store, id int64, fn func(*store.Record, *inboxValue) error) (domain.InboxItem, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return domain.InboxItem{}, err
@@ -347,7 +342,7 @@ func checkStates(states ...string) error {
 }
 
 // InboxGet returns one item.
-func InboxGet(ctx context.Context, st InboxStore, id int64) (domain.InboxItem, error) {
+func InboxGet(ctx context.Context, st store.Store, id int64) (domain.InboxItem, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return domain.InboxItem{}, err
@@ -360,7 +355,7 @@ func InboxGet(ctx context.Context, st InboxStore, id int64) (domain.InboxItem, e
 }
 
 // InboxList lists items newest first; Limit 0 is 100.
-func InboxList(ctx context.Context, st InboxStore, f store.InboxFilter) ([]domain.InboxItem, error) {
+func InboxList(ctx context.Context, st store.Store, f store.InboxFilter) ([]domain.InboxItem, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return nil, err
@@ -402,7 +397,7 @@ var inboxPruneBatch = 200
 // returns how many. Pending, admitted and held items are never pruned.
 // Dedup by delivery id and natural key covers only items still stored,
 // so a redelivery older than the retention is taken as new (JOB-63).
-func InboxPrune(ctx context.Context, st InboxStore, before time.Time) (int64, error) {
+func InboxPrune(ctx context.Context, st store.Store, before time.Time) (int64, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return 0, err
@@ -429,7 +424,7 @@ func InboxPrune(ctx context.Context, st InboxStore, before time.Time) (int64, er
 }
 
 // InboxCounts counts items by state, every state present (#443).
-func InboxCounts(ctx context.Context, st InboxStore) (map[string]int64, error) {
+func InboxCounts(ctx context.Context, st store.Store) (map[string]int64, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return nil, err
@@ -449,7 +444,7 @@ func InboxCounts(ctx context.Context, st InboxStore) (map[string]int64, error) {
 }
 
 // InboxCountOlder counts items in state received before before (#443).
-func InboxCountOlder(ctx context.Context, st InboxStore, state string, before time.Time) (int64, error) {
+func InboxCountOlder(ctx context.Context, st store.Store, state string, before time.Time) (int64, error) {
 	col, err := inboxCol(ctx, st)
 	if err != nil {
 		return 0, err

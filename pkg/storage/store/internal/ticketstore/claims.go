@@ -10,26 +10,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/storerules"
 )
-
-func (s *Core) claim(t *domain.Ticket, holder string, lease time.Duration) (store.Claim, any) {
-	c, d, _ := storerules.Claim(t, holder, lease, s.now())
-	return c, d
-}
-
-func checkLease(holder string, lease time.Duration) error {
-	return storerules.CheckLease(holder, lease)
-}
-
-// claimWrite is the guarded write of a claim: it holds only if the
-// ticket is still unblocked when written (#406).
-func claimWrite(ctx context.Context, q Queries, t domain.Ticket, prev int64, now time.Time) (int64, error) {
-	return q.ClaimWriteTicket(ctx, ClaimWriteTicketParams{
-		Status: string(t.Status), Holder: t.Holder, LeaseUntil: ns(t.LeaseUntil), Fence: t.Fence,
-		Revision: t.Revision, UpdatedAt: ns(now), ID: t.ID, ExpectedRevision: prev,
-	})
-}
 
 // claimNextTries bounds how many candidates ClaimNext tries when other
 // claimers win the race for them.
@@ -54,7 +35,7 @@ func (s *Core) ClaimNext(ctx context.Context, req store.ClaimNext) (t domain.Tic
 
 func (s *Core) claimNextOnce(ctx context.Context, req store.ClaimNext) (t domain.Ticket, c store.Claim, err error) {
 	err = s.engine.Write(ctx, func(tx *sql.Tx) error {
-		q := s.engine.Bind(tx)
+		db := s.bind(tx)
 		id, err := s.engine.Candidate(ctx, tx, req)
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.ErrNoWork
@@ -63,20 +44,19 @@ func (s *Core) claimNextOnce(ctx context.Context, req store.ClaimNext) (t domain
 			return err
 		}
 		fresh := false
-		t, err = s.mutateWith(ctx, q, id, req.Holder, "claim", func(t *domain.Ticket) (any, error) {
-			if err := storerules.StillCandidate(*t, req.Holder); err != nil {
+		t, err = s.mutateWith(ctx, db, id, req.Holder, "claim", func(t *domain.Ticket) (any, error) {
+			if err := stillCandidate(*t, req.Holder); err != nil {
 				return nil, err
 			}
-			fresh = t.Status == domain.StatusOpen
 			var d any
-			c, d = s.claim(t, req.Holder, req.Lease)
+			c, d, fresh = claimTicket(t, req.Holder, req.Lease, s.now())
 			return d, nil
-		}, claimWrite)
+		}, claimWriteTicket)
 		if err != nil || !fresh {
 			return err
 		}
 		// A fresh claim takes its provider slots (#407).
-		return s.takeSlots(ctx, q, t)
+		return s.takeSlots(ctx, db, t)
 	})
 	return t, c, err
 }
@@ -87,39 +67,38 @@ func (s *Core) Claim(ctx context.Context, id, holder string, lease time.Duration
 	if err := checkLease(holder, lease); err != nil {
 		return t, c, err
 	}
-	err = s.tx(ctx, func(q Queries) error {
-		blocked, err := s.blocked(ctx, q, id)
+	err = s.tx(ctx, func(db DBTX) error {
+		blocked, err := s.blocked(ctx, db, id)
 		if err != nil {
 			return err
 		}
-		full, err := q.ResourceFull(ctx, id)
+		full, err := resourceFull(ctx, db, id)
 		if err != nil {
 			return err
 		}
-		empty, err := q.ProviderEmpty(ctx, id)
+		empty, err := providerEmpty(ctx, db, id)
 		if err != nil {
 			return err
 		}
 		fresh := false
-		t, err = s.mutateWith(ctx, q, id, holder, "claim", func(t *domain.Ticket) (any, error) {
-			if err := storerules.CanClaim(*t, holder, blocked, full != 0 || empty != 0); err != nil {
+		t, err = s.mutateWith(ctx, db, id, holder, "claim", func(t *domain.Ticket) (any, error) {
+			if err := canClaim(*t, holder, blocked, full != 0 || empty != 0); err != nil {
 				return nil, err
 			}
-			fresh = t.Status == domain.StatusOpen
 			var d any
-			c, d = s.claim(t, holder, lease)
+			c, d, fresh = claimTicket(t, holder, lease, s.now())
 			return d, nil
-		}, claimWrite)
+		}, claimWriteTicket)
 		if err != nil || !fresh {
 			return err
 		}
-		return s.takeSlots(ctx, q, t)
+		return s.takeSlots(ctx, db, t)
 	})
 	return t, c, err
 }
 
-func (s *Core) blocked(ctx context.Context, q Queries, id string) (bool, error) {
-	edges, err := q.ListEdges(ctx, id)
+func (s *Core) blocked(ctx context.Context, db DBTX, id string) (bool, error) {
+	edges, err := listEdges(ctx, db, id)
 	if err != nil {
 		return false, err
 	}
@@ -127,7 +106,7 @@ func (s *Core) blocked(ctx context.Context, q Queries, id string) (bool, error) 
 		if e.FromID != id || !domain.EdgeKind(e.Kind).Blocking() {
 			continue
 		}
-		b, err := q.GetTicket(ctx, e.ToID)
+		b, err := getTicket(ctx, db, e.ToID)
 		if err != nil {
 			return false, err
 		}
@@ -135,7 +114,7 @@ func (s *Core) blocked(ctx context.Context, q Queries, id string) (bool, error) 
 			return true, nil
 		}
 		// A step unblocks the next only when it closed done or skipped
-		// (matches notBlocked in list.go).
+		// (matches NotBlocked in list.go).
 		if b.Kind == string(domain.KindStep) && b.Resolution != "done" && b.Resolution != domain.StepSkipped {
 			return true, nil
 		}
@@ -149,15 +128,13 @@ func (s *Core) Heartbeat(ctx context.Context, c store.Claim, lease time.Duration
 		return c, err
 	}
 	now := s.now()
-	c.LeaseUntil = storerules.Stamp(now.Add(lease))
+	c.LeaseUntil = stamp(now.Add(lease))
 	// Through tx so a lost race (Postgres 40001) is rerun and, at the
 	// limit, reported as ErrConflict, not a raw driver error (JOB-38).
 	var n int64
-	err := s.tx(ctx, func(q Queries) error {
+	err := s.tx(ctx, func(db DBTX) error {
 		var err error
-		n, err = q.Heartbeat(ctx, HeartbeatParams{
-			LeaseUntil: ns(c.LeaseUntil), Now: ns(now), ID: c.TicketID, Holder: c.Holder, Fence: c.Fence,
-		})
+		n, err = heartbeat(ctx, db, c, NS(now))
 		return err
 	})
 	if err != nil {
@@ -168,8 +145,6 @@ func (s *Core) Heartbeat(ctx context.Context, c store.Claim, lease time.Duration
 	}
 	return c, nil
 }
-
-func reopen(t *domain.Ticket) { storerules.Reopen(t) }
 
 // Release lets go of a ticket as o says (#579): close, hand off, or
 // return to open.
@@ -207,17 +182,17 @@ func (s *Core) Expire(ctx context.Context, actor, holder, reason string) ([]stri
 
 // release returns a held ticket to open and unassigned.
 func (s *Core) release(ctx context.Context, c store.Claim, reason string, until time.Time) (t domain.Ticket, err error) {
-	err = s.tx(ctx, func(q Queries) error {
+	err = s.tx(ctx, func(db DBTX) error {
 		var note string
-		t, err = s.mutate(ctx, q, c.TicketID, c.Holder, "release", func(t *domain.Ticket) (any, error) {
-			d, n, err := storerules.Release(t, c, reason, until, s.now())
+		t, err = s.mutate(ctx, db, c.TicketID, c.Holder, "release", func(t *domain.Ticket) (any, error) {
+			d, n, err := releaseRule(t, c, reason, until, s.now())
 			note = n
 			return d, err
 		})
 		if err != nil {
 			return err
 		}
-		return s.note(ctx, q, t.ID, note)
+		return s.note(ctx, db, t.ID, note)
 	})
 	return t, err
 }
@@ -229,25 +204,25 @@ func (s *Core) handoff(ctx context.Context, actor, id string, c *store.Claim, po
 	if pool == "" {
 		return domain.Ticket{}, fmt.Errorf("%w: handoff needs a pool", domain.ErrInvalid)
 	}
-	err = s.tx(ctx, func(q Queries) error {
-		t, err = s.mutate(ctx, q, id, actor, "handoff", func(t *domain.Ticket) (any, error) {
-			return storerules.Handoff(t, c, pool, note)
+	err = s.tx(ctx, func(db DBTX) error {
+		t, err = s.mutate(ctx, db, id, actor, "handoff", func(t *domain.Ticket) (any, error) {
+			return handoffRule(t, c, pool, note)
 		})
 		if err != nil || strings.TrimSpace(note) == "" {
 			return err
 		}
-		_, err = q.InsertComment(ctx, InsertCommentParams{TicketID: id, Author: actor, Body: note, CreatedAt: ns(s.now())})
+		_, err = insertComment(ctx, db, id, actor, note, NS(s.now()))
 		return err
 	})
 	return t, err
 }
 
 // note adds a controller comment inside a transaction; empty is a no-op.
-func (s *Core) note(ctx context.Context, q Queries, id, body string) error {
+func (s *Core) note(ctx context.Context, db DBTX, id, body string) error {
 	if body == "" {
 		return nil
 	}
-	_, err := q.InsertComment(ctx, InsertCommentParams{TicketID: id, Author: "controller", Body: body, CreatedAt: ns(s.now())})
+	_, err := insertComment(ctx, db, id, "controller", body, NS(s.now()))
 	return err
 }
 
@@ -255,17 +230,17 @@ func (s *Core) note(ctx context.Context, q Queries, id, body string) error {
 // request_changes close of a step within its round cap reopens o.Reopen
 // in the same transaction (JOB-98).
 func (s *Core) closeTicket(ctx context.Context, actor, id string, c *store.Claim, o store.Outcome) (t domain.Ticket, err error) {
-	err = s.tx(ctx, func(q Queries) error {
+	err = s.tx(ctx, func(db DBTX) error {
 		var note string
-		t, err = s.mutate(ctx, q, id, actor, "close", func(t *domain.Ticket) (any, error) {
-			d, n, err := storerules.Close(t, c, o.Close, s.now(), o.StepResult)
+		t, err = s.mutate(ctx, db, id, actor, "close", func(t *domain.Ticket) (any, error) {
+			d, n, err := closeRule(t, c, o.Close, s.now(), o.StepResult)
 			note = n
 			return d, err
 		})
 		if err != nil {
 			return err
 		}
-		if err := s.note(ctx, q, t.ID, note); err != nil {
+		if err := s.note(ctx, db, t.ID, note); err != nil {
 			return err
 		}
 		if o.Close != domain.ResolutionRequestChanges || t.Kind != domain.KindStep || t.Status == domain.StatusClosed {
@@ -275,40 +250,40 @@ func (s *Core) closeTicket(ctx context.Context, actor, id string, c *store.Claim
 			return fmt.Errorf("%w: request_changes on %s names no step to reopen", domain.ErrInvalid, id)
 		}
 		var tnote string
-		target, err := s.mutate(ctx, q, o.Reopen, actor, "reopen", func(tt *domain.Ticket) (any, error) {
-			d, n, err := storerules.RequestChanges(tt, t, o.Note)
+		target, err := s.mutate(ctx, db, o.Reopen, actor, "reopen", func(tt *domain.Ticket) (any, error) {
+			d, n, err := requestChanges(tt, t, o.Note)
 			tnote = n
 			return d, err
 		})
 		if err != nil {
 			return err
 		}
-		return s.note(ctx, q, target.ID, tnote)
+		return s.note(ctx, db, target.ID, tnote)
 	})
 	return t, err
 }
 
 // reopen returns a closed ticket to open, keeping its holder unset.
-func (s *Core) reopen(ctx context.Context, q Queries, actor, id string, ifRev int64) (domain.Ticket, error) {
-	return s.mutate(ctx, q, id, actor, "reopen", func(t *domain.Ticket) (any, error) {
-		return nil, storerules.ReopenClosed(t, ifRev)
+func (s *Core) reopen(ctx context.Context, db DBTX, actor, id string, ifRev int64) (domain.Ticket, error) {
+	return s.mutate(ctx, db, id, actor, "reopen", func(t *domain.Ticket) (any, error) {
+		return nil, reopenClosedRule(t, ifRev)
 	})
 }
 
-func (s *Core) reopenAll(ctx context.Context, actor, op string, ids func(q Queries) ([]string, error), diff any, w writeFn) (out []string, err error) {
-	err = s.tx(ctx, func(q Queries) error {
+func (s *Core) reopenAll(ctx context.Context, actor, op string, ids func(db DBTX) ([]string, error), diff any, w writeFn) (out []string, err error) {
+	err = s.tx(ctx, func(db DBTX) error {
 		// tx reruns this after a lost write race: ids a rolled-back
 		// attempt reopened must not be reported (JOB-38).
 		out = nil
-		list, err := ids(q)
+		list, err := ids(db)
 		if err != nil {
 			return err
 		}
 		for _, id := range list {
 			var note string
-			_, err := s.mutateWith(ctx, q, id, actor, op, func(t *domain.Ticket) (any, error) {
+			_, err := s.mutateWith(ctx, db, id, actor, op, func(t *domain.Ticket) (any, error) {
 				extra, _ := diff.(map[string]any)
-				d, n, err := storerules.Expire(t, op, extra, s.now())
+				d, n, err := expireRule(t, op, extra, s.now())
 				note = n
 				return d, err
 			}, w)
@@ -321,7 +296,7 @@ func (s *Core) reopenAll(ctx context.Context, actor, op string, ids func(q Queri
 				return err
 			}
 			out = append(out, id)
-			if err := s.note(ctx, q, id, note); err != nil {
+			if err := s.note(ctx, db, id, note); err != nil {
 				return err
 			}
 		}
@@ -336,7 +311,7 @@ func (s *Core) releaseHolder(ctx context.Context, actor, holder, reason string) 
 		return nil, fmt.Errorf("%w: holder is required", domain.ErrInvalid)
 	}
 	return s.reopenAll(ctx, actor, "release",
-		func(q Queries) ([]string, error) { return q.HeldBy(ctx, holder) },
+		func(db DBTX) ([]string, error) { return heldBy(ctx, db, holder) },
 		map[string]any{"reason": reason}, nil)
 }
 
@@ -350,7 +325,7 @@ func (s *Core) sweepLeases(ctx context.Context, actor string) ([]string, error) 
 		// nothing queued every tick behind whatever else held the writer
 		// (25s in one slow tick, #1273). A lease that expires just after the
 		// read is swept next tick.
-		due, err := s.engine.Reader.ExpiredLeases(ctx, ns(now))
+		due, err := expiredLeases(ctx, s.engine.Reader, NS(now))
 		if err != nil {
 			return nil, err
 		}
@@ -359,12 +334,8 @@ func (s *Core) sweepLeases(ctx context.Context, actor string) ([]string, error) 
 		}
 	}
 	return s.reopenAll(ctx, actor, "lease_expired",
-		func(q Queries) ([]string, error) { return q.ExpiredLeases(ctx, ns(now)) }, nil,
-		func(ctx context.Context, q Queries, t domain.Ticket, prev int64, at time.Time) (int64, error) {
-			return q.ExpireWriteTicket(ctx, ExpireWriteTicketParams{
-				Status: string(t.Status), Resolution: t.Resolution, Holder: t.Holder,
-				LeaseUntil: ns(t.LeaseUntil), Fields: string(t.Fields), Revision: t.Revision,
-				UpdatedAt: ns(at), ClosedAt: ns(t.ClosedAt), ID: t.ID, ExpectedRevision: prev, Now: ns(now),
-			})
+		func(db DBTX) ([]string, error) { return expiredLeases(ctx, db, NS(now)) }, nil,
+		func(ctx context.Context, db DBTX, t domain.Ticket, prev int64, at time.Time) (int64, error) {
+			return expireWriteTicket(ctx, db, t, prev, at, now)
 		})
 }

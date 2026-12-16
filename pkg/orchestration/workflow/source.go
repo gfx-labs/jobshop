@@ -10,8 +10,8 @@
 // the revision the snapshot came from, so a stale observation cannot
 // overwrite a wait that changed meanwhile (JOB-144).
 //
-// Provider clients stay where they are (the gh CLI adapter in
-// pkg/orchestration/control, pkg/integrations/linear); the engine sees them through the small
+// Provider clients stay where they are (pkg/integrations/github and
+// pkg/integrations/linear); the engine sees them through the small
 // interfaces below.
 package workflow
 

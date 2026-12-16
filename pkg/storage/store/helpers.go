@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -122,9 +124,6 @@ func AddComment(ctx context.Context, s Store, author, id, body string) (domain.C
 // Helpers over List for common shapes (#579: helpers wrap the interface
 // in package store; they are not Store methods).
 
-// OpenStatuses are the statuses of work not yet closed.
-var OpenStatuses = []domain.Status{domain.StatusOpen, domain.StatusInProgress}
-
 // QueryTerms bounds text search and escapes literal terms for SQL LIKE with ESCAPE '!'.
 // A qualified reference's # separates its repository and number, also matching metadata.
 func QueryTerms(query string) ([]string, error) {
@@ -164,7 +163,7 @@ func OpenRun(ctx context.Context, s Store, workflow, key string) (domain.Ticket,
 		// An empty Filter field matches all; no run has an empty key.
 		return domain.Ticket{}, fmt.Errorf("%w: open run %s key %q", domain.ErrNotFound, workflow, key)
 	}
-	return FindOne(ctx, s, Filter{Kind: domain.KindRun, Statuses: OpenStatuses, Workflow: workflow, Key: key, Order: OrderOldest})
+	return FindOne(ctx, s, Filter{Kind: domain.KindRun, Statuses: domain.OpenStatuses, Workflow: workflow, Key: key, Order: OrderOldest})
 }
 
 // OpenBatch returns the open batch of project with key, or ErrNotFound.
@@ -172,5 +171,65 @@ func OpenBatch(ctx context.Context, s Store, project, key string) (domain.Ticket
 	if key == "" {
 		return domain.Ticket{}, fmt.Errorf("%w: open batch %s key %q", domain.ErrNotFound, project, key)
 	}
-	return FindOne(ctx, s, Filter{Kind: domain.KindBatch, Statuses: OpenStatuses, Project: project, Key: key, Order: OrderOldest})
+	return FindOne(ctx, s, Filter{Kind: domain.KindBatch, Statuses: domain.OpenStatuses, Project: project, Key: key, Order: OrderOldest})
+}
+
+const editMaxAttempts = 6
+
+// EditFields reads id, decodes its typed fields, passes the ticket and fields
+// to fn, and writes the result back with IfRevision, retrying on ErrConflict.
+// Returning changed == false skips the write and returns the current ticket.
+func EditFields[T domain.Fields](ctx context.Context, s Store, actor, id string, fn func(domain.Ticket, *T) (bool, error)) (domain.Ticket, error) {
+	for attempt := range editMaxAttempts {
+		t, err := s.Get(ctx, id)
+		if err != nil {
+			return t, err
+		}
+		f, err := domain.DecodeFields[T](t)
+		if err != nil {
+			return t, err
+		}
+		changed, err := fn(t, &f)
+		if err != nil || !changed {
+			return t, err
+		}
+		b, err := json.Marshal(f)
+		if err != nil {
+			return t, err
+		}
+		t, err = s.Update(ctx, actor, id, Update{Fields: b, IfRevision: t.Revision})
+		if attempt == editMaxAttempts-1 || !errors.Is(err, domain.ErrConflict) {
+			return t, err
+		}
+	}
+	return domain.Ticket{}, fmt.Errorf("%w: %s kept changing", domain.ErrConflict, id)
+}
+
+// EditMeta reads id, passes the ticket and its decoded meta map to fn, and
+// writes the result back with IfRevision, retrying on ErrConflict. Returning
+// changed == false skips the write and returns the current ticket.
+func EditMeta(ctx context.Context, s Store, actor, id string, fn func(domain.Ticket, map[string]json.RawMessage) (bool, error)) (domain.Ticket, error) {
+	for attempt := range editMaxAttempts {
+		t, err := s.Get(ctx, id)
+		if err != nil {
+			return t, err
+		}
+		m := domain.MetaMap(t.Meta)
+		if m == nil {
+			m = map[string]json.RawMessage{}
+		}
+		changed, err := fn(t, m)
+		if err != nil || !changed {
+			return t, err
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			return t, err
+		}
+		t, err = s.Update(ctx, actor, id, Update{Meta: b, IfRevision: t.Revision})
+		if attempt == editMaxAttempts-1 || !errors.Is(err, domain.ErrConflict) {
+			return t, err
+		}
+	}
+	return domain.Ticket{}, fmt.Errorf("%w: %s kept changing", domain.ErrConflict, id)
 }

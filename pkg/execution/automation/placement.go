@@ -44,20 +44,29 @@ func clonePlacement(p *ActionPlacement) *ActionPlacement {
 	return &out
 }
 
-// stringList reads a Starlark list of nonempty strings.
-func stringList(kind, name string, list *starlark.List) ([]string, error) {
-	var out []string
+// nonemptyStrings reads a Starlark list of nonempty strings.
+func nonemptyStrings(list *starlark.List) ([]string, bool) {
 	if list == nil {
-		return out, nil
+		return nil, true
 	}
+	out := make([]string, 0, list.Len())
 	for i := 0; i < list.Len(); i++ {
 		s, ok := starlark.AsString(list.Index(i))
 		if !ok || strings.TrimSpace(s) == "" {
-			return nil, fmt.Errorf("%s: %s must be a list of nonempty strings", kind, name)
+			return nil, false
 		}
 		out = append(out, s)
 	}
-	return out, nil
+	return out, true
+}
+
+func checkKeys(m map[string]any, prefix string, allowed ...string) error {
+	for k := range m {
+		if !slices.Contains(allowed, k) {
+			return fmt.Errorf("%s: unknown key %q (want %s)", prefix, k, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
 }
 
 // parsePlacement checks the placement dict the way config checks a
@@ -69,10 +78,8 @@ func parsePlacement(d *starlark.Dict, limit int) (*ActionPlacement, error) {
 		return nil, fmt.Errorf("start_step: placement: %w", err)
 	}
 	m := data.(map[string]any)
-	for k := range m {
-		if k != "required" && k != "options" && k != "prefer_for" {
-			return nil, fmt.Errorf("start_step: placement: unknown key %q (want required, options, prefer_for)", k)
-		}
+	if err := checkKeys(m, "start_step: placement", "required", "options", "prefer_for"); err != nil {
+		return nil, err
 	}
 	p := &ActionPlacement{}
 	if p.Required, err = anyStrings(m["required"], "placement required"); err != nil {
@@ -97,10 +104,8 @@ func parsePlacement(d *starlark.Dict, limit int) (*ActionPlacement, error) {
 		if !ok {
 			return nil, fmt.Errorf("start_step: placement option %d must be a dict", i)
 		}
-		for k := range o {
-			if k != "pool" && k != "resources" && k != "weight" {
-				return nil, fmt.Errorf("start_step: placement option %d: unknown key %q (want pool, resources, weight)", i, k)
-			}
+		if err := checkKeys(o, fmt.Sprintf("start_step: placement option %d", i), "pool", "resources", "weight"); err != nil {
+			return nil, err
 		}
 		opt := ActionPlacementOption{}
 		if opt.Pool, _ = o["pool"].(string); strings.TrimSpace(opt.Pool) == "" {
@@ -146,10 +151,11 @@ func anyStrings(v any, what string) ([]string, error) {
 func (a *Action) checkStepFields(placement *starlark.Dict, needsResources *starlark.List, maxReviewRounds starlark.Value, limit int) error {
 	script := a.Script != ""
 	command := a.Type == "command"
-	var err error
-	if a.NeedsResources, err = stringList("start_step", "needs_resources", needsResources); err != nil {
-		return err
+	var ok bool
+	if a.NeedsResources, ok = nonemptyStrings(needsResources); !ok {
+		return errors.New("start_step: needs_resources must be a list of nonempty strings")
 	}
+	var err error
 	if placement != nil {
 		switch {
 		case script || command:

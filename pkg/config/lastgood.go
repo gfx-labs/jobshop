@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
 
 	"github.com/gfx-labs/jobshop/pkg/pack"
 )
@@ -23,7 +25,7 @@ const LastGoodName = "config.last-good.yaml"
 func (r Root) LastGood() string { return filepath.Join(r.Dir, LastGoodName) }
 
 type lastGoodSnapshot struct {
-	Config   map[string]any    `yaml:"config"`
+	Config   any               `yaml:"config"`
 	Metadata *lastGoodMetadata `yaml:"metadata"`
 }
 
@@ -41,15 +43,7 @@ func SaveLastGood(path string, c *Config) error {
 	}
 	cc := *c
 	cc.Pack = ""
-	merged, err := yaml.Marshal(&cc)
-	if err != nil {
-		return err
-	}
-	var definitions map[string]any
-	if err := yaml.Unmarshal(merged, &definitions); err != nil {
-		return err
-	}
-	b, err := yaml.Marshal(lastGoodSnapshot{Config: definitions, Metadata: metadata})
+	b, err := yaml.Marshal(lastGoodSnapshot{Config: &cc, Metadata: metadata})
 	if err != nil {
 		return err
 	}
@@ -74,40 +68,46 @@ func LoadLastGood(path string) (*Config, error) {
 }
 
 func parseLastGood(b []byte) (*Config, error) {
-	var keys map[string]yaml.RawMessage
-	if err := yaml.Unmarshal(b, &keys); err != nil {
+	docNode, err := parseYAMLNode(b)
+	if err != nil {
 		return nil, err
 	}
 	var metadata *lastGoodMetadata
-	if keys["config"] != nil || keys["metadata"] != nil {
-		var snapshot lastGoodSnapshot
-		if err := yaml.UnmarshalWithOptions(b, &snapshot, yaml.Strict()); err != nil {
-			return nil, err
+	if mapping, ok := astUnwrap(docNode).(*ast.MappingNode); ok {
+		configNode := astField(mapping, "config")
+		metaNode := astField(mapping, "metadata")
+		if configNode != nil || metaNode != nil {
+			for _, kv := range mapping.Values {
+				if k := astKeyName(kv.Key); k != "config" && k != "metadata" {
+					return nil, fmt.Errorf("unknown field %q", k)
+				}
+			}
+			cm, ok := astUnwrap(configNode).(*ast.MappingNode)
+			if !ok || len(cm.Values) == 0 || metaNode == nil || astUnwrap(metaNode).Type() == ast.NullType {
+				return nil, errors.New("last-good snapshot requires config and metadata")
+			}
+			metadata = &lastGoodMetadata{}
+			if err := yaml.NodeToValue(metaNode, metadata, yaml.Strict()); err != nil {
+				return nil, err
+			}
+			docNode = cm
 		}
-		if len(snapshot.Config) == 0 || snapshot.Metadata == nil {
-			return nil, errors.New("last-good snapshot requires config and metadata")
-		}
-		var err error
-		b, err = yaml.Marshal(snapshot.Config)
-		if err != nil {
-			return nil, err
-		}
-		metadata = snapshot.Metadata
 	}
 	// Prior binaries saved an empty packs selector even after merging it.
-	definitions, err := pack.DecodeMap(b)
+	if m, ok := astUnwrap(docNode).(*ast.MappingNode); ok {
+		m.Values = slices.DeleteFunc(m.Values, func(kv *ast.MappingValueNode) bool {
+			if astKeyName(kv.Key) != "packs" {
+				return false
+			}
+			seq, ok := astUnwrap(kv.Value).(*ast.SequenceNode)
+			return ok && len(seq.Values) == 0
+		})
+	}
+	c, err := parseNode(docNode, nil)
 	if err != nil {
 		return nil, err
 	}
-	if refs, ok := definitions["packs"].([]any); ok && len(refs) == 0 {
-		delete(definitions, "packs")
-		b, err = yaml.Marshal(definitions)
-		if err != nil {
-			return nil, err
-		}
-	}
-	c, err := Parse(b)
-	if err != nil {
+	if err := c.checkSandboxes(); err != nil {
 		return nil, err
 	}
 	if err := validateLastGoodMetadata(c, metadata); err != nil {
@@ -120,10 +120,6 @@ func parseLastGood(b []byte) (*Config, error) {
 }
 
 func validateLastGoodMetadata(c *Config, metadata *lastGoodMetadata) error {
-	entries := []string{}
-	for _, e := range c.ScriptEntries() {
-		entries = append(entries, e.Entry)
-	}
 	if metadata != nil {
 		if metadata.Version != 1 {
 			return fmt.Errorf("unsupported last-good metadata version %d", metadata.Version)
@@ -137,12 +133,12 @@ func validateLastGoodMetadata(c *Config, metadata *lastGoodMetadata) error {
 			}
 		}
 	}
-	for _, entry := range entries {
-		if entry == "" {
+	for _, e := range c.ScriptEntries() {
+		if e.Entry == "" {
 			continue
 		}
-		if metadata == nil || strings.TrimSpace(metadata.HookDigests[entry]) == "" {
-			return fmt.Errorf("hook %q requires accepted last-good metadata and digest", entry)
+		if metadata == nil || strings.TrimSpace(metadata.HookDigests[e.Entry]) == "" {
+			return fmt.Errorf("hook %q requires accepted last-good metadata and digest", e.Entry)
 		}
 	}
 	return nil

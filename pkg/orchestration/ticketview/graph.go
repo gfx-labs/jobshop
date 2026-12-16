@@ -17,7 +17,7 @@ import (
 )
 
 // Graph builds a bounded graph around a visible ticket.
-func (c *View) Graph(ctx context.Context, sc Scope, p rpc.GraphParams) (any, error) {
+func (c *View) Graph(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (any, error) {
 	g, _, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err
@@ -27,7 +27,7 @@ func (c *View) Graph(ctx context.Context, sc Scope, p rpc.GraphParams) (any, err
 
 // graphWalk builds the graph and returns the thread of every node it read,
 // so the timeline (JOB-1103) reads history once.
-func (c *View) graphWalk(ctx context.Context, sc Scope, p rpc.GraphParams) (rpc.GraphResult, map[string]store.Thread, error) {
+func (c *View) graphWalk(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (rpc.GraphResult, map[string]store.Thread, error) {
 	if p.Limit < 0 || p.Limit > 2000 {
 		return rpc.GraphResult{}, nil, fmt.Errorf("%w: graph limit must be between 1 and 2000", domain.ErrInvalid)
 	}
@@ -190,41 +190,36 @@ func graphLinks(cfg *config.Config, t domain.Ticket, comments []domain.Comment) 
 			out = append(out, raw)
 		}
 	}
-	var meta struct {
-		GitHub struct {
-			Repo  string      `json:"repo"`
-			Issue json.Number `json:"issue"`
-			PR    json.Number `json:"pr"`
-		} `json:"github"`
-		Linear struct {
-			Issue      string `json:"issue"`
-			Identifier string `json:"identifier"`
-			Workspace  string `json:"workspace"`
-			URL        string `json:"url"`
-		} `json:"linear"`
+	gh, _ := domain.DecodeMeta[struct {
+		Repo  string      `json:"repo"`
+		Issue json.Number `json:"issue"`
+		PR    json.Number `json:"pr"`
+	}](t.Meta, "github")
+	ln, _ := domain.DecodeMeta[struct {
+		Issue      string `json:"issue"`
+		Identifier string `json:"identifier"`
+		Workspace  string `json:"workspace"`
+		URL        string `json:"url"`
+	}](t.Meta, "linear")
+	if t.Kind == domain.KindRun {
+		if f, err := domain.DecodeFields[domain.RunFields](t); err == nil {
+			gh.Repo = cmp.Or(gh.Repo, f.Vars["repo"])
+			gh.PR = cmp.Or(gh.PR, json.Number(f.Vars["pr"]))
+			ln.Issue = cmp.Or(ln.Issue, f.Vars["issue"])
+		}
 	}
-	if len(t.Meta) == 0 || json.Unmarshal(t.Meta, &meta) == nil {
-		gh, ln := meta.GitHub, meta.Linear
-		if t.Kind == domain.KindRun {
-			if f, err := domain.DecodeFields[domain.RunFields](t); err == nil {
-				gh.Repo = cmp.Or(gh.Repo, f.Vars["repo"])
-				gh.PR = cmp.Or(gh.PR, json.Number(f.Vars["pr"]))
-				ln.Issue = cmp.Or(ln.Issue, f.Vars["issue"])
-			}
+	if gh.Repo != "" {
+		if _, err := gh.Issue.Int64(); err == nil {
+			add("https://github.com/" + gh.Repo + "/issues/" + gh.Issue.String())
 		}
-		if gh.Repo != "" {
-			if _, err := gh.Issue.Int64(); err == nil {
-				add("https://github.com/" + gh.Repo + "/issues/" + gh.Issue.String())
-			}
-			if _, err := gh.PR.Int64(); err == nil {
-				add("https://github.com/" + gh.Repo + "/pull/" + gh.PR.String())
-			}
+		if _, err := gh.PR.Int64(); err == nil {
+			add("https://github.com/" + gh.Repo + "/pull/" + gh.PR.String())
 		}
-		if ln.URL != "" {
-			add(ln.URL)
-		} else if key := cmp.Or(ln.Issue, ln.Identifier); key != "" {
-			add(linearIssueURL(cfg, t.Project, key, ln.Workspace))
-		}
+	}
+	if ln.URL != "" {
+		add(ln.URL)
+	} else if key := cmp.Or(ln.Issue, ln.Identifier); key != "" {
+		add(linearIssueURL(cfg, t.Project, key, ln.Workspace))
 	}
 	scanLinks(trackerLink, t.Body, comments, add)
 	return out

@@ -165,7 +165,7 @@ func newWaitHarness(t *testing.T) *waitHarness {
 		claims:  map[string]store.Claim{},
 	}
 	h.svc = &runservice.Service{
-		Store:     storeTickets{st},
+		Store:     st,
 		RunMu:     &sync.Mutex{},
 		CommentMu: &sync.Mutex{},
 		Log:       testutil.DiscardLog(),
@@ -183,7 +183,7 @@ func newWaitHarness(t *testing.T) *waitHarness {
 
 func (h *waitHarness) admin() runservice.Caller {
 	return runservice.Caller{
-		Scope:   runservice.Scope{Admin: true, Actor: "admin", Project: "js"},
+		Whoami:  rpc.Whoami{Admin: true, Actor: "admin", Project: "js"},
 		Current: func(_ context.Context, id string) (string, error) { return id, nil },
 		HeldClaim: func(ctx context.Context, id string) (store.Claim, error) {
 			tk, err := h.st.Get(ctx, id)
@@ -197,7 +197,7 @@ func (h *waitHarness) admin() runservice.Caller {
 
 func (h *waitHarness) sessionCaller(sess domain.Ticket) runservice.Caller {
 	return runservice.Caller{
-		Scope: runservice.Scope{Actor: sess.ID, Session: sess.ID, Project: sess.Project},
+		Whoami: rpc.Whoami{Actor: sess.ID, Session: sess.ID, Project: sess.Project},
 		Current: func(_ context.Context, id string) (string, error) {
 			if id != "" {
 				return id, nil
@@ -620,7 +620,7 @@ func TestWaitTimeoutAndReply(t *testing.T) {
 	assert.NotContains(t, got.Labels, attention.NeedsHumanLabel)
 	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, b.ID)), "time passed")
 
-	list, err := h.svc.WaitList(ctx, h.admin().Scope, rpc.WaitListParams{})
+	list, err := h.svc.WaitList(ctx, h.admin().Whoami, rpc.WaitListParams{})
 	require.NoError(t, err)
 	assert.Empty(t, list)
 }
@@ -680,7 +680,7 @@ func TestWaitStaleSnapshot(t *testing.T) {
 	wh := h.host()
 	wh.Apply = func(ctx context.Context, snapshot domain.Ticket, w *domain.Wait, d workflow.Decision) error {
 		if w.Reason == "first" {
-			_, err := h.svc.WaitClear(ctx, h.admin().Scope, rpc.WaitClearParams{ID: tk.ID, Reason: "by hand"})
+			_, err := h.svc.WaitClear(ctx, h.admin().Whoami, rpc.WaitClearParams{ID: tk.ID, Reason: "by hand"})
 			require.NoError(t, err)
 			park("second")
 			require.ErrorIs(t, h.live.ApplyWait(ctx, snapshot, w, d), domain.ErrConflict)

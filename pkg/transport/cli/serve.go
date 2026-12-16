@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/transport/desk"
 	"github.com/gfx-labs/jobshop/pkg/transport/gateway"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -91,7 +90,7 @@ func (c deskCmd) Run(g *Globals) error {
 		// Under the root, with the key and subscriptions: only Desk reads it.
 		cfg.Push = &desk.Push{File: filepath.Join(r.Dir, "desk", "push.json"), Subject: c.PushSubject}
 	}
-	d := desk.New(cfg, desk.Socket{Path: sock}, log)
+	d := desk.New(cfg, rpc.Socket{Path: sock}, log)
 	if c.UIDir != "" {
 		root, err := os.OpenRoot(c.UIDir)
 		if err != nil {
@@ -160,71 +159,11 @@ func (c gatewayCmd) Run(g *Globals) error {
 	}
 	defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
 	log := tel.Log.With("gateway", c.Name)
-	if gc.Network != config.GatewayA2A {
-		return fmt.Errorf("gateway %s: network %q: only a2a is supported (Matrix and Discord were removed, use Desk)", c.Name, gc.Network)
-	}
 	// The token goes only into the Authorization header (#547).
 	a := gateway.NewA2A(gateway.A2AConfig{
 		Name: c.Name, URL: gc.URL, Token: strings.TrimSpace(string(tok)), Pool: gc.Pool,
 		Escalations: gc.Escalations, Poll: gc.PollDuration(), DeskURL: gc.DeskURL,
-	}, socketController{sock: sock}, log)
+	}, rpc.Socket{Path: sock}, log)
 	log.Info("gateway: running", "network", gc.Network, "url", gc.URL, "escalations", gc.Escalations)
 	return a.Run(ctx)
-}
-
-// socketController dials the admin socket per call, so a controller
-// restart costs one failed call, not a dead gateway.
-type socketController struct{ sock string }
-
-func (s socketController) call(ctx context.Context, method string, p, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	c, err := rpc.Dial(ctx, s.sock)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = c.Close() }()
-	return c.Call(ctx, method, p, out)
-}
-
-func (s socketController) Send(ctx context.Context, p rpc.SessionSendParams) (rpc.SessionSendResult, error) {
-	var res rpc.SessionSendResult
-	return res, s.call(ctx, rpc.MethodSessionSend, p, &res)
-}
-
-func (s socketController) List(ctx context.Context, p rpc.ListParams) ([]domain.Ticket, error) {
-	var res []domain.Ticket
-	return res, s.call(ctx, rpc.MethodTicketList, p, &res)
-}
-
-func (s socketController) Show(ctx context.Context, id string) (rpc.ShowResult, error) {
-	var res rpc.ShowResult
-	return res, s.call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: id}, &res)
-}
-
-func (s socketController) Update(ctx context.Context, p rpc.UpdateParams) (domain.Ticket, error) {
-	var res domain.Ticket
-	return res, s.call(ctx, rpc.MethodTicketUpdate, p, &res)
-}
-
-func (s socketController) Comment(ctx context.Context, p rpc.CommentParams) error {
-	return s.call(ctx, rpc.MethodCommentAdd, p, nil)
-}
-
-func (s socketController) Events(ctx context.Context, p rpc.EventsSubscribeParams, fn func(rpc.Event)) (rpc.EventsSubscribeResult, error) {
-	c, err := rpc.Dial(ctx, s.sock)
-	if err != nil {
-		return rpc.EventsSubscribeResult{Seq: p.SinceSeq}, err
-	}
-	defer func() { _ = c.Close() }()
-	return c.Events(ctx, p, fn)
-}
-
-func (s socketController) Subscribe(ctx context.Context, p rpc.SessionSubscribeParams, fn func(rpc.SessionEvent)) (rpc.SessionSubscribeResult, error) {
-	c, err := rpc.Dial(ctx, s.sock)
-	if err != nil {
-		return rpc.SessionSubscribeResult{Seq: p.SinceSeq}, err
-	}
-	defer func() { _ = c.Close() }()
-	return c.Subscribe(ctx, p, fn)
 }

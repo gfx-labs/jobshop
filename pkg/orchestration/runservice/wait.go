@@ -112,7 +112,7 @@ func (c *Service) WaitAdd(ctx context.Context, sc Caller, p rpc.WaitAddParams) (
 }
 
 // WaitList lists waiting tickets.
-func (c *Service) WaitList(ctx context.Context, sc Scope, p rpc.WaitListParams) (any, error) {
+func (c *Service) WaitList(ctx context.Context, sc rpc.Whoami, p rpc.WaitListParams) (any, error) {
 	proj := p.Project
 	if !sc.Admin {
 		proj = sc.Project
@@ -129,7 +129,7 @@ func (c *Service) WaitList(ctx context.Context, sc Scope, p rpc.WaitListParams) 
 }
 
 // WaitClear removes a wait by hand.
-func (c *Service) WaitClear(ctx context.Context, sc Scope, p rpc.WaitClearParams) (any, error) {
+func (c *Service) WaitClear(ctx context.Context, sc rpc.Whoami, p rpc.WaitClearParams) (any, error) {
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: ticket id is required", domain.ErrInvalid)
 	}
@@ -212,7 +212,7 @@ func (c *Live) ApplyWait(ctx context.Context, t domain.Ticket, w *domain.Wait, d
 			return err
 		}
 		owner := cmp.Or(w.Owner, "unset")
-		_, _ = c.Store.AddComment(ctx, "controller", t.ID, fmt.Sprintf("Wait (%s) passed its timeout %s; owner %s. Clear it with `jobshop wait clear %s`.", w.Reason, w.Timeout.Format(time.RFC3339), owner, t.ID))
+		_, _ = store.AddComment(ctx, c.Store, "controller", t.ID, fmt.Sprintf("Wait (%s) passed its timeout %s; owner %s. Clear it with `jobshop wait clear %s`.", w.Reason, w.Timeout.Format(time.RFC3339), owner, t.ID))
 		c.Log.WarnContext(ctx, "wait timed out", "ticket", t.ID, "reason", w.Reason, "owner", w.Owner)
 		c.HoldChat(ctx, t.ID)
 	}

@@ -33,9 +33,5 @@ func (s *Server) sessionJournal(r *http.Request) (any, error) {
 		}
 		p.Limit = n
 	}
-	var res rpc.SessionJournalResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionJournal, p, &res); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return rpc.Call[rpc.SessionJournalResult](r.Context(), s.ctl, rpc.MethodSessionJournal, p)
 }

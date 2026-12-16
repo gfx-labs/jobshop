@@ -205,13 +205,8 @@ func (p *Provider) check() error {
 			return fmt.Errorf("provider: url %q must be an http or https URL", p.URL)
 		}
 	}
-	for k, v := range map[string]string{"timeout": p.Timeout, "idle_release": p.IdleRelease, "demand_every": p.DemandEvery, "health_every": p.HealthEvery} {
-		if v == "" {
-			continue
-		}
-		if Duration(v, 0) == 0 {
-			return fmt.Errorf("provider: %s %q must be a positive duration", k, v)
-		}
+	if err := checkDurations("timeout", p.Timeout, "idle_release", p.IdleRelease, "demand_every", p.DemandEvery, "health_every", p.HealthEvery); err != nil {
+		return fmt.Errorf("provider: %w", err)
 	}
 	return nil
 }

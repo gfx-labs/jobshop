@@ -128,7 +128,7 @@ func TestRunStartEligibleGate(t *testing.T) {
 	t.Parallel()
 	live, st, _, fl := newLinearRunHarness(t)
 	ctx := t.Context()
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	start := func(force bool) (rpc.RunResult, error) {
 		res, err := live.Start(ctx, admin, rpc.RunStartParams{
 			Workflow: "lw", Vars: map[string]string{"issue": "ENG-5"}, Key: "linear-ENG-5", Force: force,
@@ -169,7 +169,7 @@ func TestRunStartEligibleGate(t *testing.T) {
 
 	// Eligible: starts without --force.
 	fl.set(false)
-	_, err = live.Cancel(ctx, runservice.Caller{Scope: admin}, rpc.RunCancelParams{ID: first.Run.ID})
+	_, err = live.Cancel(ctx, runservice.Caller{Whoami: admin}, rpc.RunCancelParams{ID: first.Run.ID})
 	require.NoError(t, err)
 	third, err := start(false)
 	require.NoError(t, err)
@@ -184,7 +184,7 @@ func TestRunTitleLinear(t *testing.T) {
 	t.Parallel()
 	live, st, cfg, fl := newLinearRunHarness(t)
 	ctx := t.Context()
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	p := rpc.RunStartParams{Workflow: "lw", Vars: map[string]string{"issue": "ENG-5"}, Key: "ENG-5", Force: true}
 
 	res, err := live.StartRun(ctx, cfg, admin, p, nil)
@@ -261,7 +261,7 @@ func newTitleHarness(t *testing.T) (*runservice.Service, store.Store, *config.Co
 
 func startTitled(t *testing.T, svc *runservice.Service, cfg *config.Config, p rpc.RunStartParams) domain.Ticket {
 	t.Helper()
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	res, err := svc.StartRun(t.Context(), cfg, admin, p, nil)
 	require.NoError(t, err)
 	return res.(rpc.RunResult).Run
@@ -322,7 +322,7 @@ func TestRunTitleOffTick(t *testing.T) {
 	t.Parallel()
 	svc, st, cfg, gh := newTitleHarness(t)
 	ctx := t.Context()
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	p := rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "issue-7"}
 
 	cp := &triggers.Pass{}
@@ -344,7 +344,7 @@ func TestFindingTitle(t *testing.T) {
 	t.Parallel()
 	svc, _, cfg, _ := newTitleHarness(t)
 	ctx := t.Context()
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	tr := config.Trigger{
 		When: config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalIssueNoRun, Repo: "acme/app"}, {Signal: config.SignalNeedsHuman}}},
 		Run:  &config.TriggerRun{Workflow: "plain"},

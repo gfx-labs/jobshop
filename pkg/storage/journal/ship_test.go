@@ -23,52 +23,39 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/redact"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
-// fakeShipHost is a ship.Host over fixed tickets and a temp dir.
-type fakeShipHost struct {
-	cfg  *config.Config
-	dir  string
-	now  time.Time
-	open []domain.Ticket
-
-	mu      sync.Mutex
-	cursors map[string]int64
+type shipEnv struct {
+	t   *testing.T
+	st  store.Store
+	cfg *config.Config
+	dir string
+	now time.Time
 }
 
-func (h *fakeShipHost) Config() *config.Config               { return h.cfg }
-func (h *fakeShipHost) Now() time.Time                       { return h.now }
-func (h *fakeShipHost) After(time.Duration) <-chan time.Time { return make(chan time.Time) }
-func (h *fakeShipHost) SessionDir(id string) string          { return filepath.Join(h.dir, id) }
-func (h *fakeShipHost) Redactor(string) *redact.Redactor     { return nil }
-func (h *fakeShipHost) Work(ticket string) journal.Work      { return journal.Work{Run: "run-" + ticket} }
+func (e *shipEnv) sessionDir(id string) string { return filepath.Join(e.dir, id) }
 
-func (h *fakeShipHost) cursor(id string) int64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.cursors[id]
-}
-func (h *fakeShipHost) setNow(t time.Time)      { h.now = t }
-func (h *fakeShipHost) addOpen(t domain.Ticket) { h.open = append(h.open, t) }
-func (h *fakeShipHost) sessionTicket(id, pool string) domain.Ticket {
-	return domain.Ticket{ID: id, Project: "js", Pool: pool, Kind: domain.KindSession, Status: domain.StatusOpen}
+func (e *shipEnv) addSession(pool string, shippedSeq int64) string {
+	e.t.Helper()
+	fields, err := json.Marshal(domain.SessionFields{Agent: "fake", ShippedSeq: shippedSeq})
+	require.NoError(e.t, err)
+	created, err := e.st.Apply(e.t.Context(), "test", store.Graph{Tickets: []store.NewTicket{{
+		Project: "js", Pool: pool, Kind: domain.KindSession, Fields: fields,
+	}}})
+	require.NoError(e.t, err)
+	return created[0].ID
 }
 
-func (h *fakeShipHost) List(_ context.Context, f store.Filter) ([]domain.Ticket, error) {
-	if f.Status == domain.StatusOpen {
-		return h.open, nil
-	}
-	return nil, nil
-}
-
-func (h *fakeShipHost) SaveCursor(_ context.Context, session string, seq int64) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cursors[session] = max(h.cursors[session], seq)
-	return nil
+func (e *shipEnv) cursor(id string) int64 {
+	e.t.Helper()
+	tk, err := e.st.Get(e.t.Context(), id)
+	require.NoError(e.t, err)
+	f, err := domain.DecodeFields[domain.SessionFields](tk)
+	require.NoError(e.t, err)
+	return f.ShippedSeq
 }
 
 // fakeVL is a VictoriaLogs insert endpoint that keeps rows, or fails.
@@ -108,7 +95,7 @@ func writeFrames(t *testing.T, dir string, n int) {
 	testutil.WriteText(t, filepath.Join(dir, host.JournalFile), b.String())
 }
 
-func setup(t *testing.T) (*fakeShipHost, *fakeVL, *journal.Client, *journal.Shipper) {
+func setup(t *testing.T) (*shipEnv, *fakeVL, *journal.Client, *journal.Shipper) {
 	t.Helper()
 	vl := &fakeVL{}
 	srv := httptest.NewServer(vl)
@@ -117,55 +104,66 @@ func setup(t *testing.T) (*fakeShipHost, *fakeVL, *journal.Client, *journal.Ship
 		Pools:   map[string]config.Pool{"dev": {}},
 		Journal: config.Journal{VictoriaLogs: &config.VictoriaLogs{URL: srv.URL}, LagMax: "1m"},
 	}
-	h := &fakeShipHost{cfg: cfg, dir: t.TempDir(), now: time.UnixMilli(1000), cursors: map[string]int64{}}
+	env := &shipEnv{t: t, cfg: cfg, dir: t.TempDir(), now: time.UnixMilli(1000)}
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "s.db"), sqlite.Options{Now: func() time.Time { return env.now }})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	env.st = st
 	m, err := telemetry.NewMetrics()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 	cl := journal.NewClient(cfg)
 	require.NotNil(t, cl)
-	return h, vl, cl, journal.NewShipper(h, slog.New(slog.DiscardHandler), m)
+	sh := journal.NewShipper(journal.ShipOptions{
+		Store:      st,
+		Config:     func() *config.Config { return env.cfg },
+		Now:        func() time.Time { return env.now },
+		After:      func(time.Duration) <-chan time.Time { return make(chan time.Time) },
+		SessionDir: env.sessionDir,
+		Log:        slog.New(slog.DiscardHandler),
+		Metrics:    m,
+	})
+	return env, vl, cl, sh
 }
 
 // TestPassShipsFromCursor: a pass ships frames after the session's
 // ShippedSeq and saves the new cursor; the next pass ships only appends.
 func TestPassShipsFromCursor(t *testing.T) {
 	t.Parallel()
-	h, vl, cl, sh := setup(t)
-	s := h.sessionTicket("s1", "dev")
-	s.Fields = json.RawMessage(`{"shipped_seq":2}`)
-	h.addOpen(s)
-	writeFrames(t, h.SessionDir("s1"), 5)
+	env, vl, cl, sh := setup(t)
+	s1 := env.addSession("dev", 2)
+	writeFrames(t, env.sessionDir(s1), 5)
 
 	n, err := sh.Pass(t.Context(), cl, false)
 	require.NoError(t, err)
 	assert.Equal(t, 3, n, "frames 3..5")
 	assert.Equal(t, 3, vl.count())
 	// The cursor waits shipSaveEvery for an open session.
-	h.setNow(h.now.Add(time.Minute))
+	env.now = env.now.Add(time.Minute)
 	_, err = sh.Pass(t.Context(), cl, false)
 	require.NoError(t, err)
-	assert.Equal(t, int64(5), h.cursor("s1"))
+	assert.Equal(t, int64(5), env.cursor(s1))
 
-	writeFrames(t, h.SessionDir("s1"), 7)
+	writeFrames(t, env.sessionDir(s1), 7)
 	n, err = sh.Pass(t.Context(), cl, false)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
-	assert.Empty(t, sh.LagAttention(h.cfg))
+	assert.Empty(t, sh.LagAttention(env.cfg))
 }
 
 // TestLagAttention: a failed insert keeps rows pending; once the oldest
 // is older than lag_max the pool shows up, with the error.
 func TestLagAttention(t *testing.T) {
 	t.Parallel()
-	h, vl, cl, sh := setup(t)
-	h.addOpen(h.sessionTicket("s1", "dev"))
-	writeFrames(t, h.SessionDir("s1"), 2)
+	env, vl, cl, sh := setup(t)
+	s1 := env.addSession("dev", 0)
+	writeFrames(t, env.sessionDir(s1), 2)
 	vl.setFail(true)
-	h.setNow(time.UnixMilli(1001).Add(2 * time.Minute))
+	env.now = time.UnixMilli(1001).Add(2 * time.Minute)
 
 	_, err := sh.Pass(t.Context(), cl, false)
 	require.Error(t, err)
-	items := sh.LagAttention(h.cfg)
+	items := sh.LagAttention(env.cfg)
 	require.Len(t, items, 1)
 	assert.Equal(t, "journal-lag:dev", items[0].ID)
 	assert.Contains(t, items[0].Title, "HTTP 503")
@@ -174,5 +172,40 @@ func TestLagAttention(t *testing.T) {
 	n, err := sh.Pass(t.Context(), cl, true)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
-	assert.Empty(t, sh.LagAttention(h.cfg))
+	assert.Empty(t, sh.LagAttention(env.cfg))
+}
+
+// TestPassTagsStepWork: a prompt for a step ticket resolves its run,
+// workflow and step directly from the store.
+func TestPassTagsStepWork(t *testing.T) {
+	t.Parallel()
+	env, vl, cl, sh := setup(t)
+	ctx := t.Context()
+	runFields, err := json.Marshal(domain.RunFields{Workflow: "pr-work", State: domain.RunRunning})
+	require.NoError(t, err)
+	runs, err := env.st.Apply(ctx, "test", store.Graph{Tickets: []store.NewTicket{{Project: "js", Kind: domain.KindRun, Fields: runFields}}})
+	require.NoError(t, err)
+	run := runs[0]
+	stepFields, err := json.Marshal(domain.StepFields{Run: run.ID, Step: "review"})
+	require.NoError(t, err)
+	steps, err := env.st.Apply(ctx, "test", store.Graph{Tickets: []store.NewTicket{{Project: "js", Kind: domain.KindStep, ParentID: run.ID, Fields: stepFields}}})
+	require.NoError(t, err)
+	step := steps[0]
+	s1 := env.addSession("dev", 0)
+
+	dir := env.sessionDir(s1)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	prompt := fmt.Sprintf(`{"seq":1,"t":1001,"from":"controller","msg":{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"_meta":{"jobshop/ticket":%q},"prompt":[]}}}`+"\n", step.ID)
+	testutil.WriteText(t, filepath.Join(dir, host.JournalFile), prompt)
+
+	n, err := sh.Pass(ctx, cl, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	vl.mu.Lock()
+	defer vl.mu.Unlock()
+	require.Len(t, vl.rows, 1)
+	assert.Equal(t, step.ID, vl.rows[0]["ticket"])
+	assert.Equal(t, run.ID, vl.rows[0]["run"])
+	assert.Equal(t, "pr-work", vl.rows[0]["workflow"])
+	assert.Equal(t, "review", vl.rows[0]["step"])
 }

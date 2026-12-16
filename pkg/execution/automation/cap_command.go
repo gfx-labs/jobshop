@@ -177,14 +177,10 @@ func shellResult(output *processOutput, code int) starlark.Value {
 	})
 }
 
-// Restore validates a recorded command result without executing the command.
-// Fields must come from bounded JSON decoded with DecodeJSON.
+// restoreCommand validates a recorded command result without executing the command.
 func restoreCommand(fields map[string]any, options Options) (starlark.Value, error) {
-	if !options.AllowShell {
-		return nil, errors.New("shell capability is disabled by host")
-	}
 	invalid := errors.New("recorded capability result does not match its capability contract")
-	code, ok := RecordedInt(fields["exit_code"])
+	code, ok := recordedInt(fields["exit_code"])
 	if !ok || code < -1 {
 		return nil, invalid
 	}

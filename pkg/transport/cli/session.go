@@ -88,16 +88,16 @@ func (c sessionCloseCmd) Run(g *Globals) error {
 // sessionPromptCmd shows pool prompt, prompt rules and ticket as the
 // session's next turn would get them. Rule commands run.
 type sessionPromptCmd struct {
-	ID   string `arg:"" help:"Session id."`
-	JSON bool   `name:"json" help:"Print the parts as JSON."`
+	rpc.SessionPromptParams `embed:""`
+	JSON                    bool `name:"json" help:"Print the parts as JSON."`
 }
 
 func (c sessionPromptCmd) Run(g *Globals) error {
 	if c.JSON {
-		return g.call(rpc.MethodSessionPrompt, rpc.SessionPromptParams{ID: c.ID}, nil)
+		return g.call(rpc.MethodSessionPrompt, c.SessionPromptParams, nil)
 	}
 	var res rpc.SessionPromptResult
-	if err := g.call(rpc.MethodSessionPrompt, rpc.SessionPromptParams{ID: c.ID}, &res); err != nil {
+	if err := g.call(rpc.MethodSessionPrompt, c.SessionPromptParams, &res); err != nil {
 		return err
 	}
 	_, err := fmt.Print(res.Text)
@@ -107,16 +107,16 @@ func (c sessionPromptCmd) Run(g *Globals) error {
 // sessionSandboxCmd prints the mounts and bwrap argv the session's next
 // spawn would use (#262), and its isolation user and cgroup (#388).
 type sessionSandboxCmd struct {
-	ID   string `arg:"" help:"Session id."`
-	JSON bool   `name:"json" help:"Print the result as JSON."`
+	rpc.SessionSandboxParams `embed:""`
+	JSON                     bool `name:"json" help:"Print the result as JSON."`
 }
 
 func (c sessionSandboxCmd) Run(g *Globals) error {
 	if c.JSON {
-		return g.call(rpc.MethodSessionSandbox, rpc.SessionSandboxParams{ID: c.ID}, nil)
+		return g.call(rpc.MethodSessionSandbox, c.SessionSandboxParams, nil)
 	}
 	var res rpc.SessionSandboxResult
-	if err := g.call(rpc.MethodSessionSandbox, rpc.SessionSandboxParams{ID: c.ID}, &res); err != nil {
+	if err := g.call(rpc.MethodSessionSandbox, c.SessionSandboxParams, &res); err != nil {
 		return err
 	}
 	if u := res.User; u != nil {

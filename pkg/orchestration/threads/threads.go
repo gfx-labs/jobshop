@@ -110,14 +110,8 @@ type Meta struct {
 // DecodeMeta reads meta.subscribe and returns the whole meta object too,
 // for a writer to put the key back into.
 func DecodeMeta(meta json.RawMessage) (Meta, map[string]json.RawMessage) {
-	var m map[string]json.RawMessage
-	var s Meta
-	if len(meta) == 0 || json.Unmarshal(meta, &m) != nil || m == nil {
-		return s, map[string]json.RawMessage{}
-	}
-	if raw, ok := m[MetaKey]; ok {
-		_ = json.Unmarshal(raw, &s)
-	}
+	m := domain.MetaMap(meta)
+	s, _ := domain.DecodeMeta[Meta](meta, MetaKey)
 	return s, m
 }
 
@@ -126,25 +120,19 @@ func DecodeMeta(meta json.RawMessage) (Meta, map[string]json.RawMessage) {
 // comments.
 func Implicit(t domain.Ticket, comments []domain.Comment) []Thread {
 	var out []Thread
-	var m struct {
-		GitHub struct {
-			Repo  string `json:"repo"`
-			Issue any    `json:"issue"`
-			PR    any    `json:"pr"`
-		} `json:"github"`
-		Linear struct {
-			Issue string `json:"issue"`
-		} `json:"linear"`
+	if issue := domain.MetaString(t.Meta, "linear", "issue"); linear.KeyPattern.MatchString(issue) {
+		out = append(out, Thread{Linear: issue})
 	}
-	if len(t.Meta) > 0 && json.Unmarshal(t.Meta, &m) == nil && linear.KeyPattern.MatchString(m.Linear.Issue) {
-		out = append(out, Thread{Linear: m.Linear.Issue})
-	}
-	if len(t.Meta) > 0 && json.Unmarshal(t.Meta, &m) == nil && m.GitHub.Repo != "" {
-		if n := github.RefNumber(m.GitHub.Issue); n > 0 {
-			out = append(out, Thread{Repo: m.GitHub.Repo, Number: n})
+	if gh, ok := domain.DecodeMeta[struct {
+		Repo  string `json:"repo"`
+		Issue any    `json:"issue"`
+		PR    any    `json:"pr"`
+	}](t.Meta, "github"); ok && gh.Repo != "" {
+		if n := github.RefNumber(gh.Issue); n > 0 {
+			out = append(out, Thread{Repo: gh.Repo, Number: n})
 		}
-		if n := github.RefNumber(m.GitHub.PR); n > 0 {
-			out = append(out, Thread{Repo: m.GitHub.Repo, Number: n, PR: true})
+		if n := github.RefNumber(gh.PR); n > 0 {
+			out = append(out, Thread{Repo: gh.Repo, Number: n, PR: true})
 		}
 	}
 	for _, c := range comments {

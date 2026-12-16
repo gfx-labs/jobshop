@@ -136,14 +136,14 @@ type ActivityItem struct {
 // ActivityListParams filters activity.list. Bots is "humans", "bots" or
 // "" (all). Ticket keeps items linked to that run or ticket.
 type ActivityListParams struct {
-	Since  time.Duration `json:"since,omitempty"`
-	Source string        `json:"source,omitempty"`
-	Repo   string        `json:"repo,omitempty"`
-	Kind   string        `json:"kind,omitempty"`
-	Actor  string        `json:"actor,omitempty"`
-	Bots   string        `json:"bots,omitempty"`
-	Ticket string        `json:"ticket,omitempty"`
-	Limit  int           `json:"limit,omitempty"`
+	Since  time.Duration `json:"since,omitempty" help:"Only items newer than this, e.g. 1h."`
+	Source string        `json:"source,omitempty" enum:",github,linear" default:"" help:"github or linear."`
+	Repo   string        `json:"repo,omitempty" help:"owner/name, or a Linear team key."`
+	Kind   string        `json:"kind,omitempty" help:"push, pr, merge, review, review_comment, comment, issue, branch, release, ci, state, assignee."`
+	Actor  string        `json:"actor,omitempty" help:"Login or Linear name."`
+	Bots   string        `json:"bots,omitempty" enum:",all,humans,bots" default:"" help:"humans, bots or all (default)."`
+	Ticket string        `json:"ticket,omitempty" short:"t" help:"Only items linked to this run or ticket."`
+	Limit  int           `json:"limit,omitempty" default:"50" help:"Most items to print, newest first."`
 }
 
 // ActivityListResult is newest first. Sources lists every polled repo and

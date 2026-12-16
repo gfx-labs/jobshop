@@ -44,7 +44,7 @@ type Options struct {
 // to the controller's shutdown wait group.
 type Manager struct {
 	Super    *Supervisor
-	Store    Tickets
+	Store    store.Store
 	Root     config.Root
 	Context  context.Context
 	Go       func(func())
@@ -274,7 +274,7 @@ func (c *Manager) StopAll() {
 	for _, t := range open {
 		wg.Go(func() {
 			c.StopRunner(t.ID)
-			if t2, err := c.Store.Close(ctx, "controller", t.ID, nil, "shutdown"); err != nil {
+			if t2, err := store.Close(ctx, c.Store, "controller", t.ID, nil, "shutdown"); err != nil {
 				c.Log.Error("shutdown: close session", "session", t.ID, "err", err)
 			} else {
 				c.CountClose(ctx, t2)

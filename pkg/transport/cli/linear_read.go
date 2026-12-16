@@ -205,12 +205,7 @@ func openLinearRun(runs []domain.Ticket, key string) string {
 		if r.Status == domain.StatusClosed {
 			continue
 		}
-		var m struct {
-			Linear struct {
-				Issue string `json:"issue"`
-			} `json:"linear"`
-		}
-		if json.Unmarshal(r.Meta, &m) == nil && strings.EqualFold(m.Linear.Issue, key) {
+		if issue := domain.MetaString(r.Meta, "linear", "issue"); issue != "" && strings.EqualFold(issue, key) {
 			return r.ID
 		}
 	}

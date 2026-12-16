@@ -61,8 +61,7 @@ type AutomationAudit struct {
 }
 
 func (s *Server) automationList(r *http.Request) (AutomationList, error) {
-	var records []store.Record
-	err := s.ctl.Call(r.Context(), rpc.MethodAutomationList, rpc.AutomationListParams{Limit: automationPageSize + 1}, &records)
+	records, err := rpc.Call[[]store.Record](r.Context(), s.ctl, rpc.MethodAutomationList, rpc.AutomationListParams{Limit: automationPageSize + 1})
 	out := AutomationList{Items: []AutomationSummary{}, Truncated: len(records) > automationPageSize}
 	if err != nil {
 		return out, err
@@ -89,9 +88,9 @@ func (s *Server) automationList(r *http.Request) (AutomationList, error) {
 }
 
 func (s *Server) automationView(r *http.Request) (any, error) {
-	var result rpc.AutomationResult
 	id := r.URL.Query().Get("audit")
-	if err := s.ctl.Call(r.Context(), rpc.MethodAutomationShow, rpc.IDParams{ID: id}, &result); err != nil {
+	result, err := rpc.Call[rpc.AutomationResult](r.Context(), s.ctl, rpc.MethodAutomationShow, rpc.IDParams{ID: id})
+	if err != nil {
 		return map[string]string{"id": id, "error": err.Error()}, nil
 	}
 	out := AutomationAudit{ID: id, Invocation: automationRecord(result.Invocation), Attempts: []AutomationRecord{}, Calls: []AutomationRecord{}}

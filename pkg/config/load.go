@@ -7,9 +7,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/parser"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/pack"
@@ -33,17 +34,40 @@ func Parse(b []byte) (*Config, error) {
 	return c, nil
 }
 
+// parseYAMLNode parses YAML bytes into the root AST node, or nil for empty documents.
+func parseYAMLNode(b []byte) (ast.Node, error) {
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil, nil
+	}
+	f, err := parser.ParseBytes(b, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(f.Docs) == 0 || f.Docs[0].Body == nil {
+		return nil, nil
+	}
+	return f.Docs[0].Body, nil
+}
+
 // parse validates merged config bytes. sources maps "section.name" to the
 // files that set it, so errors can name the file to fix.
 func parse(b []byte, sources map[string][]string) (*Config, error) {
+	node, err := parseYAMLNode(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", FileName, err)
+	}
+	return parseNode(node, sources)
+}
+
+func parseNode(node ast.Node, sources map[string][]string) (*Config, error) {
 	c := Config{Sources: sources}
-	if len(bytes.TrimSpace(b)) > 0 {
+	if node != nil && node.Type() != ast.NullType {
 		// The typed decode below turns a number into a string, so pool
-		// labels are checked as written.
-		if err := checkRawPoolLabels(b, c.sourceFile); err != nil {
+		// labels are checked as written on the parsed AST.
+		if err := checkRawPoolLabels(node, c.sourceFile); err != nil {
 			return nil, err
 		}
-		if err := yaml.UnmarshalWithOptions(b, &c, yaml.Strict()); err != nil {
+		if err := yaml.NodeToValue(node, &c, yaml.Strict()); err != nil {
 			return nil, fmt.Errorf("%s: %w", FileName, err)
 		}
 	}
@@ -136,27 +160,11 @@ func (c *Config) checkProjects() error {
 }
 
 func (c *Config) checkProfilesAndAgents() error {
-	for name, s := range c.SandboxProfiles {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: sandbox_profiles: name %q must match %s", c.sourceFile("sandbox_profiles", name), name, namePattern)
-		}
-		if len(s.Profiles) > 0 {
-			return fmt.Errorf("%s: sandbox_profiles.%s: a profile cannot name profiles", c.sourceFile("sandbox_profiles", name), name)
-		}
-		if err := s.check(nil); err != nil {
-			return fmt.Errorf("%s: sandbox_profiles.%s: %w", c.sourceFile("sandbox_profiles", name), name, err)
-		}
+	if err := checkProfiles(c, "sandbox_profiles", c.SandboxProfiles); err != nil {
+		return err
 	}
-	for name, s := range c.IsolationProfiles {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: isolation_profiles: name %q must match %s", c.sourceFile("isolation_profiles", name), name, namePattern)
-		}
-		if len(s.Profiles) > 0 {
-			return fmt.Errorf("%s: isolation_profiles.%s: a profile cannot name profiles", c.sourceFile("isolation_profiles", name), name)
-		}
-		if err := s.check(nil); err != nil {
-			return fmt.Errorf("%s: isolation_profiles.%s: %w", c.sourceFile("isolation_profiles", name), name, err)
-		}
+	if err := checkProfiles(c, "isolation_profiles", c.IsolationProfiles); err != nil {
+		return err
 	}
 	for name, a := range c.Agents {
 		if !namePattern.MatchString(name) {
@@ -257,10 +265,8 @@ func (c *Config) checkPools() error {
 		if p.MaxTickets > 0 && p.Chat() {
 			return fmt.Errorf("%s: pool %s: max_tickets does not apply to chat pools", c.sourceFile("pools", name), name)
 		}
-		for _, d := range []struct{ key, v string }{{"idle_timeout", p.IdleTimeout}, {"turn_timeout", p.TurnTimeout}, {"scale_down_after", p.ScaleDownAfter}} {
-			if d.v != "" && Duration(d.v, 0) == 0 {
-				return fmt.Errorf("%s: pool %s: %s %q must be a positive duration", c.sourceFile("pools", name), name, d.key, d.v)
-			}
+		if err := checkDurations("idle_timeout", p.IdleTimeout, "turn_timeout", p.TurnTimeout, "scale_down_after", p.ScaleDownAfter); err != nil {
+			return fmt.Errorf("%s: pool %s: %w", c.sourceFile("pools", name), name, err)
 		}
 		c.Pools[name] = p
 	}
@@ -297,25 +303,21 @@ func (c *Config) checkRuntime() error {
 	if err := c.Redact.compile(); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
-	if err := checkDays("ingest.retention", c.Ingest.Retention, "14d, 72h"); err != nil {
+	if err := checkDays(
+		"ingest.retention", c.Ingest.Retention, "14d, 72h",
+		"write_keys.retention", c.WriteKeys.Retention, "48h, 2d",
+		"artifacts.retention", c.Artifacts.Retention, "90d",
+		"sessions.prune_after", c.Sessions.PruneAfter, "30d",
+	); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
-	if err := checkDays("write_keys.retention", c.WriteKeys.Retention, "48h, 2d"); err != nil {
-		return fmt.Errorf("%s: %w", FileName, err)
-	}
-	if err := c.Reload.check(); err != nil {
-		return err
-	}
-	if err := checkDays("artifacts.retention", c.Artifacts.Retention, "90d"); err != nil {
+	if err := checkDurations("reload.debounce", c.Reload.Debounce); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if c.Artifacts.MaxBytes < 0 {
 		return fmt.Errorf("%s: artifacts.max_bytes must be >= 0", FileName)
 	}
 	if err := c.Journal.check(); err != nil {
-		return fmt.Errorf("%s: %w", FileName, err)
-	}
-	if err := c.Sessions.check(); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if c.Limits.MaxSessions < 0 {
@@ -330,17 +332,13 @@ func (c *Config) checkRuntime() error {
 		c.Warnings = append(c.Warnings, FileName+": "+w)
 	}
 	if s := c.Subscriptions; s != nil {
-		for _, d := range []struct{ key, v string }{{"interval", s.Interval}, {"resume_window", s.ResumeWindow}} {
-			if d.v != "" && Duration(d.v, 0) == 0 {
-				return fmt.Errorf("%s: subscriptions: %s %q must be a positive duration", FileName, d.key, d.v)
-			}
+		if err := checkDurations("interval", s.Interval, "resume_window", s.ResumeWindow); err != nil {
+			return fmt.Errorf("%s: subscriptions: %w", FileName, err)
 		}
 	}
 	if a := c.Activity; a != nil {
-		for _, d := range []struct{ key, v string }{{"interval", a.Interval}, {"window", a.Window}} {
-			if d.v != "" && Duration(d.v, 0) == 0 {
-				return fmt.Errorf("%s: activity: %s %q must be a positive duration", FileName, d.key, d.v)
-			}
+		if err := checkDurations("interval", a.Interval, "window", a.Window); err != nil {
+			return fmt.Errorf("%s: activity: %w", FileName, err)
 		}
 		if a.MaxItems < 0 {
 			return fmt.Errorf("%s: activity: max_items must not be negative", FileName)
@@ -388,10 +386,8 @@ func (c *Config) checkAutomationReferences() error {
 }
 
 func (c *Config) checkAttention() error {
-	if w := c.Attention.ResourceWait; w != "" {
-		if Duration(w, 0) == 0 {
-			return fmt.Errorf("%s: attention.resource_wait %q must be a positive duration", FileName, w)
-		}
+	if err := checkDurations("attention.resource_wait", c.Attention.ResourceWait); err != nil {
+		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if c.Attention.PrestartMax < 0 {
 		return fmt.Errorf("%s: attention.prestart_max must be >= 0", FileName)
@@ -401,10 +397,8 @@ func (c *Config) checkAttention() error {
 			return fmt.Errorf("%s: attention.prestart_pool %q is not a chat pool (type: chat)", FileName, p)
 		}
 	}
-	if w := c.Attention.OrphanAge; w != "" && w != "off" {
-		if Duration(w, 0) == 0 {
-			return fmt.Errorf("%s: attention.orphan_age %q must be a positive duration or off", FileName, w)
-		}
+	if w := c.Attention.OrphanAge; w != "" && w != "off" && Duration(w, 0) == 0 {
+		return fmt.Errorf("%s: attention.orphan_age %q must be a positive duration or off", FileName, w)
 	}
 	return nil
 }
@@ -431,11 +425,6 @@ func (c *Config) checkGateway(g Gateway) error {
 		return fmt.Errorf("network %q must be %q (Matrix and Discord were removed; use Desk)", g.Network, GatewayA2A)
 	}
 	return c.checkA2AGateway(g)
-}
-
-func nonNegativeDuration(value string) bool {
-	d, err := time.ParseDuration(value)
-	return err == nil && d >= 0
 }
 
 // IncludeKey lists files merged under the root config before its own keys

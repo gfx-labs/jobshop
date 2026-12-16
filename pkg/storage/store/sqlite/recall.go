@@ -7,6 +7,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
 // defaultRecallLimit bounds Recall when no limit is given.
@@ -44,7 +45,7 @@ func (s *Store) recall(ctx context.Context, match, project, ticket string, lim i
 		if out, err = s.recallOnce(ctx, match, project, ticket, lim); !isSchema(err) {
 			break
 		}
-		if try < schemaTries-1 && !busyWait(ctx, try) {
+		if try < schemaTries-1 && !ticketstore.BusyWait(ctx, try) {
 			break
 		}
 	}
@@ -52,7 +53,7 @@ func (s *Store) recall(ctx context.Context, match, project, ticket string, lim i
 }
 
 func (s *Store) recallOnce(ctx context.Context, match, project, ticket string, lim int) ([]store.RecallHit, error) {
-	rows, err := s.conn(s.rdb).QueryContext(ctx, recallSQL, match, project, ticket, int64(lim))
+	rows, err := s.rc.conn(s.rdb).QueryContext(ctx, recallSQL, match, project, ticket, int64(lim))
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +65,7 @@ func (s *Store) recallOnce(ctx context.Context, match, project, ticket string, l
 		if err := rows.Scan(&h.Kind, &h.Ref, &h.TicketID, &h.Project, &at, &h.Snippet, &h.Score); err != nil {
 			return nil, err
 		}
-		h.At = fromNS(at)
+		h.At = ticketstore.FromNS(at)
 		out = append(out, h)
 	}
 	return out, rows.Err()

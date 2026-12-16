@@ -472,13 +472,13 @@ func messagesTo(t *testing.T, st store.Store, sessionID string) []domain.Ticket 
 
 type linearQueueHost struct {
 	clk       clock.Clock
-	st        ingest.InboxStore
+	st        store.Store
 	spoolPath string
 	drained   func([]domain.InboxItem)
 }
 
 func (h linearQueueHost) Clock() clock.Clock             { return h.clk }
-func (h linearQueueHost) Store() ingest.InboxStore       { return h.st }
+func (h linearQueueHost) Store() store.Store             { return h.st }
 func (h linearQueueHost) SpoolPath() string              { return h.spoolPath }
 func (h linearQueueHost) WakeWaits([]domain.InboxItem)   {}
 func (h linearQueueHost) Drained(its []domain.InboxItem) { h.drained(its) }

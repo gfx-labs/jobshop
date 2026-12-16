@@ -61,7 +61,7 @@ func scanManager(t *testing.T, pruneAfter string) (*sessionmanager.Manager, stor
 	var gitMu sync.Mutex
 	m := &sessionmanager.Manager{
 		Super:     sessionmanager.NewSupervisor(),
-		Store:     sessionmanager.BindStore(st),
+		Store:     st,
 		Root:      config.Root{Dir: dir},
 		Config:    func() *config.Config { return cfg },
 		Clock:     clk,
@@ -323,7 +323,7 @@ func TestScanSessionsFirstScanReadsOnce(t *testing.T) {
 		m, st, _, _, _ := scanManager(t, "")
 		ctx := t.Context()
 		rc := &readCounter{Store: st}
-		m.Store = sessionmanager.BindStore(rc)
+		m.Store = rc
 		for range dirs {
 			s := storetest.CreateSession(t, rc, "dev")
 			require.NoError(t, os.MkdirAll(m.Root.SessionDir(s.ID), 0o700))
@@ -359,7 +359,7 @@ func TestScanSessionsFirstScanReadsOnce(t *testing.T) {
 		m, st, _, _, _ := scanManager(t, "")
 		ctx := t.Context()
 		rc := &readCounter{Store: st}
-		m.Store = sessionmanager.BindStore(rc)
+		m.Store = rc
 		mk := func() {
 			s := storetest.CreateSession(t, rc, "dev")
 			require.NoError(t, os.MkdirAll(m.Root.SessionDir(s.ID), 0o700))
@@ -388,7 +388,7 @@ func TestScanSessionsBackfillEnded(t *testing.T) {
 	m, st, _, _, _ := scanManager(t, "")
 	ctx := t.Context()
 	rc := &readCounter{Store: st}
-	m.Store = sessionmanager.BindStore(rc)
+	m.Store = rc
 	mk := func(fields string, closeIt bool) string {
 		t.Helper()
 		s := storetest.CreateTicket(t, rc, store.NewTicket{Kind: domain.KindSession, Pool: "dev", Fields: json.RawMessage(fields)})
@@ -493,7 +493,7 @@ func runScanTiming(t *testing.T, dbPath, sessionsDir string, runs int, out io.Wr
 	ts := &timedStore{Store: st}
 	m := &sessionmanager.Manager{
 		Super:     sessionmanager.NewSupervisor(),
-		Store:     sessionmanager.BindStore(ts),
+		Store:     ts,
 		Root:      config.Root{Dir: rootDir},
 		Clock:     clock.Real{},
 		Log:       testutil.DiscardLog(),

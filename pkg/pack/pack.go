@@ -83,8 +83,10 @@ type Instance struct {
 // summarize records the concrete CUE instance after prefixing.
 func summarize(path, prefix string, l layer) Instance {
 	names := func(section string) []string {
-		entries, _ := l.m[section].(map[string]any)
-		return sortedKeys(entries)
+		if out := slices.Sorted(maps.Keys(mapAt(l.m, section))); out != nil {
+			return out
+		}
+		return []string{}
 	}
 	return Instance{
 		Path: path, Prefix: prefix, Vars: maps.Clone(l.vars),

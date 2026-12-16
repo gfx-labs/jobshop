@@ -1,7 +1,6 @@
 package ticketview_test
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -17,8 +16,7 @@ import (
 
 func graphOf(t *testing.T, v *ticketview.View, id string) rpc.GraphResult {
 	t.Helper()
-	sc := ticketview.Scope{Admin: true, Current: func(_ context.Context, id string) (string, error) { return id, nil }}
-	out, err := v.Graph(t.Context(), sc, rpc.GraphParams{ID: id})
+	out, err := v.Graph(t.Context(), rpc.Whoami{Admin: true}, rpc.GraphParams{ID: id})
 	require.NoError(t, err)
 	return out.(rpc.GraphResult)
 }

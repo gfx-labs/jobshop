@@ -88,14 +88,8 @@ func (h *Hub) Publish(evs []rpc.Event) {
 	}
 }
 
-// pumpEvents publishes new history rows until the controller stops.
-type reader interface {
-	Changes(context.Context, int64, int) (store.ChangePage, error)
-	Get(context.Context, string) (domain.Ticket, error)
-}
-
 // Pump drains history after each commit until cancellation.
-func (h *Hub) Pump(ctx context.Context, st reader, log *slog.Logger, note func(store.HistoryEntry, *domain.Ticket)) {
+func (h *Hub) Pump(ctx context.Context, st store.Store, log *slog.Logger, note func(store.HistoryEntry, *domain.Ticket)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -125,7 +119,7 @@ func (h *Hub) Pump(ctx context.Context, st reader, log *slog.Logger, note func(s
 
 // readChanges reads one batch after seq. The pump also uses note to wake
 // idle runners (JOB-197). Replay passes nil.
-func readChanges(ctx context.Context, st reader, after int64, note func(store.HistoryEntry, *domain.Ticket)) ([]rpc.Event, error) {
+func readChanges(ctx context.Context, st store.Store, after int64, note func(store.HistoryEntry, *domain.Ticket)) ([]rpc.Event, error) {
 	page, err := st.Changes(ctx, after, 0)
 	if err != nil {
 		return nil, err
@@ -202,7 +196,7 @@ func eventMatches(p rpc.EventsSubscribeParams, ev rpc.Event) bool {
 }
 
 // Subscribe replays history up to registration, then streams live changes.
-func (h *Hub) Subscribe(ctx context.Context, st reader, p rpc.EventsSubscribeParams, emit func(rpc.Event) error) (any, error) {
+func (h *Hub) Subscribe(ctx context.Context, st store.Store, p rpc.EventsSubscribeParams, emit func(rpc.Event) error) (any, error) {
 	sub, live := h.add()
 	defer h.remove(sub)
 	res := rpc.EventsSubscribeResult{Seq: p.SinceSeq}

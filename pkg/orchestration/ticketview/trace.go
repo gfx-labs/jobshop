@@ -3,7 +3,6 @@ package ticketview
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -25,7 +24,7 @@ const defaultTraceDepth = 5
 // tickets it led to. A child is a ticket whose parent is this one, or one a
 // holder session created while it held this ticket. The second rule is what
 // connects a plan ticket to the dev tickets its planner filed.
-func (c *View) Trace(ctx context.Context, sc Scope, p rpc.TraceParams) (any, error) {
+func (c *View) Trace(ctx context.Context, sc rpc.Whoami, p rpc.TraceParams) (any, error) {
 	id, err := c.traceReference(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
@@ -40,10 +39,13 @@ func (c *View) Trace(ctx context.Context, sc Scope, p rpc.TraceParams) (any, err
 
 // traceReference resolves the current ticket, an id or an external reference
 // without guessing between roots.
-func (c *View) traceReference(ctx context.Context, sc Scope, ref string) (string, error) {
-	ref, err := sc.Current(ctx, ref)
-	if err != nil {
-		return "", err
+func (c *View) traceReference(ctx context.Context, sc rpc.Whoami, ref string) (string, error) {
+	if c.Current != nil {
+		var err error
+		ref, err = c.Current(ctx, sc, ref)
+		if err != nil {
+			return "", err
+		}
 	}
 	if _, err := c.Store.Get(ctx, ref); err == nil {
 		return ref, nil
@@ -76,14 +78,11 @@ func (c *View) traceReference(ctx context.Context, sc Scope, ref string) (string
 	var root string
 	for _, t := range tickets {
 		if github {
-			var m struct {
-				GitHub map[string]any `json:"github"`
-			}
-			_ = json.Unmarshal(t.Meta, &m)
-			actual := fmt.Sprint(m.GitHub["repo"])
+			gh, _ := domain.DecodeMeta[map[string]any](t.Meta, "github")
+			actual := fmt.Sprint(gh["repo"])
 			_, name, qualified := strings.Cut(actual, "/")
 			matchesRepo := strings.EqualFold(repo, actual) || qualified && strings.EqualFold(repo, name)
-			matchesNumber := number == fmt.Sprint(m.GitHub["pr"]) || number == fmt.Sprint(m.GitHub["issue"])
+			matchesNumber := number == fmt.Sprint(gh["pr"]) || number == fmt.Sprint(gh["issue"])
 			if (!matchesRepo || !matchesNumber) && !prReference.MatchString(t.Title+"\n"+t.Body) {
 				continue
 			}
@@ -115,7 +114,7 @@ func (c *View) traceNode(ctx context.Context, id string, depth int, seen map[str
 	n := rpc.TraceNode{
 		Kind: t.Kind, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt,
 		ID: t.ID, Title: t.Title, Pool: t.Pool, Status: t.Status,
-		Resolution: t.Resolution, CreatedBy: t.CreatedBy, Trigger: triggerName(t.Meta),
+		Resolution: t.Resolution, CreatedBy: t.CreatedBy, Trigger: domain.MetaString(t.Meta, "trigger", "name"),
 	}
 	if t.Status == domain.StatusInProgress {
 		n.Holder = t.Holder
@@ -217,18 +216,6 @@ func (c *View) childIDs(ctx context.Context, id string, windows []holdWindow) ([
 	return out, nil
 }
 
-func triggerName(meta json.RawMessage) string {
-	var m struct {
-		Trigger struct {
-			Name string `json:"name"`
-		} `json:"trigger"`
-	}
-	if len(meta) == 0 || json.Unmarshal(meta, &m) != nil {
-		return ""
-	}
-	return m.Trigger.Name
-}
-
 // creatorIDs are the tickets t's creator held when it created t: childIDs
 // read the other way, with the same rule (a hold window of the creator
 // that contains the creation time, session tickets skipped). The parent
@@ -286,7 +273,7 @@ const maxClimb = 2000
 // lowest id, so the answer is the same whichever member is asked about.
 // A ticket outside the caller's project is not climbed through. A cycle
 // has no top: the oldest ticket in it is.
-func (c *View) topTicket(ctx context.Context, sc Scope, id string, creators creatorMemo) (string, error) {
+func (c *View) topTicket(ctx context.Context, sc rpc.Whoami, id string, creators creatorMemo) (string, error) {
 	var oldest, top domain.Ticket
 	visited := 0
 	queue := []string{id}

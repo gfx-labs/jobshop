@@ -82,11 +82,7 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 		return nil, errors.New("http: body and json are mutually exclusive")
 	}
 	if jsonBody != starlark.None {
-		data, convertErr := FromValue(jsonBody, options.Limits.DataBytes)
-		if convertErr != nil {
-			return nil, convertErr
-		}
-		encoded, marshalErr := json.Marshal(data)
+		encoded, marshalErr := encodeJSONBody(jsonBody, options.Limits.DataBytes)
 		if marshalErr != nil {
 			return nil, marshalErr
 		}
@@ -107,18 +103,12 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 	if err != nil {
 		return nil, errors.New("could not construct HTTP request")
 	}
-	if headers != nil {
-		rawHeaders, convertErr := FromValue(headers, options.Limits.DataBytes)
-		if convertErr != nil {
-			return nil, convertErr
-		}
-		for key, value := range rawHeaders.(map[string]any) {
-			text, ok := value.(string)
-			if !ok {
-				return nil, errors.New("HTTP header values must be strings")
-			}
-			req.Header.Set(key, text)
-		}
+	parsedHeaders, err := parseHeaders(headers, options.Limits.DataBytes, "HTTP header values must be strings")
+	if err != nil {
+		return nil, err
+	}
+	for key, text := range parsedHeaders {
+		req.Header.Set(key, text)
 	}
 	if jsonBody != starlark.None {
 		req.Header.Set("Content-Type", "application/json")
@@ -169,11 +159,34 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 		return nil, fmt.Errorf("HTTP response: %w", err)
 	}
 	host.MarkCompleted()
-	responseHeaders := map[string]any{}
-	for key, values := range response.Header {
-		responseHeaders[strings.ToLower(key)] = strings.Join(values, ", ")
+	return httpResponseValue(response.StatusCode, data, lowerHeaders(response.Header), options)
+}
+
+func parseHeaders(headers *starlark.Dict, limit int, nonStringErr string) (map[string]string, error) {
+	out := map[string]string{}
+	if headers == nil {
+		return out, nil
 	}
-	return httpResponseValue(response.StatusCode, data, responseHeaders, options)
+	raw, err := FromValue(headers, limit)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range raw.(map[string]any) {
+		text, ok := value.(string)
+		if !ok {
+			return nil, errors.New(nonStringErr)
+		}
+		out[key] = text
+	}
+	return out, nil
+}
+
+func lowerHeaders(header http.Header) map[string]any {
+	out := make(map[string]any, len(header))
+	for key, values := range header {
+		out[strings.ToLower(key)] = strings.Join(values, ", ")
+	}
+	return out
 }
 
 // ResponseValue is the response struct http and github calls return.
@@ -197,19 +210,10 @@ func httpResponseValue(status int, data []byte, responseHeaders map[string]any, 
 	return starlarkstruct.FromStringDict(starlark.String("response"), attrs), nil
 }
 
-// Restore validates a recorded response and reconstructs its live .json method.
-// Fields must come from bounded JSON decoded with DecodeJSON.
-func restoreHTTP(fields map[string]any, options Options) (starlark.Value, error) {
-	if !options.AllowHTTP {
-		return nil, errors.New("HTTP capability is disabled by host")
-	}
-	return restoreHTTPResponse(fields, options)
-}
-
-// RestoreResponse validates a recorded response without checking a grant.
+// restoreHTTPResponse validates a recorded response and reconstructs its live .json method.
 func restoreHTTPResponse(fields map[string]any, options Options) (starlark.Value, error) {
 	invalid := errors.New("recorded capability result does not match its capability contract")
-	status, ok := RecordedInt(fields["status_code"])
+	status, ok := recordedInt(fields["status_code"])
 	if !ok || status < 100 || status > 999 {
 		return nil, invalid
 	}
@@ -231,10 +235,7 @@ func restoreHTTPResponse(fields map[string]any, options Options) (starlark.Value
 			return nil, invalid
 		}
 	}
-	metadata := map[string]any{"status_code": fields["status_code"], "headers": headers}
-	if _, err := ToValue(metadata, options.Limits.DataBytes); err != nil {
-		return nil, invalid
-	}
+	metadata := map[string]any{"status_code": status, "headers": headers}
 	encodedMetadata, err := json.Marshal(metadata)
 	if err != nil || len(encodedMetadata) > options.Limits.DataBytes {
 		return nil, invalid

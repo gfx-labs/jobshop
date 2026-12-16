@@ -66,8 +66,8 @@ func (s *Server) chatSend(r *http.Request) (any, error) {
 	p.Context = context
 	switch {
 	case b.Session != "" && b.Key != "":
-		var shown rpc.ShowResult
-		if err := s.ctl.Call(r.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: b.Session}, &shown); err != nil {
+		shown, err := rpc.Call[rpc.ShowResult](r.Context(), s.ctl, rpc.MethodTicketShow, rpc.IDParams{ID: b.Session})
+		if err != nil {
 			return nil, err
 		}
 		fields, err := domain.DecodeFields[domain.SessionFields](shown.Ticket)
@@ -88,11 +88,7 @@ func (s *Server) chatSend(r *http.Request) (any, error) {
 	default:
 		return nil, fmt.Errorf("%w: give session or key", errBadRequest)
 	}
-	var res rpc.SessionSendResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionSend, p, &res); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return rpc.Call[rpc.SessionSendResult](r.Context(), s.ctl, rpc.MethodSessionSend, p)
 }
 
 func (s *Server) referenceContext(r *http.Request, refs []string) (string, error) {
@@ -147,19 +143,15 @@ func (s *Server) chatCancel(r *http.Request) (any, error) {
 	if b.Session == "" {
 		return nil, fmt.Errorf("%w: session is required", errBadRequest)
 	}
-	var res rpc.SessionCancelResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionCancel, rpc.IDParams{ID: b.Session}, &res); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return rpc.Call[rpc.SessionCancelResult](r.Context(), s.ctl, rpc.MethodSessionCancel, rpc.IDParams{ID: b.Session})
 }
 
 // keyPool is the pool a keyed send goes to: an escalation:<ticket> key
 // goes to the chat pool recorded on the ticket, others to Desk's chat
 // pool.
 func (s *Server) keyPool(r *http.Request, key string) (string, error) {
-	var sessions []rpc.SessionInfo
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionList, rpc.SessionListParams{}, &sessions); err != nil {
+	sessions, err := rpc.Call[[]rpc.SessionInfo](r.Context(), s.ctl, rpc.MethodSessionList, rpc.SessionListParams{})
+	if err != nil {
 		return "", err
 	}
 	for _, session := range sessions {
@@ -172,21 +164,18 @@ func (s *Server) keyPool(r *http.Request, key string) (string, error) {
 		}
 	}
 	if id, ok := strings.CutPrefix(key, conversation.EscalationPrefix); ok {
-		var res rpc.ShowResult
-		if err := s.ctl.Call(r.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &res); err != nil {
+		res, err := rpc.Call[rpc.ShowResult](r.Context(), s.ctl, rpc.MethodTicketShow, rpc.IDParams{ID: id})
+		if err != nil {
 			return "", err
 		}
-		var m struct {
-			Escalation struct {
-				Key  string `json:"key"`
-				Pool string `json:"pool"`
-			} `json:"escalation"`
-		}
-		_ = json.Unmarshal(res.Ticket.Meta, &m)
-		if m.Escalation.Key != key || m.Escalation.Pool == "" {
+		esc, ok := domain.DecodeMeta[struct {
+			Key  string `json:"key"`
+			Pool string `json:"pool"`
+		}](res.Ticket.Meta, domain.MetaEscalation)
+		if !ok || esc.Key != key || esc.Pool == "" {
 			return "", fmt.Errorf("%w: %s has no escalation chat", errBadRequest, id)
 		}
-		return m.Escalation.Pool, nil
+		return esc.Pool, nil
 	}
 	if s.cfg.ChatPool == "" {
 		return "", fmt.Errorf("%w: no chat pool configured (--chat-pool)", errBadRequest)

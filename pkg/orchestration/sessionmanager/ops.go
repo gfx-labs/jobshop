@@ -3,8 +3,6 @@ package sessionmanager
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -17,7 +15,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -69,14 +66,14 @@ func (c *Manager) Close(ctx context.Context, actor string, p rpc.SessionClosePar
 		}
 		c.StepEvent(ctx, cfg, rt)
 	}
-	closed, err := c.Store.Close(ctx, actor, p.ID, nil, resolutionClosed)
+	closed, err := store.Close(ctx, c.Store, actor, p.ID, nil, resolutionClosed)
 	if err != nil {
 		return nil, err
 	}
 	c.CountClose(ctx, closed)
 	c.Metrics.SessionsEnded.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(closed.Pool),
 		telemetry.AttrResolution.String(resolutionClosed)))
-	_, _ = c.Store.AddComment(ctx, "controller", p.ID, fmt.Sprintf("Session closed by %s: %s", actor, why))
+	_, _ = store.AddComment(ctx, c.Store, "controller", p.ID, fmt.Sprintf("Session closed by %s: %s", actor, why))
 	c.EndSession(ctx, cfg, p.ID, "session closed by "+actor)
 	return rpc.SessionCloseResult{ID: p.ID, Held: held, Session: &closed}, nil
 }
@@ -114,7 +111,7 @@ func (r *runner) applyConfig(ctx context.Context, conn *acp.ClientSideConnection
 // UpdateSessionFields applies fn to a session's fields with a revision
 // check, retrying on a concurrent change.
 func (c *Manager) UpdateSessionFields(ctx context.Context, id string, fn func(*domain.SessionFields)) error {
-	return c.editSession(ctx, context.WithoutCancel(ctx), "controller", id, fn)
+	return c.editSession(context.WithoutCancel(ctx), "controller", id, fn)
 }
 
 // Configure sets overrides for the next turn and wakes an idle runner.
@@ -173,7 +170,7 @@ func (c *Manager) PruneSessions(ctx context.Context, cfg *config.Config) {
 // SetDisplayName writes the name with a revision check, so a concurrent
 // fields write by the runner is not lost.
 func (c *Manager) SetDisplayName(ctx context.Context, actor, id, name string) error {
-	return c.editSession(ctx, ctx, actor, id, func(f *domain.SessionFields) { f.DisplayName = name })
+	return c.editSession(ctx, actor, id, func(f *domain.SessionFields) { f.DisplayName = name })
 }
 
 // Session list state (JOB-32). session.list used to walk every session
@@ -213,30 +210,18 @@ func (c *Manager) ScanSessions(ctx context.Context, threshold time.Duration, hoo
 	c.SessionScanner().Scan(ctx, threshold, hook, c.saveEnded)
 }
 
-// editSession retries from fresh fields. Only background saves detach writes from cancellation.
-func (c *Manager) editSession(ctx, writeCtx context.Context, actor, id string, fn func(*domain.SessionFields)) error {
-	for range 5 {
-		t, f, err := c.LoadSession(ctx, id)
-		if err != nil {
-			return err
-		}
-		fn(&f)
-		b, err := json.Marshal(f)
-		if err != nil {
-			return err
-		}
-		_, err = c.Store.Update(writeCtx, actor, id, store.Update{Fields: b, IfRevision: t.Revision})
-		if !errors.Is(err, domain.ErrConflict) {
-			return err
-		}
-	}
-	return fmt.Errorf("%w: session %s kept changing", domain.ErrConflict, id)
+func (c *Manager) editSession(ctx context.Context, actor, id string, fn func(*domain.SessionFields)) error {
+	_, err := store.EditFields(ctx, c.Store, actor, id, func(_ domain.Ticket, f *domain.SessionFields) (bool, error) {
+		fn(f)
+		return true, nil
+	})
+	return err
 }
 
 // SetCordon writes a session's cordon (nil lifts it) with a revision check,
 // so a concurrent fields write by the runner is not lost.
 func (c *Manager) SetCordon(ctx context.Context, actor, id string, cd *domain.Cordon) error {
-	err := c.editSession(ctx, ctx, actor, id, func(f *domain.SessionFields) { f.Cordoned = cd })
+	err := c.editSession(ctx, actor, id, func(f *domain.SessionFields) { f.Cordoned = cd })
 	if err == nil {
 		c.Super.WakeRunner(id)
 	}
@@ -264,48 +249,4 @@ func (c *Manager) cordonedWork(ctx context.Context, id string) string {
 		}
 	}
 	return ""
-}
-
-// Tickets is the controller store surface used by session lifetimes and turns.
-type Tickets interface {
-	sessionrun.ScanReader
-	journal.Store
-	Update(context.Context, string, string, store.Update) (domain.Ticket, error)
-	Claim(context.Context, string, string, time.Duration) (domain.Ticket, store.Claim, error)
-	ClaimNext(context.Context, store.ClaimNext) (domain.Ticket, store.Claim, error)
-	Heartbeat(context.Context, store.Claim, time.Duration) (store.Claim, error)
-	Release(context.Context, string, string, *store.Claim, store.Outcome) (domain.Ticket, error)
-	Expire(context.Context, string, string, string) ([]string, error)
-	Record(context.Context, string, string, string, any) error
-	Create(context.Context, string, store.NewTicket) (domain.Ticket, error)
-	Close(context.Context, string, string, *store.Claim, string) (domain.Ticket, error)
-	AddComment(context.Context, string, string, string) (domain.Comment, error)
-	Comments(context.Context, string) ([]domain.Comment, error)
-	History(context.Context, string) ([]store.HistoryEntry, error)
-}
-
-// BindStore binds store package helpers without handing runners the backend's
-// lifecycle, resource configuration or other administration methods.
-func BindStore(s store.Store) Tickets { return tickets{s} }
-
-type tickets struct{ store.Store }
-
-func (s tickets) Create(ctx context.Context, actor string, nt store.NewTicket) (domain.Ticket, error) {
-	return store.Create(ctx, s.Store, actor, nt)
-}
-
-func (s tickets) Close(ctx context.Context, actor, id string, cl *store.Claim, resolution string) (domain.Ticket, error) {
-	return store.Close(ctx, s.Store, actor, id, cl, resolution)
-}
-
-func (s tickets) AddComment(ctx context.Context, actor, id, body string) (domain.Comment, error) {
-	return store.AddComment(ctx, s.Store, actor, id, body)
-}
-
-func (s tickets) Comments(ctx context.Context, id string) ([]domain.Comment, error) {
-	return store.Comments(ctx, s.Store, id)
-}
-
-func (s tickets) History(ctx context.Context, id string) ([]store.HistoryEntry, error) {
-	return store.History(ctx, s.Store, id)
 }

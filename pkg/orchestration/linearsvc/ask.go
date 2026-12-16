@@ -2,7 +2,6 @@ package linearsvc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -45,26 +44,17 @@ type Ask struct {
 
 // AskOf is the posted ask recorded on t.
 func AskOf(t domain.Ticket) (Ask, bool) {
-	var m map[string]json.RawMessage
-	var a Ask
-	if json.Unmarshal(t.Meta, &m) != nil || json.Unmarshal(m[AskPack], &a) != nil || a.Comment == "" {
-		return a, false
-	}
-	return a, true
+	a, ok := domain.DecodeMeta[Ask](t.Meta, AskPack)
+	return a, ok && a.Comment != ""
 }
 
 // issueOf is meta.linear.issue and meta.linear.human of t.
 func issueOf(t domain.Ticket) (issue, human string) {
-	var m struct {
-		Linear struct {
-			Issue string `json:"issue"`
-			Human string `json:"human"`
-		} `json:"linear"`
-	}
-	if json.Unmarshal(t.Meta, &m) != nil {
-		return "", ""
-	}
-	return m.Linear.Issue, m.Linear.Human
+	m, _ := domain.DecodeMeta[struct {
+		Issue string `json:"issue"`
+		Human string `json:"human"`
+	}](t.Meta, "linear")
+	return m.Issue, m.Human
 }
 
 // SweepAsks posts every open question and escalation for a Linear run

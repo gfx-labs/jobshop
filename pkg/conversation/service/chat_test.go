@@ -20,19 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-func metaString(meta []byte, pack, key string) string {
-	raw, ok := domain.MetaMap(meta)[pack]
-	if !ok {
-		return ""
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return ""
-	}
-	s, _ := m[key].(string)
-	return s
-}
-
 func messagesTo(t *testing.T, st store.Store, sessionID string) []domain.Ticket {
 	t.Helper()
 	all, err := st.List(t.Context(), store.Filter{Kind: domain.KindMessage})
@@ -119,8 +106,8 @@ func TestAttentionSummaryFromChat(t *testing.T) {
 
 	h.svc.RecordAttentionSummary(ctx, sess.ID, "  It asks which branch.\n\nRun jobshop question answer.  ")
 	got := storetest.Get(t, h.st, q.ID)
-	assert.Equal(t, "It asks which branch. Run jobshop question answer.", metaString(got.Meta, domain.MetaDesk, "attention_summary"))
-	assert.Equal(t, key, metaString(got.Meta, domain.MetaDesk, "attention_chat"))
+	assert.Equal(t, "It asks which branch. Run jobshop question answer.", domain.MetaString(got.Meta, domain.MetaDesk, "attention_summary"))
+	assert.Equal(t, key, domain.MetaString(got.Meta, domain.MetaDesk, "attention_chat"))
 	it := attention.TicketItem(rpc.AttentionQuestion, got)
 	assert.Equal(t, "It asks which branch. Run jobshop question answer.", it.Summary)
 
@@ -184,7 +171,7 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	require.NoError(t, err)
 	rq := *re.(rpc.ReportResult).Question
 	rqt := storetest.Get(t, h.st, rq.ID)
-	assert.Equal(t, key, metaString(rqt.Meta, domain.MetaDesk, "attention_chat"), "re-ask reuses the chat")
+	assert.Equal(t, key, domain.MetaString(rqt.Meta, domain.MetaDesk, "attention_chat"), "re-ask reuses the chat")
 	h.svc.AnswerDelivered(ctx, []domain.Ticket{*ar.Message})
 	assert.Contains(t, chatContext(t, h.st, chat.ID), "re-asked. New question "+rq.ID)
 	got = storetest.Get(t, h.st, chat.ID)

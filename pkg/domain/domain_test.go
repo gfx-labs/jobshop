@@ -128,12 +128,59 @@ func TestStepRules(t *testing.T) {
 }
 
 func TestMetaReaders(t *testing.T) {
-	raw := json.RawMessage(`{"hook":{"kind":"approval","n":1},"run":{"id":"r1"}}`)
+	raw := json.RawMessage(`{"hook":{"kind":"approval","n":1},"run":{"id":"r1"},"empty":null}`)
 	assert.Equal(t, "approval", domain.MetaString(raw, domain.MetaHook, "kind"))
 	assert.Equal(t, "", domain.MetaString(raw, domain.MetaHook, "n"), "a non-string value reads as empty")
 	assert.Equal(t, "", domain.MetaString(json.RawMessage(`not json`), domain.MetaHook, "kind"))
-	assert.Len(t, domain.MetaMap(raw), 2)
+	assert.Len(t, domain.MetaMap(raw), 3)
 	assert.Empty(t, domain.MetaMap(nil))
+
+	type hookMeta struct {
+		Kind string `json:"kind"`
+		N    int    `json:"n"`
+	}
+	got, ok := domain.DecodeMeta[hookMeta](raw, domain.MetaHook)
+	assert.True(t, ok)
+	assert.Equal(t, hookMeta{Kind: "approval", N: 1}, got)
+
+	_, ok = domain.DecodeMeta[hookMeta](raw, "missing")
+	assert.False(t, ok)
+	_, ok = domain.DecodeMeta[hookMeta](raw, "empty")
+	assert.False(t, ok, "null pack is treated as absent")
+	_, ok = domain.DecodeMeta[hookMeta](nil, domain.MetaHook)
+	assert.False(t, ok)
+	_, ok = domain.DecodeMeta[hookMeta](json.RawMessage(`not json`), domain.MetaHook)
+	assert.False(t, ok)
+	_, ok = domain.DecodeMeta[struct {
+		Kind int `json:"kind"`
+	}](raw, domain.MetaHook)
+	assert.False(t, ok, "type mismatch inside pack")
+}
+
+func TestEditFields(t *testing.T) {
+	tk := domain.Ticket{Kind: domain.KindSession}
+	require.NoError(t, domain.EditFields(&tk, func(f *domain.SessionFields) {
+		f.Agent = "claude"
+		f.ShippedSeq = 7
+	}))
+	f, err := domain.DecodeFields[domain.SessionFields](tk)
+	require.NoError(t, err)
+	assert.Equal(t, "claude", f.Agent)
+	assert.Equal(t, int64(7), f.ShippedSeq)
+
+	// Preserves existing fields when editing another.
+	require.NoError(t, domain.EditFields(&tk, func(f *domain.SessionFields) {
+		f.ShippedSeq = 12
+	}))
+	f, err = domain.DecodeFields[domain.SessionFields](tk)
+	require.NoError(t, err)
+	assert.Equal(t, "claude", f.Agent)
+	assert.Equal(t, int64(12), f.ShippedSeq)
+
+	// Invalid existing JSON returns an error without overwriting Fields.
+	bad := domain.Ticket{Kind: domain.KindSession, Fields: json.RawMessage(`{bad`)}
+	require.Error(t, domain.EditFields(&bad, func(f *domain.SessionFields) { f.Agent = "x" }))
+	assert.Equal(t, json.RawMessage(`{bad`), bad.Fields)
 }
 
 func TestStepFailureCountsOneAttempt(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // StepEvent runs after a call that may have counted a step failure.
@@ -61,7 +62,7 @@ func (c *Service) reconcileRun(ctx context.Context, cfg *config.Config, runID st
 		return domain.Ticket{}
 	}
 	if steps == nil {
-		if steps, err = c.Store.Children(ctx, runID); err != nil {
+		if steps, err = store.Children(ctx, c.Store, runID); err != nil {
 			return run
 		}
 	}

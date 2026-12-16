@@ -170,7 +170,7 @@ func (c *AutoSteps) finishAutoStep(ctx context.Context, cfg *config.Config, t do
 	if res.Err != "" {
 		note += " (" + res.Err + ")"
 	}
-	_, _ = c.Store.AddComment(ctx, autoHolder, t.ID, note)
+	_, _ = store.AddComment(ctx, c.Store, autoHolder, t.ID, note)
 	switch res.Result {
 	case stepexec.ResultOK:
 		t, err = c.closeTicket(ctx, autoHolder, t.ID, &cl, "done")

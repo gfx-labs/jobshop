@@ -1,17 +1,41 @@
 package domain
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // Readers for the meta packs on a ticket (see NormalizeMeta). They never
 // fail: a ticket with no or malformed meta has no packs.
 
+// DecodeMeta decodes meta[pack] into T. ok is false when raw is empty or
+// malformed, pack is absent or null, or meta[pack] does not decode into T.
+func DecodeMeta[T any](raw json.RawMessage, pack string) (T, bool) {
+	var zero, out T
+	if len(raw) == 0 {
+		return zero, false
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return zero, false
+	}
+	b, ok := m[pack]
+	if !ok || len(b) == 0 || bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return zero, false
+	}
+	if json.Unmarshal(b, &out) != nil {
+		return zero, false
+	}
+	return out, true
+}
+
 // MetaString is meta[pack][key] when it is a string, else "".
 func MetaString(raw json.RawMessage, pack, key string) string {
-	var m map[string]map[string]any
-	if json.Unmarshal(raw, &m) != nil {
+	m, ok := DecodeMeta[map[string]any](raw, pack)
+	if !ok {
 		return ""
 	}
-	s, _ := m[pack][key].(string)
+	s, _ := m[key].(string)
 	return s
 }
 

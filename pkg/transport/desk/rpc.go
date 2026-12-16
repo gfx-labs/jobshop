@@ -127,11 +127,8 @@ func (s *Server) rpcCall(r *http.Request) (any, error) {
 		delete(obj, rpc.MetaKey)
 		params, _ = json.Marshal(obj)
 	}
-	var out json.RawMessage
-	if err := s.ctl.Call(r.Context(), m, params, &out); err != nil {
-		if errors.Is(err, rpc.ErrForbidden) {
-			return nil, fmt.Errorf("%w: %w", errForbidden, err)
-		}
+	out, err := rpc.Call[json.RawMessage](r.Context(), s.ctl, m, params)
+	if err != nil {
 		return nil, err
 	}
 	if out == nil {
@@ -141,9 +138,7 @@ func (s *Server) rpcCall(r *http.Request) (any, error) {
 }
 
 func (s *Server) deskConfig(r *http.Request) (config.Desk, error) {
-	var d config.Desk
-	err := s.ctl.Call(r.Context(), rpc.MethodDeskConfig, struct{}{}, &d)
-	return d, err
+	return rpc.Call[config.Desk](r.Context(), s.ctl, rpc.MethodDeskConfig, struct{}{})
 }
 
 // rpcErrCode is the error code in an /api/rpc error body.

@@ -142,35 +142,22 @@ func (c *Client) GetContext(ctx context.Context, key string, all bool) (Context,
 		RelatedIssue *Ref   `json:"relatedIssue"`
 		Issue        *Ref   `json:"issue"`
 	}
-	var r struct {
-		Issue *struct {
-			Issue
-			ArchivedAt *time.Time `json:"archivedAt"`
-			Assignee   *named     `json:"assignee"`
-			Delegate   *named     `json:"delegate"`
-			Labels     struct {
-				Nodes []named `json:"nodes"`
-			} `json:"labels"`
-			Parent   *Ref `json:"parent"`
-			Children struct {
-				Nodes []Ref `json:"nodes"`
-			} `json:"children"`
-			Relations struct {
-				Nodes []rel `json:"nodes"`
-			} `json:"relations"`
-			InverseRelations struct {
-				Nodes []rel `json:"nodes"`
-			} `json:"inverseRelations"`
-			Comments commentNodes `json:"comments"`
-		} `json:"issue"`
+	type contextResp struct {
+		Issue
+		ArchivedAt       *time.Time   `json:"archivedAt"`
+		Assignee         *named       `json:"assignee"`
+		Delegate         *named       `json:"delegate"`
+		Labels           nodes[named] `json:"labels"`
+		Parent           *Ref         `json:"parent"`
+		Children         nodes[Ref]   `json:"children"`
+		Relations        nodes[rel]   `json:"relations"`
+		InverseRelations nodes[rel]   `json:"inverseRelations"`
+		Comments         commentNodes `json:"comments"`
 	}
-	if err := c.GraphQL(ctx, contextQuery, map[string]any{"id": key, "comments": n}, &r); err != nil {
+	is, err := queryIssue[contextResp](ctx, c, contextQuery, key, map[string]any{"id": key, "comments": n})
+	if err != nil {
 		return Context{}, err
 	}
-	if r.Issue == nil {
-		return Context{}, fmt.Errorf("linear: issue %s not found", key)
-	}
-	is := r.Issue
 	out := Context{Issue: is.Issue, ArchivedAt: is.ArchivedAt, Parent: is.Parent, Labels: []string{}, Children: []Ref{}, Relations: []Relation{}, Blockers: []Ref{}}
 	out.Comments = is.Comments.list()
 	if is.Delegate != nil {
@@ -310,15 +297,13 @@ const searchQuery = `query($term: String!, $filter: IssueFilter, $first: Int!, $
 
 type pageNodes struct {
 	Nodes []struct {
-		Identifier string    `json:"identifier"`
-		Title      string    `json:"title"`
-		URL        string    `json:"url"`
-		UpdatedAt  time.Time `json:"updatedAt"`
-		State      State     `json:"state"`
-		Assignee   *named    `json:"assignee"`
-		Labels     struct {
-			Nodes []named `json:"nodes"`
-		} `json:"labels"`
+		Identifier string       `json:"identifier"`
+		Title      string       `json:"title"`
+		URL        string       `json:"url"`
+		UpdatedAt  time.Time    `json:"updatedAt"`
+		State      State        `json:"state"`
+		Assignee   *named       `json:"assignee"`
+		Labels     nodes[named] `json:"labels"`
 	} `json:"nodes"`
 	PageInfo struct {
 		HasNextPage bool   `json:"hasNextPage"`
@@ -401,16 +386,10 @@ const catalogPage = 100
 // catalogMaxPages bounds the paging so a bad cursor cannot loop.
 const catalogMaxPages = 50
 
-func catalogQuery(kind string) string {
-	f := catalogFields[kind]
-	return `query($team: String!, $first: Int!, $after: String) { team(id: $team) {
-  ` + f[0] + `(first: $first, after: $after) { nodes { ` + f[1] + ` } pageInfo { hasNextPage endCursor } }
-} }`
-}
-
 // Catalog lists a team's projects, labels, states or users.
 func (c *Client) Catalog(ctx context.Context, team, kind string) ([]Entry, error) {
-	if !slices.Contains(CatalogKinds, kind) {
+	f, ok := catalogFields[kind]
+	if !ok {
 		return nil, fmt.Errorf("linear: catalog %q is not one of %s", kind, strings.Join(CatalogKinds, ", "))
 	}
 	type node struct {
@@ -420,37 +399,15 @@ func (c *Client) Catalog(ctx context.Context, team, kind string) ([]Entry, error
 		Type  string `json:"type"`
 		Email string `json:"email"`
 	}
-	type conn struct {
-		Nodes    []node `json:"nodes"`
-		PageInfo struct {
-			HasNextPage bool   `json:"hasNextPage"`
-			EndCursor   string `json:"endCursor"`
-		} `json:"pageInfo"`
+	var raw []node
+	if err := teamConn(ctx, c, team, f[0], f[1], &raw); err != nil {
+		return nil, err
 	}
-	field := catalogFields[kind][0]
-	q := catalogQuery(kind)
-	out := []Entry{}
-	vars := map[string]any{"team": team, "first": catalogPage}
-	for range catalogMaxPages {
-		var r struct {
-			Team map[string]conn `json:"team"`
-		}
-		if err := c.GraphQL(ctx, q, vars, &r); err != nil {
-			return nil, err
-		}
-		if r.Team == nil {
-			return nil, fmt.Errorf("linear: team %s not found", team)
-		}
-		p := r.Team[field]
-		for _, n := range p.Nodes {
-			out = append(out, Entry{ID: n.ID, Name: n.Name, Type: n.State + n.Type + n.Email})
-		}
-		if !p.PageInfo.HasNextPage || p.PageInfo.EndCursor == "" {
-			return out, nil
-		}
-		vars["after"] = p.PageInfo.EndCursor
+	out := make([]Entry, len(raw))
+	for i, n := range raw {
+		out[i] = Entry{ID: n.ID, Name: n.Name, Type: n.State + n.Type + n.Email}
 	}
-	return nil, fmt.Errorf("linear: catalog %s for %s has more than %d pages", kind, team, catalogMaxPages)
+	return out, nil
 }
 
 // Eligibility is the intake gate's answer for one issue.

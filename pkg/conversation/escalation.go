@@ -3,7 +3,6 @@ package conversation
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -45,12 +44,8 @@ type Escalation struct {
 
 // EscalationOf is meta.escalation of t, false when it has no chat key.
 func EscalationOf(t domain.Ticket) (Escalation, bool) {
-	var e Escalation
-	raw, ok := domain.MetaMap(t.Meta)[domain.MetaEscalation]
-	if !ok || json.Unmarshal(raw, &e) != nil || e.Key == "" {
-		return e, false
-	}
-	return e, true
+	e, ok := domain.DecodeMeta[Escalation](t.Meta, domain.MetaEscalation)
+	return e, ok && e.Key != ""
 }
 
 // Escalation causes (meta.escalation.cause, the cause template var).
@@ -291,16 +286,14 @@ func poolPolicy(cfg *config.Config, dest string) *config.EscalationChat {
 
 // IssueRef tells the chat session which issue to read, with its repo.
 func IssueRef(t domain.Ticket) string {
-	repo := ""
-	if r := domain.MetaString(t.Meta, "github", "repo"); r != "" {
-		repo = " --repo " + r
-	}
-	var m map[string]map[string]any
-	_ = json.Unmarshal(t.Meta, &m)
 	if k := domain.MetaString(t.Meta, "linear", "issue"); k != "" {
 		return fmt.Sprintf("its Linear issue (`jobshop linear issue %s`)", k)
 	}
-	g := m["github"]
+	g, _ := domain.DecodeMeta[map[string]any](t.Meta, "github")
+	repo := ""
+	if r, _ := g["repo"].(string); r != "" {
+		repo = " --repo " + r
+	}
 	switch {
 	case g["issue"] != nil:
 		return fmt.Sprintf("its GitHub issue (`gh issue view %v%s --comments`)", g["issue"], repo)

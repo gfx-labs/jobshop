@@ -108,12 +108,12 @@ func TestDrainInsertsThenDeletes(t *testing.T) {
 // crashAfterInsert stores every inbox record and then fails, as a crash
 // between the inbox write and the spool delete would.
 type crashAfterInsert struct {
-	InboxStore
+	store.Store
 	err error
 }
 
 func (c crashAfterInsert) Collection(ctx context.Context, spec store.CollectionSpec) (store.Collection, error) {
-	col, err := c.InboxStore.Collection(ctx, spec)
+	col, err := c.Store.Collection(ctx, spec)
 	if err != nil || spec.Name != InboxSpec.Name {
 		return col, err
 	}

@@ -19,41 +19,13 @@ const EscalationLabel = "needs-human"
 const MetaPack = "gateway"
 
 // Controller is the part of the admin API the gateway uses.
-type Controller interface {
-	Subscribe(ctx context.Context, p rpc.SessionSubscribeParams, fn func(rpc.SessionEvent)) (rpc.SessionSubscribeResult, error)
-	Send(ctx context.Context, p rpc.SessionSendParams) (rpc.SessionSendResult, error)
-	// List, Show and Update read and mark escalation tickets.
-	List(ctx context.Context, p rpc.ListParams) ([]domain.Ticket, error)
-	Show(ctx context.Context, id string) (rpc.ShowResult, error)
-	Update(ctx context.Context, p rpc.UpdateParams) (domain.Ticket, error)
-	// Events follows events.subscribe; conversations are driven by it.
-	Events(ctx context.Context, p rpc.EventsSubscribeParams, fn func(rpc.Event)) (rpc.EventsSubscribeResult, error)
-	// Comment records A2A failures on the ticket.
-	Comment(ctx context.Context, p rpc.CommentParams) error
-}
+type Controller = rpc.Caller
 
 // Escalation is meta.gateway on an escalation ticket.
 type Escalation struct {
-	// Gateway, Room, Root, Key, Session and Final were written by the
-	// removed chat gateways. Kept so a write here does not drop them from
-	// existing tickets.
-	Gateway string `json:"gateway,omitempty"`
-	Room    string `json:"room,omitempty"`
-	Root    string `json:"root,omitempty"`
-	Key     string `json:"key,omitempty"`
-	Session string `json:"session,omitempty"`
-	Final   bool   `json:"final,omitempty"`
 	// A2A is each A2A gateway's conversation on this ticket, by gateway
 	// name (#547).
 	A2A map[string]*A2AState `json:"a2a,omitempty"`
-}
-
-func ticketMeta(t domain.Ticket) map[string]json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(t.Meta) > 0 {
-		_ = json.Unmarshal(t.Meta, &m)
-	}
-	return m
 }
 
 // chatMeta is meta.escalation, the controller's escalation chat (#379).
@@ -64,12 +36,8 @@ type chatMeta struct {
 }
 
 func metaChat(t domain.Ticket) (chatMeta, bool) {
-	var c chatMeta
-	raw, ok := ticketMeta(t)["escalation"]
-	if !ok || json.Unmarshal(raw, &c) != nil || c.Key == "" || c.Session == "" {
-		return c, false
-	}
-	return c, true
+	c, ok := domain.DecodeMeta[chatMeta](t.Meta, domain.MetaEscalation)
+	return c, ok && c.Key != "" && c.Session != ""
 }
 
 // updateGatewayMeta reads the ticket, lets fn change its meta.gateway, and
@@ -78,7 +46,7 @@ func metaChat(t domain.Ticket) (chatMeta, bool) {
 // read even when ok is false, so a writer keeps fields it does not own.
 func updateGatewayMeta(ctx context.Context, ctl Controller, id string, fn func(t domain.Ticket, e *Escalation, ok bool) error) (domain.Ticket, error) {
 	for attempt := 0; ; attempt++ {
-		r, err := ctl.Show(ctx, id)
+		r, err := rpc.Call[rpc.ShowResult](ctx, ctl, rpc.MethodTicketShow, rpc.IDParams{ID: id})
 		if err != nil {
 			return domain.Ticket{}, err
 		}
@@ -87,13 +55,13 @@ func updateGatewayMeta(ctx context.Context, ctl Controller, id string, fn func(t
 		if err := fn(t, &e, ok); err != nil {
 			return t, err
 		}
-		m := ticketMeta(t)
+		m := domain.MetaMap(t.Meta)
 		m[MetaPack], _ = json.Marshal(e)
 		mb, err := json.Marshal(m)
 		if err != nil {
 			return t, err
 		}
-		t, err = ctl.Update(ctx, rpc.UpdateParams{ID: id, Meta: mb, IfRevision: t.Revision})
+		t, err = rpc.Call[domain.Ticket](ctx, ctl, rpc.MethodTicketUpdate, rpc.UpdateParams{ID: id, Meta: mb, IfRevision: t.Revision})
 		if errors.Is(err, domain.ErrConflict) && attempt < 5 {
 			continue
 		}

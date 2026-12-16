@@ -320,13 +320,13 @@ func (r *runner) finish(resolution, reason string) {
 	}
 	r.c.Metrics.SessionsEnded.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool),
 		telemetry.AttrResolution.String(resolution)))
-	if closed, err := r.c.Store.Close(ctx, "controller", r.id, nil, resolution); err != nil && !errors.Is(err, domain.ErrClosed) {
+	if closed, err := store.Close(ctx, r.c.Store, "controller", r.id, nil, resolution); err != nil && !errors.Is(err, domain.ErrClosed) {
 		r.log.ErrorContext(r.ctx, "close session ticket", "err", err)
 	} else if err == nil {
 		r.c.CountClose(ctx, closed)
 	}
 	if reason != "" {
-		_, _ = r.c.Store.AddComment(ctx, "controller", r.id, reason)
+		_, _ = store.AddComment(ctx, r.c.Store, "controller", r.id, reason)
 	}
 	if resolution == Crashed {
 		r.c.CrashRelease(ctx, r.id)
@@ -481,7 +481,7 @@ func (r *runner) holdForJobs(ctx context.Context) bool {
 	}
 	r.log.WarnContext(ctx, "ending idle session with background jobs still running", "jobs", jobs)
 	note := "Session ended with background jobs still running; they are killed with it:\n- " + strings.Join(jobs, "\n- ")
-	_, _ = r.c.Store.AddComment(ctx, "controller", r.id, note)
+	_, _ = store.AddComment(ctx, r.c.Store, "controller", r.id, note)
 	return false
 }
 

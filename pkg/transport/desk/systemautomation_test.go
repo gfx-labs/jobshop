@@ -86,7 +86,7 @@ triggers: incoming: {
 	_, err := config.Load(root)
 	require.NoError(t, err)
 	controller := controltest.StartWith(t, root)
-	server := httptest.NewServer(desk.New(desk.Config{Root: root.Dir}, desk.Socket{Path: root.AdminSocket()}, nil).Handler())
+	server := httptest.NewServer(desk.New(desk.Config{Root: root.Dir}, rpc.Socket{Path: root.AdminSocket()}, nil).Handler())
 	defer server.Close()
 	type message struct {
 		kind string

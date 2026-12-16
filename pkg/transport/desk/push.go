@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -86,20 +84,7 @@ func (p *Push) open() error {
 }
 
 // saveLocked writes the state file atomically, readable only by its owner.
-func (p *Push) saveLocked() error {
-	b, err := json.MarshalIndent(p.state, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p.File), 0o700); err != nil {
-		return err
-	}
-	tmp := p.File + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p.File)
-}
+func (p *Push) saveLocked() error { return writeJSONFile(p.File, p.state) }
 
 func (p *Push) publicKey() string {
 	p.mu.Lock()
@@ -253,19 +238,16 @@ func (s *Server) pushKey(*http.Request) (any, error) {
 
 func (s *Server) pushSubscribe(r *http.Request) (any, error) {
 	var sub Subscription
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&sub); err != nil {
-		return nil, fmt.Errorf("%w: %w", errBadRequest, err)
-	}
-	if err := s.cfg.Push.subscribe(sub); err != nil {
+	if err := decodeLimit(r, &sub, 8<<10); err != nil {
 		return nil, err
 	}
-	return map[string]bool{"ok": true}, nil
+	return map[string]bool{"ok": true}, s.cfg.Push.subscribe(sub)
 }
 
 func (s *Server) pushUnsubscribe(r *http.Request) (any, error) {
 	var sub Subscription
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&sub); err != nil {
-		return nil, fmt.Errorf("%w: %w", errBadRequest, err)
+	if err := decodeLimit(r, &sub, 8<<10); err != nil {
+		return nil, err
 	}
 	return map[string]bool{"ok": true}, s.cfg.Push.unsubscribe(sub.Endpoint)
 }

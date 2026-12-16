@@ -181,7 +181,7 @@ func callerOp() string {
 	op := ""
 	for {
 		f, more := frames.Next()
-		if strings.Contains(f.Function, "/store/sqlite.") {
+		if strings.Contains(f.Function, "/store/sqlite.") || strings.Contains(f.Function, "/store/internal/ticketstore.") {
 			op = f.Function
 		}
 		if !more {
@@ -189,11 +189,17 @@ func callerOp() string {
 		}
 	}
 	// ".../store/sqlite.(*Store).Expire.func1" -> "Expire"
-	_, op, ok := strings.Cut(op, "/store/sqlite.")
-	if !ok {
+	// ".../store/internal/ticketstore.(*collection).Put" -> "(*collection).Put"
+	switch {
+	case strings.Contains(op, "/store/sqlite."):
+		_, op, _ = strings.Cut(op, "/store/sqlite.")
+	case strings.Contains(op, "/store/internal/ticketstore."):
+		_, op, _ = strings.Cut(op, "/store/internal/ticketstore.")
+	default:
 		return "unknown"
 	}
 	op = strings.TrimPrefix(op, "(*Store).")
+	op = strings.TrimPrefix(op, "(*Core).")
 	if i := strings.Index(op, ".func"); i >= 0 {
 		op = op[:i]
 	}

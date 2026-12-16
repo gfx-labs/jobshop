@@ -23,8 +23,9 @@ the pinned decision log issue (#569). Progress: open `target` issues.
   to pass. A finding in code you did not touch that blocks CI: fix it in
   the same PR and say so in the PR body.
 - Store queries are plain SQL in Go, no sqlc (#579): collections and
-  `List` build theirs (bqb), the rest are hand-written in
-  `pkg/storage/store/sqlite/sqldb` and `pkg/storage/store/postgres/pgdb`, one per engine.
+  `List` build theirs (bqb), the shared SQL lives in
+  `pkg/storage/store/internal/ticketstore`, with dialect hooks in
+  `pkg/storage/store/sqlite` and `pkg/storage/store/postgres`.
   Goose migrations stay in `pkg/storage/store/{sqlite,postgres}/migrations`.
 - Do not edit `docs/plan.md`: it is frozen (2026-11-05) because parallel
   PRs kept conflicting on it. Record a design decision as one dated

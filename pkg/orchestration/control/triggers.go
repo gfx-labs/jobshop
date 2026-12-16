@@ -15,7 +15,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -47,14 +46,14 @@ func (h triggerHost) Store() store.Store       { return h.c.store }
 func (h triggerHost) Background() bool         { return h.c.backgroundChecks }
 func (h triggerHost) Context() context.Context { return h.c.ctx }
 func (h triggerHost) Go(fn func())             { h.c.wg.Go(fn) }
-func (h triggerHost) Draining() bool           { return h.c.super.drain.Load() }
+func (h triggerHost) Draining() bool           { return h.c.draining.Load() }
 func (h triggerHost) KickHooks()               { h.c.kickHooks() }
 
 func (h triggerHost) TriggerTook(ctx context.Context, name string, took time.Duration) {
 	h.c.metrics.RecordTrigger(ctx, name, took)
 }
 
-func (h triggerHost) Hooks() triggers.Callbacks { return h.c.hooks() }
+func (h triggerHost) Hooks() triggers.Callbacks { return h.c.hookEngine() }
 
 func (h triggerHost) LockTick(ctx context.Context, who, trigger string) func() {
 	return h.c.tickMu.Acquire(ctx, h.c.metrics, who, trigger)
@@ -75,10 +74,10 @@ func (h triggerHost) TimedOut(poller string, timeout time.Duration, args ...any)
 func (h triggerHost) RunCheck(ctx context.Context, command string) (triggers.CommandRun, error) {
 	var stdout bytes.Buffer
 	var stderr strings.Builder
-	ex, err := h.c.hooks().RunIsolated(ctx, hooksvc.Command{Argv: hooksvc.ShArgv(command), Dir: h.c.root.Dir, Stdout: &stdout, Stderr: &stderr, Name: "trigger-check"})
+	ex, err := h.c.runIsolated(ctx, isolatedCommand{Argv: shArgv(command), Dir: h.c.root.Dir, Stdout: &stdout, Stderr: &stderr, Name: "trigger-check"})
 	run := triggers.CommandRun{Stdout: stdout.String(), Stderr: stderr.String()}
 	if err == nil && (ex.ExitCode != 0 || ex.Signal != "") {
-		run.Exit = hooksvc.ExitText(ex)
+		run.Exit = exitText(ex)
 	}
 	return run, err
 }
@@ -125,7 +124,7 @@ func (h triggerHost) LinearIssueBusy(ctx context.Context, key string) (bool, err
 }
 
 func (h triggerHost) Script(ctx context.Context, cfg *config.Config, name, entry string, timeout time.Duration, args map[string]any) (map[string]any, error) {
-	res, err := h.c.hooks().CallSync(ctx, cfg, name, entry, timeout, args)
+	res, err := h.c.callHookSync(ctx, cfg, name, entry, timeout, args)
 	return res.Output, err
 }
 

@@ -121,14 +121,20 @@ type IsolationRule struct {
 	Isolation `yaml:",inline"`
 }
 
+func isSandboxPath(p string) bool {
+	return strings.HasPrefix(p, "~/") || filepath.IsAbs(p)
+}
+
+func (s *Sandbox) profileNames() []string  { return s.Profiles }
+func (r SandboxRule) ruleLabels() []string { return r.Labels }
+func (r SandboxRule) ruleValue() *Sandbox  { return &r.Sandbox }
+
 func (s *Sandbox) check(profiles map[string]Sandbox) error {
 	if s == nil {
 		return nil
 	}
-	for _, p := range s.Profiles {
-		if _, ok := profiles[p]; !ok {
-			return fmt.Errorf("sandbox profile %q is not in sandbox_profiles", p)
-		}
+	if err := checkProfileRefs("sandbox", "sandbox_profiles", s.Profiles, profiles); err != nil {
+		return err
 	}
 	for _, k := range s.EnvKeep {
 		if k == "" || k == "*" || strings.ContainsAny(strings.TrimSuffix(k, "*"), "=*") {
@@ -156,7 +162,7 @@ func (s *Sandbox) check(profiles map[string]Sandbox) error {
 	}
 	for _, l := range [][]string{s.RO, s.RW, s.Hide, s.Guidance} {
 		for _, p := range l {
-			if !strings.HasPrefix(p, "~/") && !filepath.IsAbs(p) {
+			if !isSandboxPath(p) {
 				return fmt.Errorf("sandbox path %q must be absolute or start with ~/", p)
 			}
 		}
@@ -168,7 +174,7 @@ func (s *Sandbox) check(profiles map[string]Sandbox) error {
 // at load; one that disappears later quarantines the pool at spawn.
 func checkOverlay(ov map[string]SandboxOverlay) error {
 	for dst, o := range ov {
-		if !strings.HasPrefix(dst, "~/") && !filepath.IsAbs(dst) {
+		if !isSandboxPath(dst) {
 			return fmt.Errorf("sandbox overlay target %q must be absolute or start with ~/", dst)
 		}
 		switch o.Mode {
@@ -230,7 +236,7 @@ func checkDNS(s *Sandbox) error {
 			}
 		}
 	}
-	if p := s.ResolvConf; p != "" && !strings.HasPrefix(p, "~/") && !filepath.IsAbs(p) {
+	if p := s.ResolvConf; p != "" && !isSandboxPath(p) {
 		return fmt.Errorf("sandbox resolv_conf %q must be absolute or start with ~/", p)
 	}
 	if s.DNSCheck != "" && strings.ContainsAny(s.DNSCheck, " /") {
@@ -239,45 +245,103 @@ func checkDNS(s *Sandbox) error {
 	return nil
 }
 
-// sandboxLevel is one sandbox fragment that applies to a pool, and where
-// it came from.
-type sandboxLevel struct {
-	source string
-	sb     *Sandbox
+// checkDeny validates sandbox deny CIDRs.
+func checkDeny(network string, deny []string) error {
+	if len(deny) > 0 && network != NetworkPasta && network != "" {
+		return fmt.Errorf("sandbox deny needs network %s", NetworkPasta)
+	}
+	for _, d := range deny {
+		if _, err := netip.ParsePrefix(d); err != nil {
+			return fmt.Errorf("sandbox deny %q: %w", d, err)
+		}
+	}
+	return nil
 }
 
-// sandboxLevels lists the fragments that make up pool's sandbox, lowest
-// precedence first: defaults, the label rules that match, the agent, the
-// pool. Each level's profiles come right before its own fields.
-func (c *Config) sandboxLevels(pool string) []sandboxLevel {
-	p := c.Pools[pool]
-	a := c.Agents[p.Agent]
-	var out []sandboxLevel
-	add := func(source string, s *Sandbox) {
-		if s == nil {
+// profiledConfig and labelRule let Sandbox and Isolation share profile
+// lookup, validation and pool-level inheritance (defaults, label rules,
+// agent, pool).
+type profiledConfig[T any] interface {
+	*T
+	profileNames() []string
+	check(map[string]T) error
+}
+
+type labelRule[T any] interface {
+	ruleLabels() []string
+	ruleValue() *T
+}
+
+// walkLevels visits the fragments that make up a pool's sandbox or
+// isolation, lowest precedence first: defaults, matching label rules, the
+// agent, the pool. Each level's profiles come right before its own fields.
+func walkLevels[T any, PT profiledConfig[T], R labelRule[T]](
+	p Pool, profiles map[string]T, def PT, rules []R, agentVal, poolVal PT,
+	fn func(source string, v *T),
+) {
+	apply := func(source string, v *T) {
+		if v == nil {
 			return
 		}
-		for _, name := range s.Profiles {
-			if pr, ok := c.SandboxProfiles[name]; ok {
-				out = append(out, sandboxLevel{"profile " + name + " (" + source + ")", &pr})
+		for _, name := range PT(v).profileNames() {
+			if pr, ok := profiles[name]; ok {
+				fn("profile "+name+" ("+source+")", &pr)
 			}
 		}
-		out = append(out, sandboxLevel{source, s})
+		fn(source, v)
 	}
-	add("defaults", c.Defaults.Sandbox)
-	for i, r := range c.Defaults.SandboxByLabel {
-		if p.HasLabels(r.Labels) {
-			add(ruleSource(i, r.Labels), &r.Sandbox)
+	apply("defaults", def)
+	for i, r := range rules {
+		if labels := r.ruleLabels(); p.HasLabels(labels) {
+			apply(fmt.Sprintf("label rule %d [%s]", i+1, strings.Join(labels, " ")), r.ruleValue())
 		}
 	}
-	add("agent "+p.Agent, a.Sandbox)
-	add("pool", p.Sandbox)
-	return out
+	apply("agent "+p.Agent, agentVal)
+	apply("pool", poolVal)
 }
 
-// ruleSource names label rule i (0-based) in explain output.
-func ruleSource(i int, labels []string) string {
-	return fmt.Sprintf("label rule %d [%s]", i+1, strings.Join(labels, " "))
+func checkProfileRefs[T any](kind, section string, names []string, profiles map[string]T) error {
+	for _, p := range names {
+		if _, ok := profiles[p]; !ok {
+			return fmt.Errorf("%s profile %q is not in %s", kind, p, section)
+		}
+	}
+	return nil
+}
+
+func checkProfiles[T any, PT profiledConfig[T]](c *Config, section string, profiles map[string]T) error {
+	for name, s := range profiles {
+		if !namePattern.MatchString(name) {
+			return fmt.Errorf("%s: %s: name %q must match %s", c.sourceFile(section, name), section, name, namePattern)
+		}
+		if len(PT(&s).profileNames()) > 0 {
+			return fmt.Errorf("%s: %s.%s: a profile cannot name profiles", c.sourceFile(section, name), section, name)
+		}
+		if err := PT(&s).check(nil); err != nil {
+			return fmt.Errorf("%s: %s.%s: %w", c.sourceFile(section, name), section, name, err)
+		}
+	}
+	return nil
+}
+
+func checkLabelRulesFor[T any, PT profiledConfig[T], R labelRule[T]](field string, rules []R, profiles map[string]T) error {
+	for i, r := range rules {
+		if err := checkRuleLabels(r.ruleLabels()); err != nil {
+			return fmt.Errorf("%s: defaults.%s[%d]: %w", FileName, field, i, err)
+		}
+		if err := PT(r.ruleValue()).check(profiles); err != nil {
+			return fmt.Errorf("%s: defaults.%s[%d]: %w", FileName, field, i, err)
+		}
+	}
+	return nil
+}
+
+func warnUnmatchedRules[R interface{ ruleLabels() []string }](c *Config, field string, rules []R, matches func([]string) bool) {
+	for i, r := range rules {
+		if labels := r.ruleLabels(); !matches(labels) {
+			c.Warnings = append(c.Warnings, fmt.Sprintf("%s: defaults.%s[%d]: no pool has labels %v, the rule applies to nothing", FileName, field, i, labels))
+		}
+	}
 }
 
 // SandboxFor merges the default, label rule, agent and pool sandbox
@@ -295,42 +359,24 @@ func (c *Config) ExplainSandbox(pool string) []MergedEntry {
 }
 
 func (c *Config) mergeSandbox(pool string) (Sandbox, []MergedEntry) {
+	p := c.Pools[pool]
 	var out Sandbox
 	var ex entries
-	for _, l := range c.sandboxLevels(pool) {
-		s := l.sb
-		if s.Backend != "" {
-			out.Backend = s.Backend
-			ex.set("backend", s.Backend, l.source)
-		}
-		if s.Network != "" {
-			out.Network = s.Network
-			ex.set("network", s.Network, l.source)
-		}
-		out.RO = append(out.RO, s.RO...)
-		out.RW = append(out.RW, s.RW...)
-		out.Hide = append(out.Hide, s.Hide...)
-		out.Guidance = append(out.Guidance, s.Guidance...)
-		out.Deny = append(out.Deny, s.Deny...)
-		out.EnvKeep = append(out.EnvKeep, s.EnvKeep...)
-		ex.list("ro", s.RO, l.source)
-		ex.list("rw", s.RW, l.source)
-		ex.list("hide", s.Hide, l.source)
-		ex.list("guidance", s.Guidance, l.source)
-		ex.list("deny", s.Deny, l.source)
-		ex.list("env_keep", s.EnvKeep, l.source)
+	walkLevels(p, c.SandboxProfiles, c.Defaults.Sandbox, c.Defaults.SandboxByLabel, c.Agents[p.Agent].Sandbox, p.Sandbox, func(source string, s *Sandbox) {
+		ex.setStr(&out.Backend, "backend", s.Backend, source)
+		ex.setStr(&out.Network, "network", s.Network, source)
+		ex.appendList(&out.RO, "ro", s.RO, source)
+		ex.appendList(&out.RW, "rw", s.RW, source)
+		ex.appendList(&out.Hide, "hide", s.Hide, source)
+		ex.appendList(&out.Guidance, "guidance", s.Guidance, source)
+		ex.appendList(&out.Deny, "deny", s.Deny, source)
+		ex.appendList(&out.EnvKeep, "env_keep", s.EnvKeep, source)
 		if s.DNS != nil {
 			out.DNS = s.DNS
-			ex.set("dns", "forward "+s.DNS.Forward+" host "+s.DNS.Host, l.source)
+			ex.set("dns", "forward "+s.DNS.Forward+" host "+s.DNS.Host, source)
 		}
-		if s.ResolvConf != "" {
-			out.ResolvConf = s.ResolvConf
-			ex.set("resolv_conf", s.ResolvConf, l.source)
-		}
-		if s.DNSCheck != "" {
-			out.DNSCheck = s.DNSCheck
-			ex.set("dns_check", s.DNSCheck, l.source)
-		}
+		ex.setStr(&out.ResolvConf, "resolv_conf", s.ResolvConf, source)
+		ex.setStr(&out.DNSCheck, "dns_check", s.DNSCheck, source)
 		for _, dst := range slices.Sorted(maps.Keys(s.Overlay)) {
 			o := s.Overlay[dst]
 			if out.Overlay == nil {
@@ -338,14 +384,11 @@ func (c *Config) mergeSandbox(pool string) (Sandbox, []MergedEntry) {
 			}
 			m := out.Overlay[dst]
 			m.Layers = append(slices.Clone(m.Layers), o.Layers...)
-			if o.Mode != "" {
-				m.Mode = o.Mode
-				ex.set("overlay "+dst+" mode", o.Mode, l.source)
-			}
+			ex.setStr(&m.Mode, "overlay "+dst+" mode", o.Mode, source)
 			out.Overlay[dst] = m
-			ex.list("overlay "+dst+" layer", o.Layers, l.source)
+			ex.list("overlay "+dst+" layer", o.Layers, source)
 		}
-	}
+	})
 	if out.Backend == SandboxNone {
 		out.Backend = ""
 	}
@@ -383,10 +426,22 @@ func (e *entries) set(field, value, source string) {
 	e.all = append(e.all, MergedEntry{field, value, source})
 }
 
+func (e *entries) setStr(dst *string, field, value, source string) {
+	if value != "" {
+		*dst = value
+		e.set(field, value, source)
+	}
+}
+
 func (e *entries) list(field string, values []string, source string) {
 	for _, v := range values {
 		e.all = append(e.all, MergedEntry{field, v, source})
 	}
+}
+
+func (e *entries) appendList(dst *[]string, field string, values []string, source string) {
+	*dst = append(*dst, values...)
+	e.list(field, values, source)
 }
 
 func (e *entries) drop(fields ...string) {

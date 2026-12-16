@@ -175,7 +175,7 @@ func (r *runner) claimWork(ctx context.Context, pool config.Pool, cordon *domain
 }
 
 func (r *runner) workTicket(ctx context.Context, conn *acp.ClientSideConnection, nc net.Conn, t domain.Ticket) error {
-	comments, err := r.c.Store.Comments(ctx, t.ID)
+	comments, err := store.Comments(ctx, r.c.Store, t.ID)
 	if err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func (r *runner) afterTurn(ctx context.Context, conn *acp.ClientSideConnection, 
 	for _, t := range r.unclosed.Check(ctx, r.c.Store.List, r.id, r.c.Clock.Now, remind) {
 		cl := store.Claim{TicketID: t.ID, Holder: r.id, Fence: t.Fence}
 		now := r.c.Clock.Now()
-		history, err := r.c.Store.History(ctx, t.ID)
+		history, err := store.History(ctx, r.c.Store, t.ID)
 		if err != nil {
 			history = nil
 		}

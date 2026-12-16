@@ -10,8 +10,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -22,7 +22,7 @@ type fakeHost struct {
 }
 
 func (h *fakeHost) Clock() clock.Clock               { return h.clk }
-func (h *fakeHost) Store() ingest.InboxStore         { return nil }
+func (h *fakeHost) Store() store.Store               { return nil }
 func (h *fakeHost) SpoolPath() string                { return "" }
 func (h *fakeHost) WakeWaits(its []domain.InboxItem) { h.woken = append(h.woken, its) }
 func (h *fakeHost) Drained(_ []domain.InboxItem)     {}

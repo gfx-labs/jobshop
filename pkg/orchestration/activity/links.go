@@ -1,7 +1,6 @@
 package activity
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -35,32 +34,23 @@ func Links(all []domain.Ticket, cfg *config.Config) map[string][]string {
 		if t.Kind != domain.KindRun && t.Kind != domain.KindStep && t.Kind != domain.KindTask {
 			continue
 		}
-		var m struct {
-			GitHub struct {
-				Repo  string `json:"repo"`
-				Issue any    `json:"issue"`
-				PR    any    `json:"pr"`
-			} `json:"github"`
-			Linear struct {
-				Issue string `json:"issue"`
-			} `json:"linear"`
-		}
-		if len(t.Meta) > 0 {
-			_ = json.Unmarshal(t.Meta, &m)
-		}
 		id := t.ID
 		if t.Kind == domain.KindStep && t.ParentID != "" {
 			id = t.ParentID
 		}
-		if m.GitHub.Repo != "" {
-			for _, v := range []any{m.GitHub.Issue, m.GitHub.PR} {
+		if gh, ok := domain.DecodeMeta[struct {
+			Repo  string `json:"repo"`
+			Issue any    `json:"issue"`
+			PR    any    `json:"pr"`
+		}](t.Meta, "github"); ok && gh.Repo != "" {
+			for _, v := range []any{gh.Issue, gh.PR} {
 				if n := github.RefNumber(v); n > 0 {
-					addLink(fmt.Sprintf("%s#%d", m.GitHub.Repo, n), id)
+					addLink(fmt.Sprintf("%s#%d", gh.Repo, n), id)
 				}
 			}
 		}
-		if m.Linear.Issue != "" {
-			addLink(m.Linear.Issue, id)
+		if issue := domain.MetaString(t.Meta, "linear", "issue"); issue != "" {
+			addLink(issue, id)
 		}
 		if t.Kind == domain.KindRun {
 			if f, err := domain.DecodeFields[domain.RunFields](t); err == nil {

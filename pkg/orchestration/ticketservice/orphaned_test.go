@@ -1,13 +1,11 @@
 package ticketservice_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
@@ -18,16 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type ticketStore struct{ store.Store }
-
-func (s ticketStore) Create(ctx context.Context, actor string, nt store.NewTicket) (domain.Ticket, error) {
-	return store.Create(ctx, s.Store, actor, nt)
-}
-
-func (s ticketStore) AddComment(ctx context.Context, actor, id, body string) (domain.Comment, error) {
-	return store.AddComment(ctx, s.Store, actor, id, body)
-}
-
 // TestStaleAttention (#495): an open ticket no pool will claim is listed once
 // older than attention.orphan_age, with a close hint, and respects config.
 func TestStaleAttention(t *testing.T) {
@@ -37,7 +25,7 @@ func TestStaleAttention(t *testing.T) {
 	cfg := &config.Config{
 		Pools: map[string]config.Pool{"dev": {}},
 	}
-	svc := &ticketservice.Service{Store: ticketStore{st}, Clock: clk, Log: testutil.DiscardLog()}
+	svc := &ticketservice.Service{Store: st, Clock: clk, Log: testutil.DiscardLog()}
 
 	none := storetest.CreateTicket(t, st, store.NewTicket{Title: "Self-deploy stalled"})
 	gone := storetest.CreateTicket(t, st, store.NewTicket{Title: "old pool", Pool: "removed"})

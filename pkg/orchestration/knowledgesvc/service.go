@@ -5,7 +5,6 @@ package knowledgesvc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -191,12 +190,12 @@ const (
 // RecordRunFinding records the learning of a run a scan trigger fired for a
 // finding, when the run needs a human (JOB-224).
 func (r Recorder) RecordRunFinding(ctx context.Context, run domain.Ticket, f domain.RunFields, failedReason func(domain.Ticket) string) {
-	signal := metaString(run.Meta, triggers.Pack, learnSignalKey)
+	signal := domain.MetaString(run.Meta, triggers.Pack, learnSignalKey)
 	if signal == "" {
 		return
 	}
-	subject := metaString(run.Meta, triggers.Pack, learnSubjectKey)
-	summary := fmt.Sprintf("finding %s on %s: %s (triage run %s needs a human", signal, subject, metaString(run.Meta, triggers.Pack, learnDetailKey), run.ID)
+	subject := domain.MetaString(run.Meta, triggers.Pack, learnSubjectKey)
+	summary := fmt.Sprintf("finding %s on %s: %s (triage run %s needs a human", signal, subject, domain.MetaString(run.Meta, triggers.Pack, learnDetailKey), run.ID)
 	if cause := knowledge.RunCause(ctx, r.Store, run.ID, f, failedReason); cause != "" {
 		summary += ": " + cause
 	}
@@ -205,17 +204,4 @@ func (r Recorder) RecordRunFinding(ctx context.Context, run domain.Ticket, f dom
 		t = st
 	}
 	r.Record(ctx, domain.LearningFailure, t, summary+")", "")
-}
-
-func metaString(raw json.RawMessage, pack, key string) string {
-	b, ok := domain.MetaMap(raw)[pack]
-	if !ok {
-		return ""
-	}
-	var m map[string]any
-	if json.Unmarshal(b, &m) != nil {
-		return ""
-	}
-	v, _ := m[key].(string)
-	return v
 }

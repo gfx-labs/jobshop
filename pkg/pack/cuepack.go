@@ -185,18 +185,15 @@ func (ld loader) cueLayer(file, dir string, m, vars map[string]any, sources map[
 func cueEntrySources(result *cue.Result, m map[string]any, path ...string) map[string][]string {
 	sources := map[string][]string{}
 	for _, section := range mergedSections {
-		entries, _ := m[section].(map[string]any)
-		for name := range entries {
+		for name := range mapAt(m, section) {
 			sources[section+"."+name] = result.Sources(append(path, section, name)...)
 		}
 	}
 	if _, ok := m["default_project"]; ok {
 		sources["default_project."] = result.Sources(append(path, "default_project")...)
 	}
-	rules, _ := m["prompt_rules"].([]any)
-	for i, raw := range rules {
-		rule, _ := raw.(map[string]any)
-		if name, _ := rule["name"].(string); name != "" {
+	for i, raw := range sliceAt(m, "prompt_rules") {
+		if name, _ := mapAt(raw)["name"].(string); name != "" {
 			sources["prompt_rules."+name] = result.Sources(append(path, "prompt_rules", strconv.Itoa(i))...)
 		}
 	}

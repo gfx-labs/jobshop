@@ -227,10 +227,10 @@ type SecretFinding struct {
 // GuardParams asks the guardrail hooks before an outside action such as
 // push, pr-create, merge, comment or message.
 type GuardParams struct {
-	Action string          `json:"action"`
-	Target string          `json:"target,omitempty"` // e.g. a PR url or branch
-	Detail string          `json:"detail,omitempty"`
-	Extra  json.RawMessage `json:"extra,omitempty"`
+	Action string          `json:"action" arg:"" help:"Action about to happen: push, pr-create, merge, comment, message, or any name a hook knows."`
+	Target string          `json:"target,omitempty" help:"What it acts on, such as a PR url or branch."` // e.g. a PR url or branch
+	Detail string          `json:"detail,omitempty" help:"Free text for the hook, such as the message body."`
+	Extra  json.RawMessage `json:"extra,omitempty" kong:"-"`
 }
 
 // GuardResult is the hooks' answer. Ticket is the needs-human ticket an

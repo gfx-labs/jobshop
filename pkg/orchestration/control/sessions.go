@@ -4,16 +4,17 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"math"
+	"os"
+	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
@@ -29,14 +30,14 @@ const (
 
 // sessions binds the controller lifetime, shared supervisor and pool policies.
 func (c *Controller) sessions() *sessionmanager.Manager {
-	return c.super.manager.get(func() *sessionmanager.Manager { return newSessionManager(c) })
+	return c.services.sessions.get(func() *sessionmanager.Manager { return newSessionManager(c) })
 }
 
 // Construct once. Only the long-lived drivers use live config callbacks;
 // synchronous tick work receives the config and lease from that pass.
 func newSessionManager(c *Controller) *sessionmanager.Manager {
 	return &sessionmanager.Manager{
-		Super: c.super.Supervisor, Store: sessionmanager.BindStore(c.store), Root: c.root,
+		Super: c.super, Store: c.store, Root: c.root,
 		Context: c.ctx, Go: c.wg.Go, Config: c.config, LeaseDur: c.leaseDur,
 		Clock: c.clk(), Log: c.log, Tracer: c.tracer, Metrics: c.metrics,
 		Options: sessionmanager.Options{
@@ -56,13 +57,13 @@ func newSessionManager(c *Controller) *sessionmanager.Manager {
 
 func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease time.Duration) {
 	held := c.sessions().Supervise(ctx, cfg, lease, c.metricsServing)
-	if !c.super.drain.Load() && held != nil {
+	if !c.draining.Load() && held != nil {
 		c.reconcile(ctx, cfg, held)
 	}
 }
 
 func (c *Controller) stopAll() {
-	c.super.drain.Store(true)
+	c.draining.Store(true)
 	c.sessions().StopAll()
 	c.cancel()
 }
@@ -224,25 +225,6 @@ func (c *Controller) probeSessionHost(dir string) bool {
 	return session.HostAlive(dir)
 }
 
-// The controller owns CLI listeners and the shutdown gate shared with non-session work.
-type supervisor struct {
-	*sessionmanager.Supervisor
-	manager  lazy[sessionmanager.Manager]
-	mu       sync.Mutex
-	sessions map[string]context.CancelFunc
-	drain    atomic.Bool
-}
-
-func newSupervisor() supervisor {
-	return supervisor{Supervisor: sessionmanager.NewSupervisor(), sessions: map[string]context.CancelFunc{}}
-}
-
-func (s *supervisor) setReadOnly(id string, on bool) { s.SetReadOnly(id, on) }
-func (s *supervisor) isReadOnly(id string) bool      { return s.IsReadOnly(id) }
-func (s *supervisor) watch(id string) func()         { return s.Watch(id) }
-func (s *supervisor) watched(id string) bool         { return s.Watched(id) }
-func (s *supervisor) wakeRunner(id string)           { s.WakeRunner(id) }
-
 // PromptPart preserves the public prompt format.
 type PromptPart = sessionrun.PromptPart
 
@@ -252,15 +234,241 @@ type RuleEvent = sessionrun.RuleEvent
 // Rule commands inherit the current pool isolation policy, just like the agent.
 func (c *Controller) runRuleCommand(ctx context.Context, pool, command string, in io.Reader, out, stderr io.Writer) error {
 	cfg := c.config()
-	ic := hooksvc.Command{Argv: hooksvc.ShArgv(command), Pool: pool, Stdin: in, Stdout: out, Stderr: stderr, Name: "rule", Cfg: cfg}
-	if !hooksvc.Isolates(cfg, pool) {
+	ic := isolatedCommand{Argv: shArgv(command), Pool: pool, Stdin: in, Stdout: out, Stderr: stderr, Name: "rule", Cfg: cfg}
+	if !isolates(cfg, pool) {
 		ic.Pool, ic.Dir = "", c.root.Dir
 	}
-	ex, err := c.hooks().RunIsolated(ctx, ic)
+	ex, err := c.runIsolated(ctx, ic)
 	if err == nil && (ex.ExitCode != 0 || ex.Signal != "") {
-		return fmt.Errorf("exit %s", hooksvc.ExitText(ex))
+		return fmt.Errorf("exit %s", exitText(ex))
 	}
 	return err
+}
+
+func (c *Controller) sessionNew(ctx context.Context, sc scope, p rpc.SessionNewParams) (any, error) {
+	if err := requireAdmin(sc, "session new"); err != nil {
+		return nil, err
+	}
+	proj, err := c.project(sc, p.Project)
+	if err != nil {
+		return nil, err
+	}
+	cfg := c.config()
+	if p.Pool != "" {
+		if err := c.humanSlot(ctx, cfg, p.Pool); err != nil {
+			return nil, err
+		}
+	}
+	if err := p.Resolve(cfg); err != nil {
+		return nil, err
+	}
+	t, err := c.newSession(ctx, cfg, sc.actor, proj, p.Pool, p.Agent, p.Key, p.Title, p.DisplayName, p.Repo)
+	if err != nil {
+		return nil, err
+	}
+	return rpc.SessionNewResult{Ticket: t, Socket: c.socketPath(t.ID)}, nil
+}
+
+// sessionList joins session tickets with the live state of their session
+// directories, so store and processes can be compared (plan 8.4 item 5).
+func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionListParams) (any, error) {
+	if err := c.requireGrant(sc, "session-list", "session list"); err != nil {
+		return nil, err
+	}
+	q, err := p.Selection(c.now())
+	if err != nil {
+		return nil, err
+	}
+	var tickets []domain.Ticket
+	for _, s := range q.Statuses {
+		ts, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: s, Limit: store.NoLimit})
+		if err != nil {
+			return nil, err
+		}
+		tickets = append(tickets, ts...)
+	}
+
+	// One query for what every session holds, not one per session.
+	inProgress, err := c.store.List(ctx, store.Filter{Status: domain.StatusInProgress, Limit: math.MaxInt32})
+	if err != nil {
+		return nil, err
+	}
+	held := map[string][]domain.Ticket{}
+	for _, t := range inProgress {
+		if t.Holder != "" {
+			held[t.Holder] = append(held[t.Holder], t)
+		}
+	}
+
+	var open []domain.Ticket
+	if !q.EndedOnly {
+		for _, t := range tickets {
+			if t.Status != domain.StatusClosed {
+				open = append(open, t)
+			}
+		}
+	}
+	// Housekeeping walks the session directories (JOB-32); a
+	// request only rechecks the hosts it found.
+	orphans := map[string]bool{}
+	for _, id := range c.sessionScanner().ScannedOrphans(ctx, open) {
+		orphans[id] = true
+	}
+
+	out := []rpc.SessionInfo{}
+	for _, t := range tickets {
+		if !q.Matches(t) {
+			continue
+		}
+		var info rpc.SessionInfo
+		if t.Status == domain.StatusClosed && !orphans[t.ID] {
+			// Its host is stopped: the state saved at the end is current.
+			info = rpc.ClosedSessionInfo(t)
+		} else {
+			info = c.sessionInfoOf(t.ID, &t, held[t.ID])
+		}
+		// A closed ticket whose host still runs is a leak too.
+		info.Orphan = t.Status == domain.StatusClosed && info.Alive
+		delete(orphans, t.ID)
+		out = append(out, info)
+	}
+	if q.EndedOnly {
+		return out, nil
+	}
+
+	for _, id := range slices.Sorted(maps.Keys(orphans)) {
+		if !session.HostAlive(c.root.SessionDir(id)) {
+			continue
+		}
+		info, err := c.sessionInfo(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if t, err := c.store.Get(ctx, id); err == nil {
+			info.Ticket = &t
+			if t.Kind == domain.KindSession && t.Status != domain.StatusClosed {
+				continue // opened since the pass
+			}
+		}
+		info.Orphan = true
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// sessionInfo reads the live state of one session directory.
+func (c *Controller) sessionInfo(ctx context.Context, id string) (rpc.SessionInfo, error) {
+	var sess *domain.Ticket
+	if t, err := c.store.Get(ctx, id); err == nil {
+		sess = &t
+	}
+	held, err := c.store.List(ctx, store.Filter{Holder: id, Status: domain.StatusInProgress})
+	if err != nil {
+		return rpc.SessionInfo{ID: id}, err
+	}
+	return c.sessionInfoOf(id, sess, held), nil
+}
+
+// sessionRestart stops a session's host so its driver respawns it with a
+// freshly built spec and resumes the conversation (plan 8.4). The
+// session's claims are kept and it is not counted as a crash.
+func (c *Controller) sessionRestart(ctx context.Context, sc scope, p rpc.SessionRestartParams) (any, error) {
+	if err := c.requireGrant(sc, "session-restart", "session restart"); err != nil {
+		return nil, err
+	}
+	if p.ID == "" {
+		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
+	}
+	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
+		return nil, err
+	}
+	restart, err := c.super.RestartRequest(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	c.log.InfoContext(ctx, "session restart requested", "session", p.ID, "now", p.Now)
+	restart(p.Now)
+	return rpc.SessionRestartResult{ID: p.ID, HostPid: session.HostPid(c.root.SessionDir(p.ID)), Now: p.Now}, nil
+}
+
+// sessionCancel cancels the running turn of a controller-driven session
+// (#535). Nothing is sent; messages already queued are delivered next.
+func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams) (any, error) {
+	if err := requireAdmin(sc, "session cancel"); err != nil {
+		return nil, err
+	}
+	if p.ID == "" {
+		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
+	}
+	cancelled, err := c.super.Cancel(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !cancelled {
+		return rpc.SessionCancelResult{ID: p.ID}, nil
+	}
+	c.log.InfoContext(ctx, "session cancel requested", "session", p.ID)
+	return rpc.SessionCancelResult{ID: p.ID, Cancelled: true}, nil
+}
+
+// sessionReap stops orphaned hosts (the startup reapOrphans rule) and, with
+// Closed, deletes old closed sessions' directories (plan 8.4 item 5). An
+// open session is never touched: only closed tickets' directories are
+// removed, and only after their host is dead.
+func (c *Controller) sessionReap(ctx context.Context, sc scope, p rpc.SessionReapParams) (any, error) {
+	if err := requireAdmin(sc, "session reap"); err != nil {
+		return nil, err
+	}
+	if p.OlderThan <= 0 {
+		p.OlderThan = 24 * time.Hour
+	}
+	res := rpc.SessionReapResult{Stopped: []string{}, Removed: []string{}, DryRun: p.DryRun}
+	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range c.sessionScanner().Orphans(ctx, open) {
+		if !p.DryRun {
+			c.log.WarnContext(ctx, "stopping orphaned host", "session", id)
+			c.stopHost(c.root.SessionDir(id))
+		}
+		res.Stopped = append(res.Stopped, id)
+	}
+	if !p.Closed {
+		return res, nil
+	}
+	closed, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusClosed})
+	if err != nil {
+		return nil, err
+	}
+	cutoff := c.now().Add(-p.OlderThan)
+	for _, t := range closed {
+		dir := c.root.SessionDir(t.ID)
+		if t.ClosedAt.IsZero() || t.ClosedAt.After(cutoff) {
+			continue
+		}
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		// Still alive after the stop above means stopHost could not end it;
+		// leave it for a later run rather than delete under a live host.
+		if !p.DryRun && session.HostAlive(dir) {
+			c.log.WarnContext(ctx, "reap: host still alive, keeping dir", "session", t.ID)
+			continue
+		}
+		if !p.DryRun {
+			c.removeWorktree(c.config(), t, "session reap")
+			c.log.WarnContext(ctx, "reap: removing session dir", "session", t.ID, "dir", dir)
+			if err := os.RemoveAll(c.attachmentDir(t.ID)); err != nil {
+				return res, err
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				return res, fmt.Errorf("remove %s: %w", dir, err)
+			}
+		}
+		res.Removed = append(res.Removed, t.ID)
+	}
+	return res, nil
 }
 
 // sessionPrompt shows the prompt a session's next turn would get, each

@@ -34,30 +34,25 @@ const (
 	shipRecentClose = 24 * time.Hour // closed sessions picked up at start
 )
 
-// ShipHost is what the shipper needs from the controller.
-type ShipHost interface {
-	// Config is the active config: victorialogs and the pools.
-	Config() *config.Config
-	Now() time.Time
-	After(d time.Duration) <-chan time.Time
-	// List lists tickets (sessions, open and closed).
-	List(ctx context.Context, f store.Filter) ([]domain.Ticket, error)
-	// SessionDir is where a session's ndjson lives.
-	SessionDir(id string) string
+// ShipOptions are the dependencies of a Shipper.
+type ShipOptions struct {
+	Store store.Store
+	// Config returns the active config: victorialogs and the pools.
+	Config func() *config.Config
+	Now    func() time.Time
+	After  func(d time.Duration) <-chan time.Time
+	// SessionDir returns where a session's ndjson lives.
+	SessionDir func(id string) string
 	// Redactor redacts a session's rows with its env's secret values.
-	Redactor(session string) *redact.Redactor
-	// Work is a ticket's run, workflow and step, for row fields.
-	Work(ticket string) Work
-	// SaveCursor raises the session's ShippedSeq to seq.
-	SaveCursor(ctx context.Context, session string, seq int64) error
+	Redactor func(session string) *redact.Redactor
+	Log      *slog.Logger
+	Metrics  *telemetry.Metrics
 }
 
 // Shipper holds per-session shipping state. mu serializes passes: the
 // pump's and backfill's.
 type Shipper struct {
-	host    ShipHost
-	log     *slog.Logger
-	metrics *telemetry.Metrics
+	opts ShipOptions
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -74,8 +69,17 @@ type Shipper struct {
 
 // NewShipper returns a shipper with nothing tracked; the first pass picks up
 // open sessions and those closed in the last day.
-func NewShipper(h ShipHost, log *slog.Logger, m *telemetry.Metrics) *Shipper {
-	sh := &Shipper{host: h, log: log, metrics: m, sessions: map[string]*session{}, retry: backoff.ExponentialBackOff{InitialInterval: 2 * shipEvery, Multiplier: 2, MaxInterval: shipBackoffMax}}
+func NewShipper(opts ShipOptions) *Shipper {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.After == nil {
+		opts.After = time.After
+	}
+	if opts.Log == nil {
+		opts.Log = slog.New(slog.DiscardHandler)
+	}
+	sh := &Shipper{opts: opts, sessions: map[string]*session{}, retry: backoff.ExponentialBackOff{InitialInterval: 2 * shipEvery, Multiplier: 2, MaxInterval: shipBackoffMax}}
 	sh.retry.Reset()
 	return sh
 }
@@ -105,12 +109,12 @@ func NewClient(cfg *config.Config) *Client {
 	return &Client{URL: v.URL, Headers: v.HeaderValues(os.Getenv)}
 }
 
-func (sh *Shipper) since(t time.Time) time.Duration { return sh.host.Now().Sub(t) }
+func (sh *Shipper) since(t time.Time) time.Duration { return sh.opts.Now().Sub(t) }
 
 // Run ships journals once a second until ctx ends, then saves cursors.
 func (sh *Shipper) Run(ctx context.Context) {
 	for {
-		if cl := NewClient(sh.host.Config()); cl != nil {
+		if cl := NewClient(sh.opts.Config()); cl != nil {
 			// Errors are logged and counted in sendBatches.
 			_, _ = sh.Pass(ctx, cl, false)
 		}
@@ -120,7 +124,7 @@ func (sh *Shipper) Run(ctx context.Context) {
 			sh.saveCursors(context.WithoutCancel(ctx), true)
 			sh.mu.Unlock()
 			return
-		case <-sh.host.After(shipEvery):
+		case <-sh.opts.After(shipEvery):
 		}
 	}
 }
@@ -145,7 +149,7 @@ func (sh *Shipper) pass(ctx context.Context, cl *Client, force bool) (int, error
 	}
 	n := 0
 	var err error
-	if force || !sh.host.Now().Before(sh.retryAt) {
+	if force || !sh.opts.Now().Before(sh.retryAt) {
 		n, err = sh.sendBatches(ctx, cl)
 	}
 	sh.saveCursors(ctx, false)
@@ -168,7 +172,7 @@ func (sh *Shipper) dropDone() {
 // flushes VictoriaLogs so the rows are searchable when it returns.
 func (sh *Shipper) Backfill(ctx context.Context, cl *Client, since time.Duration) (rpc.JournalBackfillResult, error) {
 	res := rpc.JournalBackfillResult{}
-	closed, err := sh.host.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusClosed, Order: store.OrderNewest, Limit: 1 << 20})
+	closed, err := sh.opts.Store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusClosed, Order: store.OrderNewest, Limit: 1 << 20})
 	if err != nil {
 		return res, err
 	}
@@ -182,7 +186,7 @@ func (sh *Shipper) Backfill(ctx context.Context, cl *Client, since time.Duration
 		if since > 0 && sh.since(t.ClosedAt) > since {
 			continue
 		}
-		sh.trackSession(t)
+		sh.trackSession(ctx, t)
 	}
 	before := map[*session]int64{}
 	for _, s := range sh.sessions {
@@ -221,7 +225,7 @@ func (sh *Shipper) Backfill(ctx context.Context, cl *Client, since time.Duration
 // trackSessions adds open sessions, and at the first pass sessions closed
 // in the last day, and marks closed ones.
 func (sh *Shipper) trackSessions(ctx context.Context, first bool) error {
-	open, err := sh.host.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Limit: 1 << 20})
+	open, err := sh.opts.Store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Limit: 1 << 20})
 	if err != nil {
 		return err
 	}
@@ -229,7 +233,7 @@ func (sh *Shipper) trackSessions(ctx context.Context, first bool) error {
 	for _, t := range open {
 		seen[t.ID] = true
 		if _, ok := sh.sessions[t.ID]; !ok {
-			sh.trackSession(t)
+			sh.trackSession(ctx, t)
 		}
 	}
 	for id, s := range sh.sessions {
@@ -238,13 +242,13 @@ func (sh *Shipper) trackSessions(ctx context.Context, first bool) error {
 		}
 	}
 	if first {
-		closed, err := sh.host.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusClosed, Order: store.OrderNewest, Limit: 1000})
+		closed, err := sh.opts.Store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusClosed, Order: store.OrderNewest, Limit: 1000})
 		if err != nil {
 			return err
 		}
 		for _, t := range closed {
 			if sh.since(t.ClosedAt) <= shipRecentClose {
-				sh.trackSession(t)
+				sh.trackSession(ctx, t)
 			}
 		}
 	}
@@ -254,20 +258,44 @@ func (sh *Shipper) trackSessions(ctx context.Context, first bool) error {
 // trackSession starts shipping t from its cursor. The journal is read
 // from the start anyway: the mapper needs the earlier prompts to tag
 // later frames with their ticket.
-func (sh *Shipper) trackSession(t domain.Ticket) {
+func (sh *Shipper) trackSession(ctx context.Context, t domain.Ticket) {
 	if _, ok := sh.sessions[t.ID]; ok {
 		return
 	}
 	f, _ := domain.DecodeFields[domain.SessionFields](t)
+	var rd *redact.Redactor
+	if sh.opts.Redactor != nil {
+		rd = sh.opts.Redactor(t.ID)
+	}
+	lookupCtx := context.WithoutCancel(ctx)
 	sh.sessions[t.ID] = &session{
-		t: t, shipped: f.ShippedSeq, queued: f.ShippedSeq, saved: f.ShippedSeq, savedAt: sh.host.Now(),
+		t: t, shipped: f.ShippedSeq, queued: f.ShippedSeq, saved: f.ShippedSeq, savedAt: sh.opts.Now(),
 		closed: t.Status == domain.StatusClosed,
 		mapper: &Mapper{
 			Src:    Source{Project: t.Project, Pool: t.Pool, Session: t.ID},
-			Redact: sh.host.Redactor(t.ID),
-			Lookup: sh.host.Work,
+			Redact: rd,
+			Lookup: func(id string) Work { return sh.work(lookupCtx, id) },
 		},
 	}
+}
+
+// work resolves a ticket's run, workflow and step from the store, for row fields.
+func (sh *Shipper) work(ctx context.Context, id string) Work {
+	t, err := sh.opts.Store.Get(ctx, id)
+	if err != nil || t.Kind != domain.KindStep {
+		return Work{}
+	}
+	sf, err := domain.DecodeFields[domain.StepFields](t)
+	if err != nil {
+		return Work{}
+	}
+	w := Work{Run: sf.Run, Step: sf.Step}
+	if run, err := sh.opts.Store.Get(ctx, sf.Run); err == nil {
+		if rf, err := domain.DecodeFields[domain.RunFields](run); err == nil {
+			w.Workflow = rf.Workflow
+		}
+	}
+	return w
 }
 
 // readJournal maps frames after the session's read offset into pending
@@ -277,11 +305,11 @@ func (sh *Shipper) readJournal(ctx context.Context, s *session) {
 		s.eof = false
 		return
 	}
-	path := filepath.Join(sh.host.SessionDir(s.t.ID), host.JournalFile)
+	path := filepath.Join(sh.opts.SessionDir(s.t.ID), host.JournalFile)
 	frames, off, err := host.ReadFrom(path, s.off)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
-			sh.log.WarnContext(ctx, "journal ship: read", "session", s.t.ID, "err", err)
+			sh.opts.Log.WarnContext(ctx, "journal ship: read", "session", s.t.ID, "err", err)
 		}
 		// No journal (yet, or the dir was pruned): nothing to ship.
 		s.eof = true
@@ -347,15 +375,14 @@ func (sh *Shipper) sendBatches(ctx context.Context, cl *Client) (int, error) {
 			return total, nil
 		}
 		if err := cl.Insert(ctx, body.Bytes()); err != nil {
-
 			sh.lastErr = err.Error()
 			wait := sh.retry.NextBackOff()
-			sh.retryAt = sh.host.Now().Add(wait)
+			sh.retryAt = sh.opts.Now().Add(wait)
 			for _, p := range parts {
-				sh.metrics.JournalErrors.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(p.s.t.Pool)))
+				sh.opts.Metrics.JournalErrors.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(p.s.t.Pool)))
 			}
 			if ctx.Err() == nil {
-				sh.log.WarnContext(ctx, "journal ship", "err", err, "retry_in", wait)
+				sh.opts.Log.WarnContext(ctx, "journal ship", "err", err, "retry_in", wait)
 			}
 			return total, err
 		}
@@ -370,11 +397,35 @@ func (sh *Shipper) sendBatches(ctx context.Context, cl *Client) (int, error) {
 			s.pending = s.pending[p.n:]
 			s.bytes -= b
 			attrs := metric.WithAttributes(telemetry.AttrPool.String(s.t.Pool))
-			sh.metrics.JournalFrames.Add(ctx, int64(p.n), attrs)
-			sh.metrics.JournalBytes.Add(ctx, int64(b), attrs)
+			sh.opts.Metrics.JournalFrames.Add(ctx, int64(p.n), attrs)
+			sh.opts.Metrics.JournalBytes.Add(ctx, int64(b), attrs)
 			total += p.n
 		}
 	}
+}
+
+// saveCursor raises the session's ShippedSeq to seq with a revision check.
+func (sh *Shipper) saveCursor(ctx context.Context, id string, seq int64) error {
+	writeCtx := context.WithoutCancel(ctx)
+	for range 5 {
+		t, err := sh.opts.Store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if t.Kind != domain.KindSession {
+			return fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, id, t.Kind)
+		}
+		if err := domain.EditFields(&t, func(f *domain.SessionFields) {
+			f.ShippedSeq = max(f.ShippedSeq, seq)
+		}); err != nil {
+			return err
+		}
+		_, err = sh.opts.Store.Update(writeCtx, "controller", id, store.Update{Fields: t.Fields, IfRevision: t.Revision})
+		if !errors.Is(err, domain.ErrConflict) {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: session %s kept changing", domain.ErrConflict, id)
 }
 
 // saveCursors writes moved cursors to the session tickets, each at most
@@ -385,13 +436,13 @@ func (sh *Shipper) saveCursors(ctx context.Context, force bool) {
 			continue
 		}
 		seq := s.shipped
-		if err := sh.host.SaveCursor(ctx, s.t.ID, seq); err != nil {
+		if err := sh.saveCursor(ctx, s.t.ID, seq); err != nil {
 			if ctx.Err() == nil {
-				sh.log.WarnContext(ctx, "journal ship: save cursor", "session", s.t.ID, "err", err)
+				sh.opts.Log.WarnContext(ctx, "journal ship: save cursor", "session", s.t.ID, "err", err)
 			}
 			continue
 		}
-		s.saved, s.savedAt = seq, sh.host.Now()
+		s.saved, s.savedAt = seq, sh.opts.Now()
 	}
 }
 
@@ -399,10 +450,10 @@ func (sh *Shipper) saveCursors(ctx context.Context, force bool) {
 // row, 0 when every session is caught up.
 func (sh *Shipper) recordLag(ctx context.Context) {
 	lag := map[string]time.Duration{}
-	for p := range sh.host.Config().Pools {
+	for p := range sh.opts.Config().Pools {
 		lag[p] = 0
 	}
-	now := sh.host.Now()
+	now := sh.opts.Now()
 	for _, s := range sh.sessions {
 		if len(s.pending) == 0 {
 			continue
@@ -411,7 +462,7 @@ func (sh *Shipper) recordLag(ctx context.Context) {
 		lag[s.t.Pool] = max(lag[s.t.Pool], age)
 	}
 	for p, d := range lag {
-		sh.metrics.JournalLag.Record(ctx, d.Seconds(), metric.WithAttributes(telemetry.AttrPool.String(p)))
+		sh.opts.Metrics.JournalLag.Record(ctx, d.Seconds(), metric.WithAttributes(telemetry.AttrPool.String(p)))
 	}
 	sh.lagMu.Lock()
 	sh.lag, sh.lagErr = lag, sh.lastErr
@@ -436,7 +487,7 @@ func (sh *Shipper) LagAttention(cfg *config.Config) []rpc.AttentionItem {
 		if sh.lagErr != "" {
 			title += ": " + sh.lagErr
 		}
-		items = append(items, rpc.AttentionItem{Kind: rpc.AttentionJournalLag, ID: "journal-lag:" + p, Title: title, Since: sh.host.Now().Add(-d)})
+		items = append(items, rpc.AttentionItem{Kind: rpc.AttentionJournalLag, ID: "journal-lag:" + p, Title: title, Since: sh.opts.Now().Add(-d)})
 	}
 	return items
 }

@@ -11,42 +11,30 @@ import (
 // resolveScriptEntries preserves function names while making script paths
 // independent of the controller's working directory.
 func resolveScriptEntries(m map[string]any, dir, file string, sources map[string][]string) error {
-	for section, fields := range map[string][]string{
-		"workflows": {"on_start", "on_step_completed"},
-		"triggers":  {"handler"},
-	} {
-		entries, _ := m[section].(map[string]any)
-		for _, name := range sortedKeys(entries) {
-			entry, _ := entries[name].(map[string]any)
-			for _, field := range fields {
-				key := section + "." + name + "." + field
-				if err := resolveScriptEntry(entry, field, dir, file, key, sources); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	// Hooks are an appended list: their sources are not keyed by name.
-	hooks, _ := m["hooks"].([]any)
-	for i, h := range hooks {
-		entry, _ := h.(map[string]any)
-		if err := resolveScriptEntry(entry, "handler", dir, file, "hooks."+strconv.Itoa(i)+".handler", nil); err != nil {
-			return err
-		}
-	}
-	triggers, _ := m["triggers"].(map[string]any)
-	for _, name := range sortedKeys(triggers) {
-		trigger, _ := triggers[name].(map[string]any)
-		when, _ := trigger["when"].(map[string]any)
-		signals, _ := when["scan"].([]any)
-		for i, s := range signals {
-			entry, _ := s.(map[string]any)
-			if err := resolveScriptEntry(entry, "script", dir, file, "triggers."+name+".when.scan."+strconv.Itoa(i)+".script", nil); err != nil {
+	if err := walkMap(mapAt(m, "workflows"), func(name string, entry map[string]any) error {
+		for _, field := range []string{"on_start", "on_step_completed"} {
+			if err := resolveScriptEntry(entry, field, dir, file, "workflows."+name+"."+field, sources); err != nil {
 				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	return nil
+	if err := walkMap(mapAt(m, "triggers"), func(name string, entry map[string]any) error {
+		if err := resolveScriptEntry(entry, "handler", dir, file, "triggers."+name+".handler", sources); err != nil {
+			return err
+		}
+		return walkSlice(sliceAt(entry, "when", "scan"), func(i int, sig map[string]any) error {
+			return resolveScriptEntry(sig, "script", dir, file, "triggers."+name+".when.scan."+strconv.Itoa(i)+".script", nil)
+		})
+	}); err != nil {
+		return err
+	}
+	// Hooks are an appended list: their sources are not keyed by name.
+	return walkSlice(sliceAt(m, "hooks"), func(i int, entry map[string]any) error {
+		return resolveScriptEntry(entry, "handler", dir, file, "hooks."+strconv.Itoa(i)+".handler", nil)
+	})
 }
 
 func resolveScriptEntry(entry map[string]any, field, dir, file, key string, sources map[string][]string) error {

@@ -8,6 +8,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
 // ListSQL returns the List statement of spec on s, for plan tests.
@@ -16,15 +17,11 @@ func ListSQL(ctx context.Context, s *Store, spec store.CollectionSpec, f store.R
 	if err != nil {
 		return "", nil, err
 	}
-	q, err := col.(*collection).listQuery(f)
-	if err != nil {
-		return "", nil, err
-	}
-	return q.ToPgsql()
+	return ticketstore.CollectionListSQL(col, f)
 }
 
-// QuoteLit is quoteLit, for tests.
-var QuoteLit = quoteLit
+// QuoteLit is ticketstore.QuoteLit, for tests.
+var QuoteLit = ticketstore.QuoteLit
 
 // MigrateDownTo rolls db back to version, for migration tests.
 func MigrateDownTo(ctx context.Context, db *sql.DB, version int64) error {
@@ -47,14 +44,5 @@ func ClaimSQL(ctx context.Context, s *Store, spec store.CollectionSpec, f store.
 	if err != nil {
 		return nil, nil, err
 	}
-	var texts []string
-	var args [][]any
-	for _, g := range claimFilters(f) {
-		q, a, err := col.(*collection).claimQuery(g, s.Now())
-		if err != nil {
-			return nil, nil, err
-		}
-		texts, args = append(texts, q), append(args, a)
-	}
-	return texts, args, nil
+	return ticketstore.CollectionClaimSQL(col, f, s.Now())
 }

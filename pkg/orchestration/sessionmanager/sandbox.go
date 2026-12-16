@@ -91,7 +91,7 @@ func (c *Manager) checkMappedAccess(spec host.Spec, slot *int, pool string) erro
 
 // slotStore reads the slots of open sessions from the store. It
 // implements session.SlotSource.
-type slotStore struct{ store Tickets }
+type slotStore struct{ store store.Store }
 
 // UsedSlots is the slots of pool's open sessions.
 func (s slotStore) UsedSlots(ctx context.Context, pool string) (map[int]bool, error) {

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -134,7 +133,7 @@ func (a *A2A) event(ctx context.Context, ev rpc.Event) {
 		if ev.Status == domain.StatusClosed {
 			return
 		}
-		r, err := a.ctl.Show(ctx, ev.ID)
+		r, err := rpc.Call[rpc.ShowResult](ctx, a.ctl, rpc.MethodTicketShow, rpc.IDParams{ID: ev.ID})
 		if err != nil {
 			a.log.WarnContext(ctx, "a2a: show", "ticket", ev.ID, "err", err)
 			return
@@ -147,7 +146,7 @@ func (a *A2A) event(ctx context.Context, ev rpc.Event) {
 // routes, resuming from meta.gateway after a restart.
 func (a *A2A) Resync(ctx context.Context) {
 	for _, st := range []domain.Status{domain.StatusOpen, domain.StatusInProgress} {
-		ts, err := a.ctl.List(ctx, rpc.ListParams{Label: EscalationLabel, Status: st})
+		ts, err := rpc.Call[[]domain.Ticket](ctx, a.ctl, rpc.MethodTicketList, rpc.ListParams{Label: EscalationLabel, Status: st})
 		if err != nil {
 			a.log.WarnContext(ctx, "a2a: list escalations", "err", err)
 			return
@@ -196,23 +195,12 @@ func (a *A2A) start(ctx context.Context, t domain.Ticket) {
 
 // chatCause is meta.escalation.cause, the escalation kind.
 func chatCause(t domain.Ticket) string {
-	var c struct {
-		Cause string `json:"cause"`
-	}
-	if raw, ok := ticketMeta(t)["escalation"]; ok {
-		_ = json.Unmarshal(raw, &c)
-	}
-	return c.Cause
+	return domain.MetaString(t.Meta, domain.MetaEscalation, "cause")
 }
 
 // metaEscalationAny is meta.gateway even without a chat thread.
 func metaEscalationAny(t domain.Ticket) (Escalation, bool) {
-	var e Escalation
-	raw, ok := ticketMeta(t)[MetaPack]
-	if !ok || json.Unmarshal(raw, &e) != nil {
-		return e, false
-	}
-	return e, true
+	return domain.DecodeMeta[Escalation](t.Meta, MetaPack)
 }
 
 // a2aConv is one escalation's conversation with the peer.
@@ -415,7 +403,7 @@ func (c *a2aConv) handle(ctx context.Context, r a2aReply) {
 	if pool == "" {
 		pool = c.a.cfg.Pool
 	}
-	if _, err := c.a.ctl.Send(ctx, rpc.SessionSendParams{Pool: pool, Key: c.chat.Key, Text: text}); err != nil {
+	if err := c.a.ctl.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{Pool: pool, Key: c.chat.Key, Text: text}, nil); err != nil {
 		c.a.log.WarnContext(ctx, "a2a: session send", "ticket", c.ticket.ID, "err", err)
 	}
 	if r.Task != nil && c.st.State == A2ACompleted {
@@ -473,7 +461,7 @@ func (c *a2aConv) stop(ctx context.Context, comment string) {
 }
 
 func (c *a2aConv) comment(ctx context.Context, body string) {
-	if err := c.a.ctl.Comment(ctx, rpc.CommentParams{ID: c.ticket.ID, Body: body}); err != nil {
+	if err := c.a.ctl.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{ID: c.ticket.ID, Body: body}, nil); err != nil {
 		c.a.log.WarnContext(ctx, "a2a: comment", "ticket", c.ticket.ID, "err", err)
 	}
 }

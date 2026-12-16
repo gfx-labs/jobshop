@@ -355,6 +355,50 @@ func (c *Client) Raw(ctx context.Context, body []byte) ([]byte, error) {
 	return out, nil
 }
 
+// nodes decodes a GraphQL { nodes: [...] } connection field.
+type nodes[T any] struct {
+	Nodes []T `json:"nodes"`
+}
+
+// mutate runs a GraphQL mutation whose data holds one { success } payload.
+func (c *Client) mutate(ctx context.Context, query string, vars map[string]any, failMsg string) error {
+	var raw map[string]struct {
+		Success bool `json:"success"`
+	}
+	if err := c.GraphQL(ctx, query, vars, &raw); err != nil {
+		return err
+	}
+	if failMsg != "" {
+		if len(raw) == 0 {
+			return errors.New("linear: " + failMsg)
+		}
+		for _, p := range raw {
+			if !p.Success {
+				return errors.New("linear: " + failMsg)
+			}
+		}
+	}
+	return nil
+}
+
+// queryIssue runs an issue(id: ...) query and fails with not found when null.
+func queryIssue[T any](ctx context.Context, c *Client, query, key string, vars map[string]any) (T, error) {
+	var zero T
+	var r struct {
+		Issue *T `json:"issue"`
+	}
+	if vars == nil {
+		vars = map[string]any{"id": key}
+	}
+	if err := c.GraphQL(ctx, query, vars, &r); err != nil {
+		return zero, err
+	}
+	if r.Issue == nil {
+		return zero, fmt.Errorf("linear: issue %s not found", key)
+	}
+	return *r.Issue, nil
+}
+
 const issueQuery = `query($id: String!) { issue(id: $id) {
   id identifier title description url
   state { id name type }
@@ -364,21 +408,17 @@ const issueQuery = `query($id: String!) { issue(id: $id) {
 
 // GetIssue reads an issue by key (ENG-123) with its comments, oldest first.
 func (c *Client) GetIssue(ctx context.Context, key string) (Issue, error) {
-	var r struct {
-		Issue *struct {
-			Issue
-			Comments commentNodes `json:"comments"`
-		} `json:"issue"`
+	type issueResp struct {
+		Issue
+		Comments commentNodes `json:"comments"`
 	}
-	if err := c.GraphQL(ctx, issueQuery, map[string]any{"id": key}, &r); err != nil {
+	got, err := queryIssue[issueResp](ctx, c, issueQuery, key, nil)
+	if err != nil {
 		return Issue{}, err
 	}
-	if r.Issue == nil {
-		return Issue{}, fmt.Errorf("linear: issue %s not found", key)
-	}
-	is := r.Issue.Issue
-	if len(r.Issue.Comments.Nodes) > 0 {
-		is.Comments = r.Issue.Comments.list()
+	is := got.Issue
+	if len(got.Comments.Nodes) > 0 {
+		is.Comments = got.Comments.list()
 	}
 	return is, nil
 }
@@ -391,18 +431,7 @@ func (c *Client) AddComment(ctx context.Context, key, body string) error {
 	if err != nil {
 		return err
 	}
-	var r struct {
-		CommentCreate struct {
-			Success bool `json:"success"`
-		} `json:"commentCreate"`
-	}
-	if err := c.GraphQL(ctx, commentMutation, map[string]any{"input": map[string]any{"issueId": is.ID, "body": body}}, &r); err != nil {
-		return err
-	}
-	if !r.CommentCreate.Success {
-		return errors.New("linear: comment not created")
-	}
-	return nil
+	return c.mutate(ctx, commentMutation, map[string]any{"input": map[string]any{"issueId": is.ID, "body": body}}, "comment not created")
 }
 
 // CanceledState is the name of the first canceled-type state of the
@@ -448,16 +477,8 @@ func (c *Client) SetState(ctx context.Context, key, name string) (State, error) 
 	if st == nil {
 		return State{}, fmt.Errorf("linear: team %s has no state %q (states: %s)", is.Team.Key, name, strings.Join(names, ", "))
 	}
-	var ur struct {
-		IssueUpdate struct {
-			Success bool `json:"success"`
-		} `json:"issueUpdate"`
-	}
-	if err := c.GraphQL(ctx, updateMutation, map[string]any{"id": is.ID, "input": map[string]any{"stateId": st.ID}}, &ur); err != nil {
+	if err := c.mutate(ctx, updateMutation, map[string]any{"id": is.ID, "input": map[string]any{"stateId": st.ID}}, "state not updated"); err != nil {
 		return State{}, err
-	}
-	if !ur.IssueUpdate.Success {
-		return State{}, errors.New("linear: state not updated")
 	}
 	return *st, nil
 }
@@ -605,12 +626,10 @@ func (c *Client) AddLabel(ctx context.Context, key, name string) error {
 		return err
 	}
 	var lr struct {
-		IssueLabels struct {
-			Nodes []struct {
-				ID   string  `json:"id"`
-				Team *TeamID `json:"team"`
-			} `json:"nodes"`
-		} `json:"issueLabels"`
+		IssueLabels nodes[struct {
+			ID   string  `json:"id"`
+			Team *TeamID `json:"team"`
+		}] `json:"issueLabels"`
 	}
 	if err := c.GraphQL(ctx, labelsQuery, map[string]any{"name": name}, &lr); err != nil {
 		return err
@@ -637,18 +656,7 @@ func (c *Client) AddLabel(ctx context.Context, key, name string) error {
 		}
 		id = cr.IssueLabelCreate.IssueLabel.ID
 	}
-	var ar struct {
-		IssueAddLabel struct {
-			Success bool `json:"success"`
-		} `json:"issueAddLabel"`
-	}
-	if err := c.GraphQL(ctx, addLabelMutation, map[string]any{"id": is.ID, "labelId": id}, &ar); err != nil {
-		return err
-	}
-	if !ar.IssueAddLabel.Success {
-		return errors.New("linear: label not added")
-	}
-	return nil
+	return c.mutate(ctx, addLabelMutation, map[string]any{"id": is.ID, "labelId": id}, "label not added")
 }
 
 const removeLabelMutation = `mutation($id: String!, $labelId: String!) { issueRemoveLabel(id: $id, labelId: $labelId) { success } }`
@@ -658,34 +666,20 @@ const issueLabelsQuery = `query($id: String!) { issue(id: $id) { id labels { nod
 // RemoveLabel takes the label named name (case-insensitive) off the
 // issue. A label the issue does not have is not an error.
 func (c *Client) RemoveLabel(ctx context.Context, key, name string) error {
-	var r struct {
-		Issue *struct {
-			ID     string `json:"id"`
-			Labels struct {
-				Nodes []Entry `json:"nodes"`
-			} `json:"labels"`
-		} `json:"issue"`
+	type issueLabels struct {
+		ID     string       `json:"id"`
+		Labels nodes[Entry] `json:"labels"`
 	}
-	if err := c.GraphQL(ctx, issueLabelsQuery, map[string]any{"id": key}, &r); err != nil {
+	is, err := queryIssue[issueLabels](ctx, c, issueLabelsQuery, key, nil)
+	if err != nil {
 		return err
 	}
-	if r.Issue == nil {
-		return fmt.Errorf("linear: issue %s not found", key)
-	}
-	for _, l := range r.Issue.Labels.Nodes {
+	for _, l := range is.Labels.Nodes {
 		if !strings.EqualFold(l.Name, name) {
 			continue
 		}
-		var rr struct {
-			IssueRemoveLabel struct {
-				Success bool `json:"success"`
-			} `json:"issueRemoveLabel"`
-		}
-		if err := c.GraphQL(ctx, removeLabelMutation, map[string]any{"id": r.Issue.ID, "labelId": l.ID}, &rr); err != nil {
+		if err := c.mutate(ctx, removeLabelMutation, map[string]any{"id": is.ID, "labelId": l.ID}, "label not removed"); err != nil {
 			return err
-		}
-		if !rr.IssueRemoveLabel.Success {
-			return errors.New("linear: label not removed")
 		}
 	}
 	return nil
@@ -701,16 +695,8 @@ const issueTitleQuery = `query IssueTitle($id: String!) { issue(id: $id) { title
 // IssueTitle reads only the issue's title (cosmetic uses, such as a run
 // title), not its comments.
 func (c *Client) IssueTitle(ctx context.Context, key string) (string, error) {
-	var r struct {
-		Issue *struct {
-			Title string `json:"title"`
-		} `json:"issue"`
-	}
-	if err := c.GraphQL(ctx, issueTitleQuery, map[string]any{"id": key}, &r); err != nil {
-		return "", err
-	}
-	if r.Issue == nil {
-		return "", fmt.Errorf("linear: issue %s not found", key)
-	}
-	return r.Issue.Title, nil
+	is, err := queryIssue[struct {
+		Title string `json:"title"`
+	}](ctx, c, issueTitleQuery, key, nil)
+	return is.Title, err
 }

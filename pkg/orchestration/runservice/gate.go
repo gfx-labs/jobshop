@@ -10,16 +10,13 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
 // Gate records and evaluates memory edits against run history.
 type Gate struct {
-	Store interface {
-		knowledge.StepStore
-		Get(context.Context, string) (domain.Ticket, error)
-		Children(context.Context, string) ([]domain.Ticket, error)
-	}
+	Store       store.Store
 	Now         func() time.Time
 	RestoreEdit func(context.Context, domain.MemoryEdit) error
 }
@@ -66,7 +63,7 @@ func (c *Gate) EditPools(ctx context.Context, ls []domain.Learning) []string {
 			continue
 		}
 		if t.Kind == domain.KindRun {
-			if steps, err := c.Store.Children(ctx, t.ID); err == nil {
+			if steps, err := store.Children(ctx, c.Store, t.ID); err == nil {
 				for _, s := range steps {
 					add(s.Pool)
 				}

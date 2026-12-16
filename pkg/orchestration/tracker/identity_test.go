@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/tracker"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -76,18 +75,18 @@ func TestIdentityToken(t *testing.T) {
 	}
 	ctx := t.Context()
 
-	dev := tracker.Caller{Actor: "s1", Project: "js", Pool: "dev"}
+	dev := rpc.Whoami{Actor: "s1", Project: "js", Pool: "dev"}
 	r, err := h.svc.IdentityToken(ctx, dev, rpc.IdentityParams{Target: "gfx-labs/jobshop"})
 	require.NoError(t, err)
 	assert.Equal(t, rpc.IdentityTokenResult{Identity: "elee", Kind: config.IdentityGitHubApp, Token: "ghs-11", Expires: exp}, r)
 
 	for _, tc := range []struct {
-		sc     tracker.Caller
+		sc     rpc.Whoami
 		target string
 	}{
 		{dev, "acme/site"},
 		{dev, "ENG"},
-		{tracker.Caller{Actor: "s2", Project: "other"}, "gfx-labs/jobshop"},
+		{rpc.Whoami{Actor: "s2", Project: "other"}, "gfx-labs/jobshop"},
 		{dev, "someone/else"},
 	} {
 		_, err := h.svc.IdentityToken(ctx, tc.sc, rpc.IdentityParams{Target: tc.target})
@@ -96,7 +95,7 @@ func TestIdentityToken(t *testing.T) {
 		assert.Contains(t, err.Error(), "no identity covers "+tc.target)
 	}
 
-	lin := tracker.Caller{Actor: "s3", Project: "js", Pool: "linear"}
+	lin := rpc.Whoami{Actor: "s3", Project: "js", Pool: "linear"}
 	r, err = h.svc.IdentityToken(ctx, lin, rpc.IdentityParams{Target: "ENG"})
 	require.NoError(t, err)
 	assert.Equal(t, "lin_api_1", r.(rpc.IdentityTokenResult).Token)
@@ -159,7 +158,7 @@ identities:
 	res := r.(rpc.IdentityCheckResult)
 	assert.Equal(t, "elee-agent", res.Viewer)
 	assert.Equal(t, config.IdentityLinearApp, res.Kind)
-	_, err = h.svc.IdentityToken(t.Context(), tracker.Caller{Admin: true, Actor: "admin"}, rpc.IdentityParams{Target: "ENG"})
+	_, err = h.svc.IdentityToken(t.Context(), rpc.Whoami{Admin: true, Actor: "admin"}, rpc.IdentityParams{Target: "ENG"})
 	require.NoError(t, err)
 	assert.NotContains(t, logs.String(), "oauth-tok-1", "the token is never logged")
 
@@ -187,7 +186,7 @@ func TestIdentityTokenStaleRoutesToRenew(t *testing.T) {
 		renewed = append(renewed, name+":"+stale)
 		return rpc.IdentityTokenResult{Token: name + "-fresh"}, nil
 	}
-	sc := tracker.Caller{Actor: "js-s-1", Project: "js"}
+	sc := rpc.Whoami{Actor: "js-s-1", Project: "js"}
 
 	r, err := h.svc.IdentityToken(t.Context(), sc, rpc.IdentityParams{Target: "ENG", Stale: "old-tok"})
 	require.NoError(t, err)

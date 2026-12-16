@@ -358,7 +358,7 @@ func (c *Manager) NewSession(ctx context.Context, cfg *config.Config, actor, pro
 			title += " for " + repo
 		}
 	}
-	t, err := c.Store.Create(ctx, actor, store.NewTicket{
+	t, err := store.Create(ctx, c.Store, actor, store.NewTicket{
 		Project: project, Kind: domain.KindSession, Title: title, Pool: pool, Fields: fields,
 	})
 
