@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -156,39 +157,61 @@ func (f *a2aCtl) Events(ctx context.Context, _ rpc.EventsSubscribeParams, fn fun
 	return rpc.EventsSubscribeResult{}, nil
 }
 
-func (f *a2aCtl) List(_ context.Context, p rpc.ListParams) ([]domain.Ticket, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []domain.Ticket
-	for _, t := range f.ticket {
-		if slices.Contains(t.Labels, p.Label) && (p.Status == "" || t.Status == p.Status) {
-			out = append(out, t)
+func (f *a2aCtl) Call(_ context.Context, method string, params, out any) error {
+	switch method {
+	case rpc.MethodTicketList:
+		p := params.(rpc.ListParams)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var list []domain.Ticket
+		for _, t := range f.ticket {
+			if slices.Contains(t.Labels, p.Label) && (p.Status == "" || t.Status == p.Status) {
+				list = append(list, t)
+			}
 		}
+		*out.(*[]domain.Ticket) = list
+		return nil
+	case rpc.MethodTicketShow:
+		id := params.(rpc.IDParams).ID
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		t, ok := f.ticket[id]
+		if !ok {
+			return domain.ErrNotFound
+		}
+		*out.(*rpc.ShowResult) = rpc.ShowResult{Ticket: t}
+		return nil
+	case rpc.MethodTicketUpdate:
+		p := params.(rpc.UpdateParams)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		t := f.ticket[p.ID]
+		if p.IfRevision != 0 && p.IfRevision != t.Revision {
+			return domain.ErrConflict
+		}
+		t.Meta = p.Meta
+		t.Revision++
+		f.ticket[p.ID] = t
+		*out.(*domain.Ticket) = t
+		return nil
+	case rpc.MethodSessionSend:
+		// Record without echoing: the peer's reply is the test's subject.
+		p := params.(rpc.SessionSendParams)
+		f.mu.Lock()
+		f.sends = append(f.sends, p)
+		f.mu.Unlock()
+		if out != nil {
+			*out.(*rpc.SessionSendResult) = rpc.SessionSendResult{Session: "s-" + p.Key}
+		}
+		return nil
+	case rpc.MethodCommentAdd:
+		p := params.(rpc.CommentParams)
+		f.cmu.Lock()
+		f.comments = append(f.comments, p.Body)
+		f.cmu.Unlock()
+		return nil
 	}
-	return out, nil
-}
-
-func (f *a2aCtl) Show(_ context.Context, id string) (rpc.ShowResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	t, ok := f.ticket[id]
-	if !ok {
-		return rpc.ShowResult{}, domain.ErrNotFound
-	}
-	return rpc.ShowResult{Ticket: t}, nil
-}
-
-func (f *a2aCtl) Update(_ context.Context, p rpc.UpdateParams) (domain.Ticket, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	t := f.ticket[p.ID]
-	if p.IfRevision != 0 && p.IfRevision != t.Revision {
-		return t, domain.ErrConflict
-	}
-	t.Meta = p.Meta
-	t.Revision++
-	f.ticket[p.ID] = t
-	return t, nil
+	return fmt.Errorf("unexpected method %s", method)
 }
 
 func (f *a2aCtl) Subscribe(ctx context.Context, _ rpc.SessionSubscribeParams, fn func(rpc.SessionEvent)) (rpc.SessionSubscribeResult, error) {
@@ -208,25 +231,10 @@ func (f *a2aCtl) sent() []rpc.SessionSendParams {
 	return append([]rpc.SessionSendParams(nil), f.sends...)
 }
 
-func (f *a2aCtl) Comment(_ context.Context, p rpc.CommentParams) error {
-	f.cmu.Lock()
-	defer f.cmu.Unlock()
-	f.comments = append(f.comments, p.Body)
-	return nil
-}
-
 func (f *a2aCtl) got() []string {
 	f.cmu.Lock()
 	defer f.cmu.Unlock()
 	return append([]string(nil), f.comments...)
-}
-
-// Send records without echoing: the peer's reply is the test's subject.
-func (f *a2aCtl) Send(_ context.Context, p rpc.SessionSendParams) (rpc.SessionSendResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sends = append(f.sends, p)
-	return rpc.SessionSendResult{Session: "s-" + p.Key}, nil
 }
 
 // turn emits one escalation session turn with journal seqs.

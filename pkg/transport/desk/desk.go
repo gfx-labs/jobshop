@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -31,11 +32,7 @@ import (
 )
 
 // Controller is the part of the admin API Desk reads.
-type Controller interface {
-	Call(ctx context.Context, method string, params, out any) error
-	Events(ctx context.Context, p rpc.EventsSubscribeParams, fn func(rpc.Event)) (rpc.EventsSubscribeResult, error)
-	Subscribe(ctx context.Context, p rpc.SessionSubscribeParams, fn func(rpc.SessionEvent)) (rpc.SessionSubscribeResult, error)
-}
+type Controller = rpc.Caller
 
 // Config is one Desk server.
 type Config struct {
@@ -295,12 +292,12 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/push/unsubscribe", s.json(s.pushUnsubscribe))
 	}
 	mux.HandleFunc("GET /api/overview", s.json(s.overview))
-	mux.HandleFunc("GET /api/status", s.json(s.status))
+	mux.HandleFunc("GET /api/status", proxyGET[rpc.StatusSummary](s, rpc.MethodStatusSummary))
 	mux.HandleFunc("GET /api/live", s.live)
 	mux.HandleFunc("GET /api/trace/{ref}", s.json(s.traceView))
 	mux.HandleFunc("GET /api/system", s.json(s.systemView))
 	mux.HandleFunc("GET /api/improvements", s.json(s.improvements))
-	mux.HandleFunc("POST /api/attention/answer", s.json(s.attentionAnswer))
+	mux.HandleFunc("POST /api/attention/answer", proxyPOST[rpc.AttentionAnswerParams, rpc.AttentionChatResult](s, rpc.MethodAttentionAnswer))
 	mux.HandleFunc("POST /api/chat/manage", s.json(s.chatManage))
 	mux.HandleFunc("GET /api/focus", s.json(s.focusGet))
 	mux.HandleFunc("POST /api/focus", s.json(s.focusSet))
@@ -405,6 +402,9 @@ func (s *Server) json(fn func(*http.Request) (any, error)) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		if err != nil {
+			if errors.Is(err, rpc.ErrForbidden) && !errors.Is(err, errForbidden) {
+				err = fmt.Errorf("%w: %w", errForbidden, err)
+			}
 			code := http.StatusBadGateway
 			switch {
 			case errors.Is(err, domain.ErrNotFound):
@@ -423,6 +423,40 @@ func (s *Server) json(fn func(*http.Request) (any, error)) http.HandlerFunc {
 		}
 		_ = json.NewEncoder(w).Encode(v)
 	}
+}
+
+// proxyGET forwards a GET request to an empty-params RPC method.
+func proxyGET[Res any](s *Server, method string) http.HandlerFunc {
+	return s.json(func(r *http.Request) (any, error) {
+		return rpc.Call[Res](r.Context(), s.ctl, method, struct{}{})
+	})
+}
+
+// proxyPOST decodes Req from the body and forwards it to an RPC method.
+func proxyPOST[Req, Res any](s *Server, method string) http.HandlerFunc {
+	return s.json(func(r *http.Request) (any, error) {
+		var req Req
+		if err := s.decode(r, &req); err != nil {
+			return nil, err
+		}
+		return rpc.Call[Res](r.Context(), s.ctl, method, req)
+	})
+}
+
+// writeJSONFile writes v as indented JSON atomically, readable only by its owner.
+func writeJSONFile(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // Whoami is GET /api/whoami.
@@ -457,8 +491,8 @@ type AttentionItem struct {
 // items of its own, so a tool that reports through a needs-human ticket
 // shows here, in the CLI and in digests alike.
 func (s *Server) attention(r *http.Request) (any, error) {
-	var res rpc.AttentionResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodAttention, struct{}{}, &res); err != nil {
+	res, err := rpc.Call[rpc.AttentionResult](r.Context(), s.ctl, rpc.MethodAttention, struct{}{})
+	if err != nil {
 		return nil, err
 	}
 	out := make([]AttentionItem, 0, len(res.Items))
@@ -488,8 +522,8 @@ func (s *Server) holders(ctx context.Context, ids []string) map[string]rpc.Holde
 	for _, id := range ids {
 		out[id] = rpc.HolderInfo{ID: id}
 	}
-	var list []rpc.SessionInfo
-	if err := s.ctl.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{}, &list); err != nil {
+	list, err := rpc.Call[[]rpc.SessionInfo](ctx, s.ctl, rpc.MethodSessionList, rpc.SessionListParams{})
+	if err != nil {
 		return out
 	}
 	return rpc.FillHolders(out, list)
@@ -520,21 +554,19 @@ func (s *Server) ticketView(r *http.Request, extra []string) (any, error) {
 		return nil, err
 	}
 	if inspect := r.URL.Query().Get("inspect"); inspect != "" && inspect != id {
-		var shown rpc.ShowResult
-		if err := s.ctl.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: inspect}, &shown); err != nil {
+		shown, err := rpc.Call[rpc.ShowResult](ctx, s.ctl, rpc.MethodTicketShow, rpc.IDParams{ID: inspect})
+		if err != nil {
 			return nil, err
 		}
 		v.Inspected = &shown.Ticket
 		v.Inspection = &shown
 	}
 	if v.Ticket.Kind == domain.KindRun {
-		var run rpc.RunResult
-		if err := s.ctl.Call(ctx, rpc.MethodRunShow, rpc.IDParams{ID: id}, &run); err == nil {
+		if run, err := rpc.Call[rpc.RunResult](ctx, s.ctl, rpc.MethodRunShow, rpc.IDParams{ID: id}); err == nil {
 			v.Run = &run
 		}
 	}
-	var tr rpc.TraceNode
-	if err := s.ctl.Call(ctx, rpc.MethodTicketTrace, rpc.TraceParams{ID: id, Depth: 3}, &tr); err == nil {
+	if tr, err := rpc.Call[rpc.TraceNode](ctx, s.ctl, rpc.MethodTicketTrace, rpc.TraceParams{ID: id, Depth: 3}); err == nil {
 		v.Trace = &tr
 	}
 	ids := slices.Clone(extra)

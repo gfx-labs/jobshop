@@ -17,7 +17,7 @@ type DrainParams struct {
 
 // PoolParams names one pool.
 type PoolParams struct {
-	Pool string `json:"pool"`
+	Pool string `json:"pool" arg:"" help:"Pool name."`
 }
 
 // PoolStatusResult lists pools that start no sessions: Quarantined until
@@ -49,13 +49,13 @@ type PoolOutage struct {
 // PoolListParams filters pool.list. Every Label must match: a pool label
 // exactly, or k=v for the label k:v (JOB-81). Empty lists every pool.
 type PoolListParams struct {
-	Label []string `json:"label,omitempty"`
+	Label []string `json:"label,omitempty" short:"l" help:"Only pools with this label: a label, or k=v for k:v. Repeat to require several."`
 }
 
 // PoolShowParams names the pool whose merged sandbox and isolation to
 // explain.
 type PoolShowParams struct {
-	Pool string `json:"pool"`
+	Pool string `json:"pool" arg:"" help:"Pool name."`
 }
 
 // PoolShowResult is a pool with its merged sandbox and isolation, each
@@ -124,28 +124,28 @@ type TriggerInfo struct {
 // RunStartParams starts a workflow run. Key, when set, dedups: an open run
 // of the same workflow and key is returned instead of a new one.
 type RunStartParams struct {
-	Inputs   map[string]any    `json:"inputs,omitempty"`
-	Workflow string            `json:"workflow"`
-	Vars     map[string]string `json:"vars,omitempty"`
-	Key      string            `json:"key,omitempty"`
-	Project  string            `json:"project,omitempty"`
+	Inputs   map[string]any    `json:"inputs,omitempty" kong:"-"`
+	Workflow string            `json:"workflow" arg:"" help:"Workflow name from the config."`
+	Vars     map[string]string `json:"vars,omitempty" name:"var" short:"v" help:"Workflow var, k=v (repeatable)."`
+	Key      string            `json:"key,omitempty" short:"k" help:"Dedup key: returns the open run with this workflow and key instead of starting another."`
+	Project  string            `json:"project,omitempty" help:"Project (default: the first step's pool project)."`
 	// Title is the run's title. Empty: the title of the run's issue or PR
 	// when the workflow has one, else "Run <workflow> <key>" (JOB-133).
-	Title string `json:"title,omitempty"`
+	Title string `json:"title,omitempty" help:"Run title (default: the title of the run's issue or PR, else the workflow and key)."`
 	// After lists tickets (often other runs) the first step waits on. The
 	// edges are created with the steps, so no step is claimable before
 	// them (#149). A repeated start with a key adds no edges.
-	After []string `json:"after,omitempty"`
+	After []string `json:"after,omitempty" help:"Ticket or run id the first step waits on (repeatable); the edge is created with the run."`
 	// Force skips the intake gate a workflow with a Linear issue var runs
 	// first (`linear eligible`, JOB-69).
-	Force bool `json:"force,omitempty"`
+	Force bool `json:"force,omitempty" help:"Skip the intake gate: start a Linear issue's run even when linear eligible refuses it."`
 }
 
 // RunCancelParams cancels a run. Reason, when set, is added as a comment on
 // the run before it is cancelled (JOB-201).
 type RunCancelParams struct {
-	ID     string `json:"id,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	ID     string `json:"id,omitempty" arg:"" help:"Run id."`
+	Reason string `json:"reason,omitempty" short:"r" help:"Why the run is cancelled: added as a comment on the run before it is cancelled."`
 }
 
 // PRState values of RunResult.PRState.
@@ -173,11 +173,11 @@ type RunResult struct {
 // Order holds "a>b" or "a>b>c" chains: b's first step waits on a's last.
 // A repeated start with the same key returns the open batch.
 type BatchStartParams struct {
-	Key      string   `json:"key"`
-	Issues   []string `json:"issues"`
-	Order    []string `json:"order,omitempty"`
-	Workflow string   `json:"workflow,omitempty"` // default pr-work
-	Project  string   `json:"project,omitempty"`
+	Key      string   `json:"key" short:"k" required:"" help:"Batch key: returns the open batch with this key instead of starting another."`
+	Issues   []string `json:"issues" required:"" sep:"," help:"Issue numbers, comma separated (122,123,125)."`
+	Order    []string `json:"order,omitempty" help:"Order chain a>b>c: b's first step waits on a's last (repeatable)."`
+	Workflow string   `json:"workflow,omitempty" help:"Workflow each member runs (default pr-work)."` // default pr-work
+	Project  string   `json:"project,omitempty" help:"Project (default: the workflow's)."`
 }
 
 // BatchResult is a batch ticket and its member runs in issue order.
@@ -195,18 +195,18 @@ type BatchResult struct {
 
 // BatchListParams selects open batches.
 type BatchListParams struct {
-	Project string `json:"project,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Project string `json:"project,omitempty" help:"Project."`
+	Limit   int    `json:"limit,omitempty" short:"n" help:"Max results (default 500)."`
 }
 
 // RunListParams selects runs. State is a domain.Run* value, or "open" for
 // runs that are neither done nor cancelled.
 type RunListParams struct {
-	Project  string `json:"project,omitempty"`
-	State    string `json:"state,omitempty"`
-	Workflow string `json:"workflow,omitempty"`
-	Key      string `json:"key,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	Project  string `json:"project,omitempty" help:"Project."`
+	State    string `json:"state,omitempty" short:"s" enum:",open,running,needs_human,done,cancelled" default:"" help:"Run state; open is running and needs_human."`
+	Workflow string `json:"workflow,omitempty" help:"Only runs of this workflow (exact name)."`
+	Key      string `json:"key,omitempty" help:"Only runs with this key (exact), closed ones included."`
+	Limit    int    `json:"limit,omitempty" short:"n" help:"Max results (default 500)."`
 }
 
 // RunResumeParams reopens a run's step (default: its first unfinished
@@ -214,9 +214,9 @@ type RunListParams struct {
 // the live callback manifest, for a run whose pin a deploy changed. It
 // needs the admin socket.
 type RunResumeParams struct {
-	ID    string `json:"id"`
-	Step  string `json:"step,omitempty"`
-	Repin bool   `json:"repin,omitempty"`
+	ID    string `json:"id" arg:"" help:"Run id."`
+	Step  string `json:"step,omitempty" help:"Step id to reopen (default: the first step not closed done)."`
+	Repin bool   `json:"repin,omitempty" help:"Move a callback workflow run to the live callback manifest first (admin socket): for 'hook manifest changed' after a deploy."`
 }
 
 // Resource slot methods (#407): a resource provider adds, removes and

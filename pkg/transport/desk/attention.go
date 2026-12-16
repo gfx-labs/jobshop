@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,18 +62,7 @@ func (f *attentionFile) update(fn func(*attentionState)) error {
 	defer f.mu.Unlock()
 	st := f.load()
 	fn(&st)
-	b, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
-		return err
-	}
-	tmp := f.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, f.path)
+	return writeJSONFile(f.path, st)
 }
 
 // attentionChat is POST /api/attention/chat {kind, id, title, why}: the
@@ -89,11 +77,7 @@ func (s *Server) attentionChat(r *http.Request) (any, error) {
 	if b.Kind == "" || b.ID == "" || strings.ContainsAny(b.Kind+b.ID, " \n") {
 		return nil, fmt.Errorf("%w: kind and id are required", errBadRequest)
 	}
-	var res rpc.AttentionChatResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodAttentionChat, b, &res); err != nil {
-		return nil, err
-	}
-	return AttentionChat{Kind: res.Kind, ID: res.ID, Key: res.Key, Session: res.Session, Pool: res.Pool, Started: res.Started}, nil
+	return rpc.Call[AttentionChat](r.Context(), s.ctl, rpc.MethodAttentionChat, b)
 }
 
 // SessionEvents is GET /api/session/<id>/events?before=<seq>&limit=<n>:
@@ -121,8 +105,8 @@ func (s *Server) sessionEvents(r *http.Request) (any, error) {
 	limit = min(limit, maxOlderFrames)
 	since := max(before-1-int64(limit), 0)
 	p := rpc.SessionJournalParams{ID: r.PathValue("id"), SinceSeq: since, Limit: int(before - 1 - since)}
-	var page rpc.SessionJournalResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodSessionJournal, p, &page); err != nil {
+	page, err := rpc.Call[rpc.SessionJournalResult](r.Context(), s.ctl, rpc.MethodSessionJournal, p)
+	if err != nil {
 		return nil, err
 	}
 	out := SessionEvents{Events: []rpc.SessionEvent{}, First: since + 1}

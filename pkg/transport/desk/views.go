@@ -10,16 +10,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-func (s *Server) attentionAnswer(r *http.Request) (any, error) {
-	var p rpc.AttentionAnswerParams
-	if err := s.decode(r, &p); err != nil {
-		return nil, err
-	}
-	var out rpc.AttentionChatResult
-	err := s.ctl.Call(r.Context(), rpc.MethodAttentionAnswer, p, &out)
-	return out, err
-}
-
 func (s *Server) chatManage(r *http.Request) (any, error) {
 	var p struct {
 		rpc.ChatManageParams
@@ -34,15 +24,13 @@ func (s *Server) chatManage(r *http.Request) (any, error) {
 	}
 	p.Context += context
 	p.Pool = s.cfg.ChatPool
-	var out rpc.SessionInfo
-	err = s.ctl.Call(r.Context(), rpc.MethodChatManage, p.ChatManageParams, &out)
-	return out, err
+	return rpc.Call[rpc.SessionInfo](r.Context(), s.ctl, rpc.MethodChatManage, p.ChatManageParams)
 }
 
 // overview keeps run details complete within an explicit, reported bound.
 func (s *Server) overview(r *http.Request) (any, error) {
-	var runs []domain.Ticket
-	if err := s.ctl.Call(r.Context(), rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindRun, Status: domain.StatusOpen, Limit: 101}, &runs); err != nil {
+	runs, err := rpc.Call[[]domain.Ticket](r.Context(), s.ctl, rpc.MethodTicketList, rpc.ListParams{Kind: domain.KindRun, Status: domain.StatusOpen, Limit: 101})
+	if err != nil {
 		return nil, err
 	}
 	out := struct {
@@ -50,8 +38,8 @@ func (s *Server) overview(r *http.Request) (any, error) {
 		Truncated bool            `json:"truncated"`
 	}{Runs: []rpc.RunResult{}, Truncated: len(runs) > 100}
 	for _, run := range runs[:min(len(runs), 100)] {
-		var rr rpc.RunResult
-		if err := s.ctl.Call(r.Context(), rpc.MethodRunShow, rpc.IDParams{ID: run.ID}, &rr); err != nil {
+		rr, err := rpc.Call[rpc.RunResult](r.Context(), s.ctl, rpc.MethodRunShow, rpc.IDParams{ID: run.ID})
+		if err != nil {
 			return nil, err
 		}
 		out.Runs = append(out.Runs, rr)
@@ -60,8 +48,8 @@ func (s *Server) overview(r *http.Request) (any, error) {
 }
 
 func (s *Server) traceView(r *http.Request) (any, error) {
-	var graph rpc.GraphResult
-	if err := s.ctl.Call(r.Context(), rpc.MethodTicketGraph, rpc.GraphParams{ID: r.PathValue("ref"), Limit: 2000}, &graph); err != nil {
+	graph, err := rpc.Call[rpc.GraphResult](r.Context(), s.ctl, rpc.MethodTicketGraph, rpc.GraphParams{ID: r.PathValue("ref"), Limit: 2000})
+	if err != nil {
 		return nil, err
 	}
 	// The graph is the whole one from its top ticket. The ticket that was

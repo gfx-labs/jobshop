@@ -30,9 +30,9 @@ func parse(t *testing.T, args ...string) *root {
 func TestRunStartParse(t *testing.T) {
 	r := parse(t, "run", "start", "pr-work", "--var", "issue=42", "-v", "x=y", "--key", "sha1")
 	assert.Equal(t, rpc.RunStartParams{Workflow: "pr-work", Vars: map[string]string{"issue": "42", "x": "y"}, Key: "sha1"},
-		r.Run.Start.params())
+		r.Run.Start.RunStartParams)
 	r = parse(t, "run", "resume", "js-1", "--step", "implement")
-	assert.Equal(t, rpc.RunResumeParams{ID: "js-1", Step: "implement"}, r.Run.Resume.params())
+	assert.Equal(t, rpc.RunResumeParams{ID: "js-1", Step: "implement"}, r.Run.Resume.RunResumeParams)
 	r = parse(t, "run", "list", "--state", "needs_human")
 	assert.Equal(t, "needs_human", r.Run.List.State)
 }
@@ -61,7 +61,7 @@ vars a=b issue=42
 func TestBatchStartParse(t *testing.T) {
 	r := parse(t, "batch", "start", "--key", "chat", "--issues", "122,123,125", "--order", "122>123>125", "--order", "122>125")
 	assert.Equal(t, rpc.BatchStartParams{Key: "chat", Issues: []string{"122", "123", "125"}, Order: []string{"122>123>125", "122>125"}},
-		r.Batch.Start.params())
+		r.Batch.Start.BatchStartParams)
 }
 
 func TestPrintBatch(t *testing.T) {

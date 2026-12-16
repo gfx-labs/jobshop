@@ -270,25 +270,21 @@ func (c configResolveCmd) Run(g *Globals) error {
 	if err != nil {
 		return err
 	}
-	var resolved map[string]any
-	if err := yaml.Unmarshal(b, &resolved); err != nil {
-		return err
-	}
-	delete(resolved, "pack")
-	if c.Format == "yaml" {
-		b, err := yaml.Marshal(resolved)
-		if err != nil {
-			return err
-		}
+	switch c.Format {
+	case "yaml":
 		_, err = stdout.Write(b)
 		return err
-	}
-	if c.Format != "json" {
+	case "json":
+		var resolved map[string]any
+		if err := yaml.Unmarshal(b, &resolved); err != nil {
+			return err
+		}
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(resolved)
+	default:
 		return fmt.Errorf("unsupported config output format %q", c.Format)
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(resolved)
 }
 
 type systemCmd struct {

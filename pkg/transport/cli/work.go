@@ -288,18 +288,13 @@ func parseWaitCond(s string, now time.Time) (domain.WaitCond, error) {
 	return cd, nil
 }
 
-type waitListCmd struct {
-	Project string `short:"p" help:"Project (admin; default all)."`
-}
+type waitListCmd rpc.WaitListParams
 
 func (c waitListCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodWaitList, rpc.WaitListParams(c), nil)
 }
 
-type waitClearCmd struct {
-	ID     string `arg:"" help:"Ticket id."`
-	Reason string `short:"r" help:"Why the wait is cleared."`
-}
+type waitClearCmd rpc.WaitClearParams
 
 func (c waitClearCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodWaitClear, rpc.WaitClearParams(c), nil)
@@ -390,10 +385,7 @@ func (c artifactShowCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodArtifactShow, rpc.IDParams(c), nil)
 }
 
-type artifactAckCmd struct {
-	ID   string `arg:"" help:"Artifact ticket id."`
-	Note string `short:"n" help:"Note, added as a comment."`
-}
+type artifactAckCmd rpc.ArtifactAckParams
 
 func (c artifactAckCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodArtifactAck, rpc.ArtifactAckParams(c), nil)

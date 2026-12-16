@@ -52,9 +52,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		}
 		readers := []section{
 			{"attention", func(r *http.Request) (any, error) {
-				var result rpc.AttentionResult
-				err := s.ctl.Call(r.Context(), rpc.MethodAttention, struct{}{}, &result)
-				return result, err
+				return rpc.Call[rpc.AttentionResult](r.Context(), s.ctl, rpc.MethodAttention, struct{}{})
 			}},
 			{"overview", s.overview},
 			{"system", s.systemView},

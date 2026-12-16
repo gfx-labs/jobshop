@@ -343,18 +343,17 @@ type poolCmd struct {
 }
 
 type poolShowCmd struct {
-	Pool    string `arg:"" help:"Pool name."`
-	Sandbox bool   `help:"Print the merged sandbox and isolation with the source of each entry."`
-	JSON    bool   `name:"json" help:"Print the result as JSON."`
+	rpc.PoolShowParams `embed:""`
+	Sandbox            bool `help:"Print the merged sandbox and isolation with the source of each entry."`
+	JSON               bool `name:"json" help:"Print the result as JSON."`
 }
 
 func (c poolShowCmd) Run(g *Globals) error {
-	p := rpc.PoolShowParams{Pool: c.Pool}
 	if c.JSON {
-		return g.call(rpc.MethodPoolShow, p, nil)
+		return g.call(rpc.MethodPoolShow, c.PoolShowParams, nil)
 	}
 	var res rpc.PoolShowResult
-	if err := g.call(rpc.MethodPoolShow, p, &res); err != nil {
+	if err := g.call(rpc.MethodPoolShow, c.PoolShowParams, &res); err != nil {
 		return err
 	}
 	fmt.Printf("pool %s: agent %s, project %s, labels %s\n", res.Pool, res.Agent, cmp.Or(res.Project, "-"), cmp.Or(strings.Join(res.Labels, " "), "-"))
@@ -396,17 +395,13 @@ func (c poolScaleCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodPoolScale, p, nil)
 }
 
-type poolListCmd struct {
-	Label []string `short:"l" help:"Only pools with this label: a label, or k=v for k:v. Repeat to require several."`
-}
+type poolListCmd rpc.PoolListParams
 
 func (c poolListCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodPoolList, rpc.PoolListParams(c), nil)
 }
 
-type poolUnquarantineCmd struct {
-	Pool string `arg:"" help:"Pool name."`
-}
+type poolUnquarantineCmd rpc.PoolParams
 
 func (c poolUnquarantineCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodPoolUnquarantine, rpc.PoolParams(c), nil)
@@ -448,9 +443,7 @@ type reportCmd struct {
 	Dropped  reportDroppedCmd  `cmd:"" help:"Report the work dropped and why (then close)."`
 }
 
-type reportIncidentsCmd struct {
-	Since time.Duration `default:"24h" help:"How far back to look. Log lines go back to the controller start at most."`
-}
+type reportIncidentsCmd rpc.IncidentsParams
 
 func (c reportIncidentsCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodReportIncidents, rpc.IncidentsParams(c), nil)
@@ -496,32 +489,19 @@ func (c reportNotesCmd) Run() error {
 
 func (attentionCmd) Run(g *Globals) error { return g.call(rpc.MethodAttention, nil, nil) }
 
-type activityCmd struct {
-	Since  time.Duration `help:"Only items newer than this, e.g. 1h."`
-	Source string        `enum:",github,linear" default:"" help:"github or linear."`
-	Repo   string        `help:"owner/name, or a Linear team key."`
-	Kind   string        `help:"push, pr, merge, review, review_comment, comment, issue, branch, release, ci, state, assignee."`
-	Actor  string        `help:"Login or Linear name."`
-	Bots   string        `enum:",all,humans,bots" default:"" help:"humans, bots or all (default)."`
-	Ticket string        `short:"t" help:"Only items linked to this run or ticket."`
-	Limit  int           `default:"50" help:"Most items to print, newest first."`
-}
+type activityCmd rpc.ActivityListParams
 
 func (c activityCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodActivityList, rpc.ActivityListParams(c), nil)
 }
 
-type guardCmd struct {
-	Action string `arg:"" help:"Action about to happen: push, pr-create, merge, comment, message, or any name a hook knows."`
-	Target string `help:"What it acts on, such as a PR url or branch."`
-	Detail string `help:"Free text for the hook, such as the message body."`
-}
+type guardCmd rpc.GuardParams
 
 // Run prints the answer and exits 0 only on allow, so an agent can write
 // `jobshop guard push --target x && git push`.
 func (c guardCmd) Run(g *Globals) error {
 	var r rpc.GuardResult
-	if err := g.call(rpc.MethodGuard, rpc.GuardParams{Action: c.Action, Target: c.Target, Detail: c.Detail}, &r); err != nil {
+	if err := g.call(rpc.MethodGuard, rpc.GuardParams(c), &r); err != nil {
 		return err
 	}
 	b, err := json.Marshal(r)
