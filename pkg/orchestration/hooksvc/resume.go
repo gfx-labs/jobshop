@@ -7,6 +7,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // ResumeHook restarts a run only after the engine checks external outcomes.
@@ -22,7 +23,7 @@ func (s *Service) ResumeHook(ctx context.Context, actor string, run domain.Ticke
 	if _, err := s.deps.SetRunState(ctx, actor, run, fields, domain.RunRunning, ""); err != nil {
 		return false, err
 	}
-	s.tickets.Comment(ctx, actor, run.ID, "Resumed automation invocation "+key+" with recorded completed calls.")
+	_, _ = store.AddComment(ctx, s.tickets, actor, run.ID, "Resumed automation invocation "+key+" with recorded completed calls.")
 	return true, nil
 }
 
@@ -108,7 +109,7 @@ func (s *Service) RepinRun(ctx context.Context, actor string, t domain.Ticket, f
 	if pin == old {
 		detail = pin + ", reference scope updated"
 	}
-	s.tickets.Comment(ctx, actor, t.ID, fmt.Sprintf("Repinned to the live callback manifest (%s) by %s.", detail, actor))
+	_, _ = store.AddComment(ctx, s.tickets, actor, t.ID, fmt.Sprintf("Repinned to the live callback manifest (%s) by %s.", detail, actor))
 	s.deps.Log.InfoContext(ctx, "run repinned", "run", t.ID, "workflow", f.Workflow, "by", actor)
 	return t, f, nil
 }

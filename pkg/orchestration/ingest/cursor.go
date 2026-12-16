@@ -31,7 +31,7 @@ func cursorKey(poller, repo, stream string) string { return poller + ":" + repo 
 const cursorTries = 10
 
 // GetPollCursor returns a poller's cursor, or Found false.
-func GetPollCursor(ctx context.Context, st PollStore, poller, repo, stream string) (store.PollCursor, error) {
+func GetPollCursor(ctx context.Context, st store.Store, poller, repo, stream string) (store.PollCursor, error) {
 	out := store.PollCursor{Poller: poller, Repo: repo, Stream: stream}
 	col, err := st.Collection(ctx, CursorSpec)
 	if err != nil {
@@ -56,7 +56,7 @@ func GetPollCursor(ctx context.Context, st PollStore, poller, repo, stream strin
 }
 
 // SetPollCursor stores a poller's cursor.
-func SetPollCursor(ctx context.Context, st PollStore, c store.PollCursor) error {
+func SetPollCursor(ctx context.Context, st store.Store, c store.PollCursor) error {
 	col, err := st.Collection(ctx, CursorSpec)
 	if err != nil {
 		return err

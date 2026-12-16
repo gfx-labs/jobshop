@@ -37,7 +37,7 @@ func (c *Service) CrashRelease(ctx context.Context, sessionID string) {
 
 // maybeQuarantine defers and labels the ticket before adding host diagnostics.
 func (c *Service) maybeQuarantine(ctx context.Context, id string) {
-	hist, err := c.d.Store.History(ctx, id)
+	hist, err := store.History(ctx, c.d.Store, id)
 	if err != nil {
 		return
 	}
@@ -53,7 +53,7 @@ func (c *Service) maybeQuarantine(ctx context.Context, id string) {
 		c.d.Log.ErrorContext(ctx, "quarantine", "ticket", id, "err", err)
 		return
 	}
-	if err := c.d.Store.AddLabel(ctx, id, scaleplan.QuarantineLabel); err != nil {
+	if err := store.AddLabel(ctx, c.d.Store, "controller", id, scaleplan.QuarantineLabel); err != nil {
 		c.d.Log.ErrorContext(ctx, "quarantine label", "ticket", id, "err", err)
 	}
 	reasons := make(map[string]string, len(crashes))
@@ -62,7 +62,7 @@ func (c *Service) maybeQuarantine(ctx context.Context, id string) {
 			reasons[session] = reason
 		}
 	}
-	c.d.Store.Comment(ctx, id, crashes.Comment(id, until, reasons))
+	_, _ = store.AddComment(ctx, c.d.Store, "controller", id, crashes.Comment(id, until, reasons))
 	c.d.Log.WarnContext(ctx, "quarantined ticket", "ticket", id, "sessions", crashes)
 }
 
@@ -134,7 +134,7 @@ func (c *Service) EnsurePoolEscalation(ctx context.Context, pool, reason string)
 		return
 	}
 	prio := 1
-	t, err := c.d.Store.CreateEscalation(ctx, store.NewTicket{
+	t, err := store.Create(ctx, c.d.Store, "controller", store.NewTicket{
 		Project: escalation.Project, Kind: domain.KindTask, Title: attention.ClipTitle(escalation.Title),
 		Body: escalation.Body, Priority: &prio, Pool: escalation.Pool, Labels: []string{"needs-human"}, Meta: escalation.Meta,
 	})

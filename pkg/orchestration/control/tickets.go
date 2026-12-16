@@ -8,7 +8,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/artifacts"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
@@ -24,7 +23,7 @@ func (c *Controller) tickets() *ticketservice.Service {
 
 func newTicketService(c *Controller) *ticketservice.Service {
 	return &ticketservice.Service{
-		Store: ticketStore{c}, Config: c.config, Root: c.root, Clock: c.clk(), Started: c.started,
+		Store: c.store, Config: c.config, Root: c.root, Clock: c.clk(), Started: c.started,
 		Log: c.log, Metrics: c.metrics, Queue: c.queue(),
 		GitHubApp: c.githubApp, LinearClient: c.linearClientIn, AskedHuman: c.askedHuman,
 		// Hooks and the tracker both depend on this service during construction.
@@ -40,32 +39,6 @@ func newTicketService(c *Controller) *ticketservice.Service {
 		AdmitActivity:  func(ctx context.Context, rows []rpc.ActivityItem) { c.activitySvc().Admit(ctx, rows) },
 		RecordRedacted: func(actor, what, target string) { c.tracker().RecordRedacted(actor, what, target) },
 	}
-}
-
-type ticketStore struct{ c *Controller }
-
-func (h ticketStore) Get(ctx context.Context, id string) (domain.Ticket, error) {
-	return h.c.store.Get(ctx, id)
-}
-
-func (h ticketStore) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	return h.c.store.List(ctx, f)
-}
-
-func (h ticketStore) Update(ctx context.Context, actor, id string, u store.Update) (domain.Ticket, error) {
-	return h.c.store.Update(ctx, actor, id, u)
-}
-
-func (h ticketStore) Create(ctx context.Context, actor string, nt store.NewTicket) (domain.Ticket, error) {
-	return store.Create(ctx, h.c.store, actor, nt)
-}
-
-func (h ticketStore) AddComment(ctx context.Context, actor, id, body string) (domain.Comment, error) {
-	return store.AddComment(ctx, h.c.store, actor, id, body)
-}
-
-func (h ticketStore) Collection(ctx context.Context, spec store.CollectionSpec) (store.Collection, error) {
-	return h.c.store.Collection(ctx, spec)
 }
 
 func (c *Controller) signalIngest(ctx context.Context, cfg *config.Config, signal string) ([]triggers.Finding, error) {
@@ -141,7 +114,7 @@ func (c *Controller) ingestNext(ctx context.Context, sc scope, p rpc.IngestNextP
 type queueHost struct{ c *Controller }
 
 func (h queueHost) Clock() clock.Clock               { return h.c.clk() }
-func (h queueHost) Store() ingest.InboxStore         { return h.c.store }
+func (h queueHost) Store() store.Store               { return h.c.store }
 func (h queueHost) SpoolPath() string                { return h.c.config().Ingest.SpoolPath(h.c.root) }
 func (h queueHost) WakeWaits(its []domain.InboxItem) { h.c.waits.Items(its) }
 func (h queueHost) Drained(its []domain.InboxItem)   { h.c.linearSvc().Delivered(its) }

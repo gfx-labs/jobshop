@@ -12,6 +12,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
+	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
@@ -19,24 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// Store excludes session creation, claiming work and managing leases.
-type Store interface {
-	Get(context.Context, string) (domain.Ticket, error)
-	List(context.Context, store.Filter) ([]domain.Ticket, error)
-	Update(context.Context, string, string, store.Update) (domain.Ticket, error)
-	Release(context.Context, string, string, *store.Claim, store.Outcome) (domain.Ticket, error)
-	Slot(context.Context, string, domain.SlotEvent) (domain.Slot, string, error)
-	ReleaseSlots(context.Context) ([]domain.Slot, error)
-	Resources(context.Context, string) (domain.ResourceReport, error)
-	Edges(context.Context, string) ([]domain.Edge, error)
-	History(context.Context, string) ([]store.HistoryEntry, error)
-	AddLabel(context.Context, string, string) error
-	Comment(context.Context, string, string)
-	CreateEscalation(context.Context, store.NewTicket) (domain.Ticket, error)
-	LastActivity(context.Context, domain.Ticket) (time.Time, error)
-	LastUnblocked(context.Context, domain.Ticket, time.Time) (time.Time, error)
-}
 
 // Sessions bridges the supervisor. Runner handles never leave it.
 type Sessions struct {
@@ -67,11 +50,13 @@ type Outages interface {
 type Deps struct {
 	Root           config.Root
 	Config         func() *config.Config
+	Context        func() context.Context
+	Go             func(func())
 	Now            func() time.Time
 	Log            *slog.Logger
 	Metrics        *telemetry.Metrics
 	Publish        func([]rpc.Event)
-	Store          Store
+	Store          store.Store
 	Scheduler      *scaleplan.Scheduler
 	Outages        Outages
 	Sessions       Sessions
@@ -90,9 +75,21 @@ type Service struct {
 }
 
 // New retains one provider client across passes for demand and health timing.
-func New(d Deps, providers slotprovider.Host) *Service {
+func New(d Deps) *Service {
 	if d.Preflight == nil {
 		d.Preflight = host.Preflight
 	}
-	return &Service{d: d, slots: slotprovider.New(providers, d.Log)}
+	return &Service{d: d, slots: slotprovider.New(slotHost{d}, d.Log)}
+}
+
+type slotHost struct{ d Deps }
+
+func (h slotHost) Now() time.Time           { return h.d.Now() }
+func (h slotHost) Go(f func())              { h.d.Go(f) }
+func (h slotHost) Context() context.Context { return h.d.Context() }
+func (h slotHost) Dir() string              { return h.d.Root.Dir }
+func (h slotHost) Env() []string            { return session.InheritedEnv() }
+
+func (h slotHost) Resources(ctx context.Context, pool string) (domain.ResourceReport, error) {
+	return h.d.Store.Resources(ctx, pool)
 }

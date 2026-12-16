@@ -22,7 +22,7 @@ import (
 const defaultBatchWorkflow = "pr-work"
 
 // BatchStart plans all members before locking and commits one graph.
-func (c *Live) BatchStart(ctx context.Context, sc Scope, p rpc.BatchStartParams) (any, error) {
+func (c *Live) BatchStart(ctx context.Context, sc rpc.Whoami, p rpc.BatchStartParams) (any, error) {
 	// Scope is checked per member by PlanRun, as for run.start: the
 	// planner is a session and starts batches in its own project.
 	fields, err := workflow.PlanBatch(p.Key, p.Issues, p.Order)
@@ -46,7 +46,7 @@ func (c *Live) BatchStart(ctx context.Context, sc Scope, p rpc.BatchStartParams)
 
 	c.RunMu.Lock()
 	defer c.RunMu.Unlock()
-	if t, err := c.Store.OpenBatch(ctx, proj, p.Key); err == nil {
+	if t, err := store.OpenBatch(ctx, c.Store, proj, p.Key); err == nil {
 		res, err := c.batchResult(ctx, t)
 		if err != nil {
 			return nil, err
@@ -59,7 +59,10 @@ func (c *Live) BatchStart(ctx context.Context, sc Scope, p rpc.BatchStartParams)
 
 	source := workflow.BatchSource{
 		Get: c.Store.Get, NewID: c.Store.NewID,
-		OpenRun: c.Store.OpenRun, Children: c.Store.Children,
+		OpenRun: func(ctx context.Context, wf, key string) (domain.Ticket, error) {
+			return store.OpenRun(ctx, c.Store, wf, key)
+		},
+		Children: func(ctx context.Context, id string) ([]domain.Ticket, error) { return store.Children(ctx, c.Store, id) },
 	}
 	batch, err := source.Build(ctx, cfg, fields, plans)
 	if err != nil {
@@ -89,7 +92,7 @@ func (c *Live) BatchStart(ctx context.Context, sc Scope, p rpc.BatchStartParams)
 // batchResult loads the batch's member runs in fields.issues order.
 func (c *Service) batchResult(ctx context.Context, b domain.Ticket) (rpc.BatchResult, error) {
 	res := rpc.BatchResult{Batch: b, Runs: []rpc.RunResult{}}
-	kids, err := c.Store.Children(ctx, b.ID)
+	kids, err := store.Children(ctx, c.Store, b.ID)
 	if err != nil {
 		return res, err
 	}
@@ -126,11 +129,11 @@ func (c *Service) reconcileBatch(ctx context.Context, batchID string) {
 	if err != nil {
 		return
 	}
-	kids, err := c.Store.Children(ctx, batchID)
+	kids, err := store.Children(ctx, c.Store, batchID)
 	if err != nil {
 		return
 	}
-	state, err := workflow.BatchState(f.State, kids, func(id string) ([]domain.Ticket, error) { return c.Store.Children(ctx, id) })
+	state, err := workflow.BatchState(f.State, kids, func(id string) ([]domain.Ticket, error) { return store.Children(ctx, c.Store, id) })
 	if err != nil || state == f.State {
 		return
 	}
@@ -172,7 +175,7 @@ func (c *Service) BatchShow(ctx context.Context, sc Caller, p rpc.IDParams) (any
 		if perr != nil {
 			return nil, err
 		}
-		b, err = c.Store.OpenBatch(ctx, proj, p.ID)
+		b, err = store.OpenBatch(ctx, c.Store, proj, p.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -191,12 +194,12 @@ func (c *Service) BatchShow(ctx context.Context, sc Caller, p rpc.IDParams) (any
 	for i, r := range res.Runs {
 		members[i] = workflow.Member{Run: r.Run, Steps: r.Steps}
 	}
-	res.BlockedBy, err = workflow.BlockedBy(members, func(id string) ([]domain.Edge, error) { return c.Store.Edges(ctx, id) })
+	res.BlockedBy, err = workflow.BlockedBy(members, func(id string) ([]domain.Edge, error) { return store.Edges(ctx, c.Store, id) })
 	return res, err
 }
 
 // BatchList returns open batches in the requested scope.
-func (c *Service) BatchList(ctx context.Context, sc Scope, p rpc.BatchListParams) ([]domain.Ticket, error) {
+func (c *Service) BatchList(ctx context.Context, sc rpc.Whoami, p rpc.BatchListParams) ([]domain.Ticket, error) {
 	if !sc.Admin {
 		p.Project = sc.Project
 	}

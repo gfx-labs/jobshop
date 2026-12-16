@@ -17,6 +17,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tracker"
@@ -38,6 +39,7 @@ type services struct {
 	ship      lazy[journal.Shipper]
 	off       lazy[offpass.Calls]
 	pools     lazy[poolservice.Service]
+	sessions  lazy[sessionmanager.Manager]
 	tickets   lazy[ticketservice.Service]
 	knowledge lazy[knowledgesvc.Service]
 }

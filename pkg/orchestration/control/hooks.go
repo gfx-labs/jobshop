@@ -44,12 +44,12 @@ func (c *Controller) askedHuman(ctx context.Context, key string) (rpc.GuardResul
 // claimHook runs claim hooks for a session claim; any answer but allow
 // refuses the claim. ask_human on claim is a deny: there is no ticket to
 // wait on before the claim exists.
-func (c *Controller) claimHook(ctx context.Context, sc scope, t domain.Ticket) error {
+func (c *Controller) claimHook(ctx context.Context, sc rpc.Whoami, t domain.Ticket) error {
 	cfg := c.config()
-	if sc.admin || len(cfg.Hooks) == 0 {
+	if sc.Admin || len(cfg.Hooks) == 0 {
 		return nil
 	}
-	a := c.hooks().Run(ctx, cfg, hooks.GuardEvent{On: config.HookClaim, Session: sc.session, Pool: sc.pool, Project: sc.project, Ticket: &t})
+	a := c.hooks().Run(ctx, cfg, hooks.GuardEvent{On: config.HookClaim, Session: sc.Session, Pool: sc.Pool, Project: sc.Project, Ticket: &t})
 	if a.Decision == domain.GuardAllow {
 		return nil
 	}
@@ -72,10 +72,7 @@ func (c *Controller) hooks() *hooksvc.Service {
 
 func newHookService(c *Controller) *hooksvc.Service {
 	// Remember runs at startup, before the tracker and inbox are ready.
-	tickets := hookTickets{c.store, func(ctx context.Context, name string) (int, error) {
-		return c.triggerEngine().OpenCount(ctx, name)
-	}}
-	return hooksvc.New(tickets, hooksvc.Deps{
+	return hooksvc.New(c.store, hooksvc.Deps{
 		Live: c.liveHooks,
 		Dir:  c.root.Dir, Log: c.log, Now: c.now, After: c.after,
 		Context: func() context.Context { return c.ctx }, Go: c.wg.Go,
@@ -83,6 +80,9 @@ func newHookService(c *Controller) *hooksvc.Service {
 		GitHubForRepo: c.githubForRepo, GitHubFor: c.githubFor, LinearFor: c.linearFor,
 		Eval: func(ctx context.Context, cfg *config.Config, name string, tr config.Trigger) (triggers.State, error) {
 			return c.triggerEngine().Eval(ctx, cfg, name, tr)
+		},
+		OpenCount: func(ctx context.Context, name string) (int, error) {
+			return c.triggerEngine().OpenCount(ctx, name)
 		},
 		HoldChat: c.holdChat, WakePass: c.wakePass,
 		RunMu: &c.runMu, PrepareRun: c.prepareHookRun, WriteRunFields: c.writeRunFields,
@@ -97,47 +97,13 @@ func (c *Controller) prepareHookRun(ctx context.Context, cfg *config.Config, sta
 	sc := scope{admin: start.Admin, actor: "automation", project: start.Project}
 	p := rpc.RunStartParams{Workflow: start.Workflow, Key: start.Key, Title: start.Title, Inputs: start.Inputs, Vars: start.Vars}
 	runs := c.runService()
-	plan, err := runs.PrepareRun(ctx, cfg, sc.runScope(), p)
+	plan, err := runs.PrepareRun(ctx, cfg, sc.identity(), p)
 	if err != nil {
 		return hooks.PreparedRun{}, err
 	}
 	return hooks.PreparedRun{Workflow: p.Workflow, Key: p.Key, Build: func(extra map[string]any) (store.Graph, error) {
 		return runs.BuildRun(cfg, plan, extra, "")
 	}}, nil
-}
-
-// Bind store helpers that require the full store behind hooksvc.Tickets.
-type hookTickets struct {
-	store.Store
-	openCount func(context.Context, string) (int, error)
-}
-
-func (t hookTickets) Comments(ctx context.Context, id string) ([]domain.Comment, error) {
-	return store.Comments(ctx, t.Store, id)
-}
-
-func (t hookTickets) OpenRun(ctx context.Context, workflow, key string) (domain.Ticket, error) {
-	return store.OpenRun(ctx, t.Store, workflow, key)
-}
-
-func (t hookTickets) ReadSetCurrent(ctx context.Context, set map[string]int64) bool {
-	return hooks.ReadSetCurrent(ctx, t.Store, set)
-}
-
-func (t hookTickets) Plan(ctx context.Context, rt *hooks.Runtime, key string, in hooks.Invocation, runs map[int]hooks.PreparedRun) (store.Graph, error) {
-	return (hooks.Planner{Store: t.Store, Runs: runs, OpenCount: t.openCount}).Plan(ctx, rt, key, in)
-}
-
-func (t hookTickets) CheckPlan(ctx context.Context, rt *hooks.Runtime, in hooks.Invocation, a *domain.RunAutomation) error {
-	return rt.CheckPlan(ctx, t.Store, in, a)
-}
-
-func (t hookTickets) CreateApproval(ctx context.Context, nt store.NewTicket) (domain.Ticket, error) {
-	return store.Create(ctx, t.Store, "controller", nt)
-}
-
-func (t hookTickets) Comment(ctx context.Context, actor, id, body string) {
-	_, _ = store.AddComment(ctx, t.Store, actor, id, body)
 }
 
 func (c *Controller) kickHooks() { c.hooks().Kick() }

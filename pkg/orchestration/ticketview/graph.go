@@ -17,7 +17,7 @@ import (
 )
 
 // Graph builds a bounded graph around a visible ticket.
-func (c *View) Graph(ctx context.Context, sc Scope, p rpc.GraphParams) (any, error) {
+func (c *View) Graph(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (any, error) {
 	g, _, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err
@@ -27,7 +27,7 @@ func (c *View) Graph(ctx context.Context, sc Scope, p rpc.GraphParams) (any, err
 
 // graphWalk builds the graph and returns the thread of every node it read,
 // so the timeline (JOB-1103) reads history once.
-func (c *View) graphWalk(ctx context.Context, sc Scope, p rpc.GraphParams) (rpc.GraphResult, map[string]store.Thread, error) {
+func (c *View) graphWalk(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (rpc.GraphResult, map[string]store.Thread, error) {
 	if p.Limit < 0 || p.Limit > 2000 {
 		return rpc.GraphResult{}, nil, fmt.Errorf("%w: graph limit must be between 1 and 2000", domain.ErrInvalid)
 	}

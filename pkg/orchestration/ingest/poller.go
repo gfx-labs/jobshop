@@ -31,15 +31,10 @@ type Poller struct {
 	Events []string
 	// Client returns the GitHub client for repo.
 	Client func(repo string) (*github.Client, error)
-	Store  PollStore
+	Store  store.Store
 	Now    func() time.Time
 	// MaxPages bounds pages per stream and pass; 0 is 10.
 	MaxPages int
-}
-
-// PollStore is the part of the store a poller uses.
-type PollStore interface {
-	Collection(ctx context.Context, spec store.CollectionSpec) (store.Collection, error)
 }
 
 // PollResult counts one repo pass.

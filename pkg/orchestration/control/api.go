@@ -38,7 +38,7 @@ func (c *Controller) apiCloseHost() *controlapi.CloseHost {
 	return &controlapi.CloseHost{
 		NoteExistingPRs: c.noteExistingPRs,
 		CloseRequestChanges: func(ctx context.Context, cfg *config.Config, w rpc.Whoami, id string, cl *store.Claim, findings string) (domain.Ticket, error) {
-			return c.closeRequestChanges(ctx, cfg, apiScope(w), id, cl, findings)
+			return c.conversations().CloseRequestChanges(ctx, cfg, w, id, cl, findings)
 		},
 		RebaseResolution: c.rebaseResolution, ReleaseForOutage: c.releaseForOutage,
 		RecordStepFailure: c.recordStepFailure, FailedReason: failedReason,
@@ -48,7 +48,7 @@ func (c *Controller) apiCloseHost() *controlapi.CloseHost {
 	}
 }
 
-func apiScope(w rpc.Whoami) scope {
+func scopeOf(w rpc.Whoami) scope {
 	return scope{admin: w.Admin, actor: w.Actor, session: w.Session, project: w.Project, pool: w.Pool}
 }
 
@@ -57,14 +57,10 @@ func (c *Controller) apiHost() *controlapi.Host {
 		Config: c.config, StopAll: c.stopAll,
 		TicketHost: controlapi.TicketHost{
 			Orphaned: c.orphaned, CheckAssign: c.checkAssign, CheckInterrupt: c.checkInterrupt,
-			RedactWrite: func(w rpc.Whoami, what, id string, texts ...*string) {
-				c.redactWrite(apiScope(w), what, id, texts...)
-			},
+			RedactWrite:    c.redactWhoami,
 			NotePRRecorded: c.notePRRecorded, HoldChat: c.holdChat,
 			LeaseDur: c.leaseDur, ClaimDenyDefer: claimDenyDefer,
-			ClaimHook: func(ctx context.Context, w rpc.Whoami, t domain.Ticket) error {
-				return c.claimHook(ctx, apiScope(w), t)
-			},
+			ClaimHook:     c.claimHook,
 			SessionCordon: c.sessionCordon, SessionRepo: c.sessionRepo, ClaimNext: c.claimNext,
 			RunChanged: c.runChanged, AssignDeferred: c.assignDeferred, StepEvent: c.stepEvent,
 		},
@@ -164,10 +160,6 @@ func (c *Controller) heldClaim(ctx context.Context, sc scope, id string) (store.
 	return c.passAPI().HeldClaim(ctx, sc.identity(), id)
 }
 
-func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc scope, p rpc.CloseParams) (any, error) {
-	return c.passAPI().CloseTicketIn(ctx, cfg, sc.identity(), p)
-}
-
 func (c *Controller) countClose(ctx context.Context, t domain.Ticket) {
 	c.passAPI().CountClose(ctx, t)
 }
@@ -246,8 +238,12 @@ func (c *Controller) secretScan(_ context.Context, _ scope, p rpc.SecretScanPara
 	return c.tickets().SecretScan(p), nil
 }
 
+func (c *Controller) redactWhoami(w rpc.Whoami, what, target string, texts ...*string) {
+	c.tickets().RedactWrite(cmp.Or(w.Session, w.Actor), what, target, texts...)
+}
+
 func (c *Controller) redactWrite(sc scope, what, target string, texts ...*string) {
-	c.tickets().RedactWrite(cmp.Or(sc.session, sc.actor), what, target, texts...)
+	c.redactWhoami(sc.identity(), what, target, texts...)
 }
 
 func (c *Controller) reportIncidents(ctx context.Context, sc scope, p rpc.IncidentsParams) (any, error) {

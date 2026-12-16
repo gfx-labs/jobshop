@@ -115,7 +115,7 @@ func (s *Service) fileAskHuman(ctx context.Context, ev hooks.GuardEvent, key, re
 	if project == "" {
 		project = s.CurrentHooks().Config.DefaultProject
 	}
-	t, err := s.tickets.CreateApproval(ctx, store.NewTicket{
+	t, err := store.Create(ctx, s.tickets, "controller", store.NewTicket{
 		Project: project, Kind: domain.KindTask, Title: "Approve " + ev.Action + " by " + ev.Session,
 		Body: b.String(), Priority: &prio, Labels: []string{triggers.NeedsHumanLabel}, Meta: meta,
 	})

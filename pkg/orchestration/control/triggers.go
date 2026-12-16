@@ -47,7 +47,7 @@ func (h triggerHost) Store() store.Store       { return h.c.store }
 func (h triggerHost) Background() bool         { return h.c.backgroundChecks }
 func (h triggerHost) Context() context.Context { return h.c.ctx }
 func (h triggerHost) Go(fn func())             { h.c.wg.Go(fn) }
-func (h triggerHost) Draining() bool           { return h.c.super.drain.Load() }
+func (h triggerHost) Draining() bool           { return h.c.draining.Load() }
 func (h triggerHost) KickHooks()               { h.c.kickHooks() }
 
 func (h triggerHost) TriggerTook(ctx context.Context, name string, took time.Duration) {

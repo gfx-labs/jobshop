@@ -41,12 +41,6 @@ type knowledgeHarness struct {
 	current       map[string]string
 }
 
-type gateStore struct{ store.Store }
-
-func (s gateStore) Children(ctx context.Context, id string) ([]domain.Ticket, error) {
-	return store.Children(ctx, s.Store, id)
-}
-
 func newHarness(t *testing.T) *knowledgeHarness {
 	t.Helper()
 	dir := t.TempDir()
@@ -59,7 +53,7 @@ func newHarness(t *testing.T) *knowledgeHarness {
 	}
 	h := &knowledgeHarness{t: t, dir: dir, st: st, clk: clk, cfg: cfg, current: map[string]string{}}
 	h.gate = &runservice.Gate{
-		Store: gateStore{st},
+		Store: st,
 		Now:   clk.Now,
 		RestoreEdit: func(ctx context.Context, e domain.MemoryEdit) error {
 			return h.svc.RestoreEdit(ctx, e)

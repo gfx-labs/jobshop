@@ -22,6 +22,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
@@ -67,7 +68,7 @@ func fixtureController(t *testing.T, root config.Root, cfg *config.Config, clk *
 		ctx:    t.Context(),
 		log:    slog.New(slog.DiscardHandler),
 		events: events,
-		super:  newSupervisor(),
+		super:  sessionmanager.NewSupervisor(),
 	}
 	installConfig(t, c, cfg)
 	if clk != nil {

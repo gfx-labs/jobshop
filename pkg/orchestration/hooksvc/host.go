@@ -23,7 +23,7 @@ import (
 
 // AdmitHook rechecks a queued invocation before the engine runs any code.
 func (s *Service) AdmitHook(ctx context.Context, runtime *hooks.Runtime, in hooks.Invocation) (string, error) {
-	if !s.tickets.ReadSetCurrent(ctx, in.ReadSet) {
+	if !hooks.ReadSetCurrent(ctx, s.tickets, in.ReadSet) {
 		return "superseded", nil
 	}
 	if in.Trigger == "" {
@@ -101,7 +101,7 @@ func (s *Service) prepareRuns(ctx context.Context, cfg *config.Config, in hooks.
 // CommitHook holds the run lock from the final configuration check through
 // planning, journaling and applying the graph.
 func (s *Service) CommitHook(ctx context.Context, runtime *hooks.Runtime, key string, in hooks.Invocation, journal hooks.JournalPlan) (hooks.Invocation, error) {
-	if !s.tickets.ReadSetCurrent(ctx, in.ReadSet) {
+	if !hooks.ReadSetCurrent(ctx, s.tickets, in.ReadSet) {
 		return in, domain.ErrConflict
 	}
 	if s.CurrentHooks() != runtime {
@@ -116,7 +116,7 @@ func (s *Service) CommitHook(ctx context.Context, runtime *hooks.Runtime, key st
 	if s.CurrentHooks() != runtime {
 		return in, fmt.Errorf("%w: hook configuration changed", domain.ErrConflict)
 	}
-	graph, err := s.tickets.Plan(ctx, runtime, key, in, plans)
+	graph, err := (hooks.Planner{Store: s.tickets, Runs: plans, OpenCount: s.deps.OpenCount}).Plan(ctx, runtime, key, in)
 	if err != nil {
 		return in, err
 	}
@@ -125,7 +125,7 @@ func (s *Service) CommitHook(ctx context.Context, runtime *hooks.Runtime, key st
 		in.Targets = append(in.Targets, ticket.ID)
 	}
 	for _, plan := range plans {
-		if existing, err := s.tickets.OpenRun(ctx, plan.Workflow, plan.Key); err == nil && !slices.Contains(in.Targets, existing.ID) {
+		if existing, err := store.OpenRun(ctx, s.tickets, plan.Workflow, plan.Key); err == nil && !slices.Contains(in.Targets, existing.ID) {
 			in.Targets = append(in.Targets, existing.ID)
 		}
 	}
@@ -152,7 +152,7 @@ func (s *Service) HookFailed(ctx context.Context, key string, in hooks.Invocatio
 	stopped := s.stopFailedRun(ctx, in.Run, in.Error, comment)
 	s.deps.RunMu.Unlock()
 	if !stopped {
-		s.tickets.Comment(ctx, "controller", in.Run, comment)
+		_, _ = store.AddComment(ctx, s.tickets, "controller", in.Run, comment)
 	}
 }
 
@@ -273,7 +273,7 @@ func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Inv
 		// A comment-only plan has no ticket to find: look for its first
 		// comment by this invocation's actor.
 		first := in.Plan.Comments[0]
-		comments, err := s.tickets.Comments(ctx, first.TicketID)
+		comments, err := store.Comments(ctx, s.tickets, first.TicketID)
 		if err != nil {
 			return err
 		}
@@ -283,7 +283,7 @@ func (s *Service) applyPlannedHook(ctx context.Context, key string, in hooks.Inv
 			}
 		}
 	}
-	if err := s.tickets.CheckPlan(ctx, s.CurrentHooks(), in, automation); err != nil {
+	if err := s.CurrentHooks().CheckPlan(ctx, s.tickets, in, automation); err != nil {
 		return err
 	}
 	_, err := s.tickets.Apply(ctx, "automation:"+key, *in.Plan)

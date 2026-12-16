@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -21,34 +20,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Tickets is the ticket and claim surface for run transitions. Apply keeps
-// batch adoption, cross-run edges and new tickets in a single transaction.
-type Tickets interface {
-	Get(context.Context, string) (domain.Ticket, error)
-	List(context.Context, store.Filter) ([]domain.Ticket, error)
-	Children(context.Context, string) ([]domain.Ticket, error)
-	OpenRun(context.Context, string, string) (domain.Ticket, error)
-	OpenBatch(context.Context, string, string) (domain.Ticket, error)
-	Edges(context.Context, string) ([]domain.Edge, error)
-	Comments(context.Context, string) ([]domain.Comment, error)
-	NewID(string) (string, error)
-	Apply(context.Context, string, store.Graph) ([]domain.Ticket, error)
-	Update(context.Context, string, string, store.Update) (domain.Ticket, error)
-	AddComment(context.Context, string, string, string) (domain.Comment, error)
-	Claim(context.Context, string, string, time.Duration) (domain.Ticket, store.Claim, error)
-	Heartbeat(context.Context, store.Claim, time.Duration) (store.Claim, error)
-	Release(context.Context, string, string, *store.Claim, store.Outcome) (domain.Ticket, error)
-}
-
-// Scope identifies the actor and the project it can access.
-type Scope struct {
-	Admin                   bool
-	Actor, Session, Project string
-}
-
 // Caller binds session operations to the same scope as the command.
 type Caller struct {
-	Scope
+	rpc.Whoami
 	DefaultProject func() (string, error)
 	Current        func(context.Context, string) (string, error)
 	HeldClaim      func(context.Context, string) (store.Claim, error)
@@ -65,7 +39,7 @@ const needsHumanLabel = triggers.NeedsHumanLabel
 // Service shares RunMu with hook commits and escalation writers. During a
 // pass, configuration always comes from the caller's snapshot.
 type Service struct {
-	Store            Tickets
+	Store            store.Store
 	RunMu, CommentMu *sync.Mutex
 	Log              *slog.Logger
 	Clock            clock.Clock

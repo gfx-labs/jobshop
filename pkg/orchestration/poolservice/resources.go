@@ -15,11 +15,11 @@ import (
 // resourceWaitSince is when t started waiting: its last activity, or
 // when its last blocker closed, whichever is later (#408).
 func (c *Service) resourceWaitSince(ctx context.Context, t domain.Ticket) (time.Time, error) {
-	last, err := c.d.Store.LastActivity(ctx, t)
+	last, err := triggers.LastActivity(ctx, c.d.Store, t)
 	if err != nil {
 		return last, err
 	}
-	return c.d.Store.LastUnblocked(ctx, t, last)
+	return triggers.LastUnblocked(ctx, c.d.Store, t, last)
 }
 
 // waitText is how run show and findings describe a wait.

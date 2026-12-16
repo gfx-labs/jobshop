@@ -59,7 +59,7 @@ var humanLabels = []string{triggers.NeedsHumanLabel, attention.QuestionLabel, at
 
 // Timeline returns the bars, nesting and arrows of the graph around
 // a ticket.
-func (c *View) Timeline(ctx context.Context, sc Scope, p rpc.GraphParams) (any, error) {
+func (c *View) Timeline(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (any, error) {
 	g, threads, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err

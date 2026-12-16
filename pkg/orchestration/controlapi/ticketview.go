@@ -9,25 +9,21 @@ import (
 )
 
 func (c *Service) views() *ticketview.View {
-	return &ticketview.View{Store: c.Store, Config: c.Config, Now: c.Now, Busy: c.SessionBusy, Log: c.Log}
-}
-
-func (c *Service) viewScope(sc rpc.Whoami) ticketview.Scope {
-	return ticketview.Scope{Admin: sc.Admin, Project: sc.Project, Current: func(ctx context.Context, id string) (string, error) { return c.Current(ctx, sc, id) }}
+	return &ticketview.View{Store: c.Store, Config: c.Config, Now: c.Now, Busy: c.SessionBusy, Current: c.Current, Log: c.Log}
 }
 
 // TicketGraph builds a bounded graph around a visible ticket.
 func (c *Service) TicketGraph(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (any, error) {
-	return c.views().Graph(ctx, c.viewScope(sc), p)
+	return c.views().Graph(ctx, sc, p)
 }
 
 // TicketTimeline renders the graph as ticket state changes and session turns.
 func (c *Service) TicketTimeline(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (any, error) {
-	return c.views().Timeline(ctx, c.viewScope(sc), p)
+	return c.views().Timeline(ctx, sc, p)
 }
 
 func (c *Service) trace(ctx context.Context, sc rpc.Whoami, p rpc.TraceParams) (any, error) {
-	return c.views().Trace(ctx, c.viewScope(sc), p)
+	return c.views().Trace(ctx, sc, p)
 }
 
 // RunLinks collects PR links for a run and its steps.

@@ -58,15 +58,10 @@ type Host interface {
 	ReadTickets(ctx context.Context, owner string, q automation.TicketQuery) ([]any, error)
 }
 
-// Collections is the persistence surface needed by the hook journal.
-type Collections interface {
-	Collection(context.Context, store.CollectionSpec) (store.Collection, error)
-}
-
 // Engine owns durable invocations, attempts, capability replay, and audit evidence.
 // The host schedules one Process call at a time after taking its root lock.
 type Engine struct {
-	store            Collections
+	store            store.Store
 	host             Host
 	root             string
 	now              func() time.Time
@@ -77,7 +72,7 @@ type Engine struct {
 }
 
 // New binds durable hook execution to a host and its root-local evidence store.
-func New(st Collections, host Host, root string, now func() time.Time, log *slog.Logger) *Engine {
+func New(st store.Store, host Host, root string, now func() time.Time, log *slog.Logger) *Engine {
 	return &Engine{store: st, host: host, root: root, now: now, log: log}
 }
 

@@ -10,15 +10,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Caller scopes session credentials to its project and pool.
-type Caller struct {
-	Admin                bool
-	Actor, Project, Pool string
-}
-
 // identitiesFor lists the identities the caller may act as: all for the
 // admin socket, else the session's project plus pool identities.
-func (s *Service) identitiesFor(cfg *config.Config, sc Caller) []string {
+func (s *Service) identitiesFor(cfg *config.Config, sc rpc.Whoami) []string {
 	if sc.Admin {
 		return cfg.IdentityNames()
 	}
@@ -36,7 +30,7 @@ func (s *Service) identitiesFor(cfg *config.Config, sc Caller) []string {
 // resolveIdentity picks the identity covering target. No match is a
 // forbidden error naming the target, so an agent escalates instead of
 // retrying.
-func (s *Service) resolveIdentity(cfg *config.Config, sc Caller, target string) (string, config.Identity, error) {
+func (s *Service) resolveIdentity(cfg *config.Config, sc rpc.Whoami, target string) (string, config.Identity, error) {
 	if target == "" {
 		return "", config.Identity{}, fmt.Errorf("%w: identity: no target given", rpc.ErrForbidden)
 	}
@@ -83,7 +77,7 @@ func (s *Service) IdentityList() []rpc.IdentityInfo {
 // IdentityCheck verifies the host's credentials for an admin-supplied target.
 func (s *Service) IdentityCheck(ctx context.Context, p rpc.IdentityParams) (any, error) {
 	cfg := s.d.Config()
-	name, id, err := s.resolveIdentity(cfg, Caller{Admin: true}, p.Target)
+	name, id, err := s.resolveIdentity(cfg, rpc.Whoami{Admin: true}, p.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +107,7 @@ func (s *Service) IdentityCheck(ctx context.Context, p rpc.IdentityParams) (any,
 }
 
 // IdentityToken resolves the target within the caller's grants before minting.
-func (s *Service) IdentityToken(ctx context.Context, sc Caller, p rpc.IdentityParams) (any, error) {
+func (s *Service) IdentityToken(ctx context.Context, sc rpc.Whoami, p rpc.IdentityParams) (any, error) {
 	cfg := s.d.Config()
 	name, id, err := s.resolveIdentity(cfg, sc, p.Target)
 	if err != nil {

@@ -33,8 +33,7 @@ func openView(t *testing.T) (*ticketview.View, store.Store, *clock.Fake) {
 
 func timelineOf(t *testing.T, v *ticketview.View, id string) rpc.TimelineResult {
 	t.Helper()
-	sc := ticketview.Scope{Admin: true, Current: func(_ context.Context, id string) (string, error) { return id, nil }}
-	out, err := v.Timeline(t.Context(), sc, rpc.GraphParams{ID: id})
+	out, err := v.Timeline(t.Context(), rpc.Whoami{Admin: true}, rpc.GraphParams{ID: id})
 	require.NoError(t, err)
 	return out.(rpc.TimelineResult)
 }

@@ -79,7 +79,7 @@ func TestUnclosedTurnFirstReleaseNoFailure(t *testing.T) {
 	c, sess := testSession(t)
 	ctx := t.Context()
 
-	step, err := c.Store.Create(ctx, "admin", store.NewTicket{Project: "js", Kind: domain.KindStep, Title: "implement", Pool: "dev", Fields: json.RawMessage(`{"run":"x","step":"implement","retries":3}`)})
+	step, err := store.Create(ctx, c.Store, "admin", store.NewTicket{Project: "js", Kind: domain.KindStep, Title: "implement", Pool: "dev", Fields: json.RawMessage(`{"run":"x","step":"implement","retries":3}`)})
 	require.NoError(t, err)
 	r := &runner{c: c, id: sess.ID, log: c.Log}
 	get := func() domain.Ticket {
@@ -123,11 +123,11 @@ func testSession(t *testing.T) (*Manager, domain.Ticket) {
 	t.Cleanup(func() { _ = st.Close() })
 	c := &Manager{
 		Root: root, Super: NewSupervisor(), Log: slog.New(slog.DiscardHandler),
-		Store: BindStore(st), Clock: clk, Outages: &outage.Tracker{},
+		Store: st, Clock: clk, Outages: &outage.Tracker{},
 		Config:    func() *config.Config { return &config.Config{} },
 		StepEvent: func(context.Context, *config.Config, domain.Ticket) {},
 	}
-	sess, err := c.Store.Create(t.Context(), "admin", store.NewTicket{Project: "js", Kind: domain.KindSession, Title: "s", Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
+	sess, err := store.Create(t.Context(), c.Store, "admin", store.NewTicket{Project: "js", Kind: domain.KindSession, Title: "s", Pool: "dev", Fields: json.RawMessage(`{"agent":"fake"}`)})
 	require.NoError(t, err)
 	return c, sess
 }

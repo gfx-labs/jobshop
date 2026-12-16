@@ -72,7 +72,7 @@ func (c *Manager) Prompt(ctx context.Context, sess domain.Ticket) (any, error) {
 	var body PromptPart
 	if t != nil {
 		ts.Kind, ts.Ticket, ts.PoolPrompt = turnTicket, t, true
-		comments, err := c.Store.Comments(ctx, t.ID)
+		comments, err := store.Comments(ctx, c.Store, t.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +127,7 @@ func (c *Manager) QueueMessage(ctx context.Context, sess domain.Ticket, id, text
 	if err != nil {
 		return domain.Ticket{}, err
 	}
-	m, err := c.Store.Create(ctx, f.From, draft)
+	m, err := store.Create(ctx, c.Store, f.From, draft)
 	if err == nil {
 		c.Super.WakeRunner(sess.ID)
 	}
@@ -170,7 +170,7 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 		if err != nil {
 			continue // another session took it
 		}
-		if _, err := r.c.Store.Close(ctx, "controller", t.ID, &cl, resolutionDelivered); err != nil && !errors.Is(err, domain.ErrClosed) {
+		if _, err := store.Close(ctx, r.c.Store, "controller", t.ID, &cl, resolutionDelivered); err != nil && !errors.Is(err, domain.ErrClosed) {
 			r.log.WarnContext(ctx, "close delivered message", "message", t.ID, "err", err)
 			continue
 		}

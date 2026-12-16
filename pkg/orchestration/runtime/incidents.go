@@ -127,14 +127,8 @@ func groupLogs(recs []logRecord) []rpc.LogGroup {
 // incidentsLimit bounds the session and step scans.
 const incidentsLimit = 2000
 
-// IncidentReader is the read-only store view used by reports.
-type IncidentReader interface {
-	List(context.Context, store.Filter) ([]domain.Ticket, error)
-	Thread(context.Context, string, store.Parts) (store.Thread, error)
-}
-
 // Report combines recent log groups with closed sessions and failing steps.
-func (l *IncidentLog) Report(ctx context.Context, st IncidentReader, now time.Time, since time.Duration, crashed, stuck string) (any, error) {
+func (l *IncidentLog) Report(ctx context.Context, st store.Store, now time.Time, since time.Duration, crashed, stuck string) (any, error) {
 	if since <= 0 {
 		since = 24 * time.Hour
 	}
@@ -178,7 +172,7 @@ func (l *IncidentLog) Report(ctx context.Context, st IncidentReader, now time.Ti
 	return res, nil
 }
 
-func lastComment(ctx context.Context, st IncidentReader, id string) string {
+func lastComment(ctx context.Context, st store.Store, id string) string {
 	thread, err := st.Thread(ctx, id, store.Parts{Comments: true})
 	cs := thread.Comments
 	if err != nil || len(cs) == 0 {

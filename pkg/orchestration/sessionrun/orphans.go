@@ -27,17 +27,10 @@ type ScanState struct {
 	pruned map[string]bool // subset already pruned
 }
 
-// ScanReader is the read side of the session ticket store.
-type ScanReader interface {
-	Get(context.Context, string) (domain.Ticket, error)
-	List(context.Context, store.Filter) ([]domain.Ticket, error)
-	ClosedSessions(context.Context) ([]store.ClosedSession, error)
-}
-
 // Scanner walks session directories and rechecks candidates before pruning.
 type Scanner struct {
 	State     *ScanState
-	Store     ScanReader
+	Store     store.Store
 	Log       *slog.Logger
 	Dir       func(string) string
 	HostAlive func(string) bool
@@ -122,7 +115,7 @@ const directClosedGets = 8
 // Scan loads first when backfilling Ended (#1345). That read returns
 // ids and an ended flag, not whole tickets (#1361). One walk owns it.
 type closedSessions struct {
-	store ScanReader
+	store store.Store
 	log   *slog.Logger
 	list  []store.ClosedSession
 	ids   map[string]bool // nil until loaded

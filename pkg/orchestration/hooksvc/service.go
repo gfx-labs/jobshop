@@ -20,23 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
-// Tickets limits hook mutations to journal records, approvals, comments and
-// planned graphs. Run state changes use the controller's shared writers.
-type Tickets interface {
-	hooks.Collections
-	Get(context.Context, string) (domain.Ticket, error)
-	List(context.Context, store.Filter) ([]domain.Ticket, error)
-	CommentsFor(context.Context, []string) (map[string][]domain.Comment, error)
-	Comments(context.Context, string) ([]domain.Comment, error)
-	OpenRun(context.Context, string, string) (domain.Ticket, error)
-	ReadSetCurrent(context.Context, map[string]int64) bool
-	Plan(context.Context, *hooks.Runtime, string, hooks.Invocation, map[int]hooks.PreparedRun) (store.Graph, error)
-	CheckPlan(context.Context, *hooks.Runtime, hooks.Invocation, *domain.RunAutomation) error
-	Apply(context.Context, string, store.Graph) ([]domain.Ticket, error)
-	CreateApproval(context.Context, store.NewTicket) (domain.Ticket, error)
-	Comment(context.Context, string, string, string)
-}
-
 // Start is a callback's resolved start_run action. Project bounds a non-admin caller.
 type Start struct {
 	Admin                         bool
@@ -60,6 +43,7 @@ type Deps struct {
 	GitHubFor     func(string, config.Identity, string) *github.Client
 	LinearFor     func(*config.Config, string) *linear.Client
 	Eval          func(context.Context, *config.Config, string, config.Trigger) (triggers.State, error)
+	OpenCount     func(context.Context, string) (int, error)
 	HoldChat      func(context.Context, string)
 	WakePass      func()
 
@@ -77,12 +61,12 @@ type Deps struct {
 type Service struct {
 	*hooks.Engine
 	deps    Deps
-	tickets Tickets
+	tickets store.Store
 	worker  hooks.Worker
 }
 
 // New binds the engine without starting work until the controller calls Kick.
-func New(t Tickets, d Deps) *Service {
+func New(t store.Store, d Deps) *Service {
 	s := &Service{tickets: t, deps: d}
 	s.Engine = hooks.New(t, s, d.Dir, d.Now, d.Log)
 	s.worker = hooks.Worker{Go: d.Go, Context: d.Context, Enqueue: s.EnqueueRuns, Process: s.Process, Log: d.Log}

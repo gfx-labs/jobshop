@@ -122,7 +122,7 @@ func (c *Service) placeStep(ctx context.Context, t domain.Ticket, sf domain.Step
 	}
 	if target != from {
 		c.d.Log.InfoContext(ctx, "step placed", "step", t.ID, "pool", p.Options[target].Pool, "fallback", target > 0)
-		c.d.Store.Comment(ctx, t.ID, fmt.Sprintf("Placement: moved to pool %s (option %d of %d, weight %d).",
+		_, _ = store.AddComment(ctx, c.d.Store, "controller", t.ID, fmt.Sprintf("Placement: moved to pool %s (option %d of %d, weight %d).",
 			p.Options[target].Pool, target+1, len(p.Options), p.Options[target].Weight))
 	}
 	return nil
@@ -139,7 +139,7 @@ func allFree(keys []string, free func(string) bool) bool {
 
 // stepBlocked reports whether a blocker of t is unfinished.
 func (c *Service) stepBlocked(ctx context.Context, t domain.Ticket) (bool, error) {
-	edges, err := c.d.Store.Edges(ctx, t.ID)
+	edges, err := store.Edges(ctx, c.d.Store, t.ID)
 	if err != nil {
 		return false, err
 	}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -53,7 +54,7 @@ const NextMax = 25 * time.Second
 type Host interface {
 	Clock() clock.Clock
 	// Store is the inbox's store.
-	Store() ingest.InboxStore
+	Store() store.Store
 	// SpoolPath is the configured spool file now.
 	SpoolPath() string
 	// WakeWaits wakes the waits whose conditions name a new item.

@@ -78,7 +78,7 @@ func (c *Controller) notifySession(ctx context.Context, actor string, msg store.
 	msg.Kind, msg.Fields = domain.KindMessage, fields
 	m, err := store.Create(ctx, c.store, actor, msg)
 	if err == nil {
-		c.super.wakeRunner(f.To)
+		c.super.WakeRunner(f.To)
 	}
 	return m, err
 }
@@ -87,7 +87,7 @@ func (c *Controller) notifySession(ctx context.Context, actor string, msg store.
 func (c *Controller) webhookTriggers(ctx context.Context) {
 	unlock := c.tickMu.Acquire(ctx, c.metrics, "webhook", "")
 	defer unlock()
-	if !c.super.drain.Load() {
+	if !c.draining.Load() {
 		c.passStep(ctx, c.config(), "run_triggers", c.runTriggers)
 	}
 }
@@ -190,7 +190,7 @@ func (c *Controller) identityCheck(ctx context.Context, sc scope, p rpc.Identity
 }
 
 func (c *Controller) identityToken(ctx context.Context, sc scope, p rpc.IdentityParams) (any, error) {
-	return c.tracker().IdentityToken(ctx, tracker.Caller{Admin: sc.admin, Actor: sc.actor, Project: sc.project, Pool: sc.pool}, p)
+	return c.tracker().IdentityToken(ctx, sc.identity(), p)
 }
 
 func (c *Controller) linearIntakeRPC(_ context.Context, _ scope, p rpc.LinearIntakeParams) (any, error) {

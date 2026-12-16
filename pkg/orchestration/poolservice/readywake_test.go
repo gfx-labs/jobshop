@@ -18,7 +18,7 @@ func TestNoteChangeWakes(t *testing.T) {
 		svc := poolservice.New(poolservice.Deps{
 			Scheduler: sched,
 			Sessions:  poolservice.Sessions{RunnerPool: func(string) (string, bool) { return "", false }},
-		}, nil)
+		})
 		return svc, sched
 	}
 

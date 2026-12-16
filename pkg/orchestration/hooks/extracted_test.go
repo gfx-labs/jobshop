@@ -254,7 +254,10 @@ type putCollection struct {
 	puts, updates int
 }
 
-type putStore struct{ col *putCollection }
+type putStore struct {
+	store.Store
+	col *putCollection
+}
 
 func (s putStore) Collection(context.Context, store.CollectionSpec) (store.Collection, error) {
 	return s.col, nil
@@ -288,7 +291,7 @@ func (c *putCollection) Update(_ context.Context, r store.Record) (store.Record,
 func TestPutRepeatSkipsWrite(t *testing.T) {
 	t.Parallel()
 	col := &putCollection{recs: map[string]store.Record{}}
-	e := New(putStore{col}, nil, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
+	e := New(putStore{col: col}, nil, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
 	in := Invocation{Trigger: "scan", Entry: "triggers.star:start"}
 
 	require.NoError(t, e.Put(t.Context(), "k", in))
@@ -313,7 +316,7 @@ func TestPutRepeatSkipsWrite(t *testing.T) {
 func unknownCall(t *testing.T, capability string) (*putCollection, *Engine, context.Context, automation.Observation) {
 	t.Helper()
 	col := &putCollection{recs: map[string]store.Record{}}
-	e := New(putStore{col}, nil, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
+	e := New(putStore{col: col}, nil, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
 	ctx := context.WithValue(t.Context(), hookCallContextKey{}, hookCallContext{engine: e, invocation: "inv", attempt: 1})
 	o := automation.Observation{Index: 1, Phase: "started", Capability: capability, InputDigest: "d"}
 	require.NoError(t, observeHookCall(ctx, o))

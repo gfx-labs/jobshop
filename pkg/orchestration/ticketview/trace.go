@@ -24,7 +24,7 @@ const defaultTraceDepth = 5
 // tickets it led to. A child is a ticket whose parent is this one, or one a
 // holder session created while it held this ticket. The second rule is what
 // connects a plan ticket to the dev tickets its planner filed.
-func (c *View) Trace(ctx context.Context, sc Scope, p rpc.TraceParams) (any, error) {
+func (c *View) Trace(ctx context.Context, sc rpc.Whoami, p rpc.TraceParams) (any, error) {
 	id, err := c.traceReference(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
@@ -39,10 +39,13 @@ func (c *View) Trace(ctx context.Context, sc Scope, p rpc.TraceParams) (any, err
 
 // traceReference resolves the current ticket, an id or an external reference
 // without guessing between roots.
-func (c *View) traceReference(ctx context.Context, sc Scope, ref string) (string, error) {
-	ref, err := sc.Current(ctx, ref)
-	if err != nil {
-		return "", err
+func (c *View) traceReference(ctx context.Context, sc rpc.Whoami, ref string) (string, error) {
+	if c.Current != nil {
+		var err error
+		ref, err = c.Current(ctx, sc, ref)
+		if err != nil {
+			return "", err
+		}
 	}
 	if _, err := c.Store.Get(ctx, ref); err == nil {
 		return ref, nil
@@ -270,7 +273,7 @@ const maxClimb = 2000
 // lowest id, so the answer is the same whichever member is asked about.
 // A ticket outside the caller's project is not climbed through. A cycle
 // has no top: the oldest ticket in it is.
-func (c *View) topTicket(ctx context.Context, sc Scope, id string, creators creatorMemo) (string, error) {
+func (c *View) topTicket(ctx context.Context, sc rpc.Whoami, id string, creators creatorMemo) (string, error) {
 	var oldest, top domain.Ticket
 	visited := 0
 	queue := []string{id}

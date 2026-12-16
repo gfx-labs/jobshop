@@ -157,7 +157,7 @@ func (s *Service) refuseIntake(ctx context.Context, cfg *config.Config, project,
 		project = cfg.DefaultProject
 	}
 	prio := 1
-	if _, err := s.Store.Create(ctx, "controller", store.NewTicket{
+	if _, err := store.Create(ctx, s.Store, "controller", store.NewTicket{
 		Project: project, Kind: domain.KindTask, Title: "Intake refused for " + x.Issue,
 		Body: b.String(), Priority: &prio, Labels: labels, Meta: meta,
 	}); err != nil {
@@ -284,7 +284,7 @@ func (s *Service) holdForHuman(ctx context.Context, key string, ev queue.Event, 
 		project = s.Config().DefaultProject
 	}
 	prio := 1
-	if _, err := s.Store.Create(ctx, "controller", store.NewTicket{
+	if _, err := store.Create(ctx, s.Store, "controller", store.NewTicket{
 		Project: project, Kind: domain.KindTask, Title: "Admission held " + ev.Source + " delivery " + ev.DeliveryID,
 		Body: b.String(), Priority: &prio, Labels: []string{triggers.NeedsHumanLabel, attention.QuestionLabel}, Meta: meta,
 	}); err != nil {

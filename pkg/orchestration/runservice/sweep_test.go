@@ -21,38 +21,12 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-type storeTickets struct{ store.Store }
-
-func (s storeTickets) Children(ctx context.Context, id string) ([]domain.Ticket, error) {
-	return store.Children(ctx, s.Store, id)
-}
-
-func (s storeTickets) OpenRun(ctx context.Context, wf, key string) (domain.Ticket, error) {
-	return store.FindOne(ctx, s.Store, store.Filter{Kind: domain.KindRun, Workflow: wf, Key: key, Statuses: domain.OpenStatuses})
-}
-
-func (s storeTickets) OpenBatch(ctx context.Context, wf, key string) (domain.Ticket, error) {
-	return store.FindOne(ctx, s.Store, store.Filter{Kind: domain.KindBatch, Workflow: wf, Key: key, Statuses: domain.OpenStatuses})
-}
-
-func (s storeTickets) Edges(ctx context.Context, id string) ([]domain.Edge, error) {
-	return store.Edges(ctx, s.Store, id)
-}
-
-func (s storeTickets) Comments(ctx context.Context, id string) ([]domain.Comment, error) {
-	return store.Comments(ctx, s.Store, id)
-}
-
-func (s storeTickets) AddComment(ctx context.Context, actor, id, body string) (domain.Comment, error) {
-	return store.AddComment(ctx, s.Store, actor, id, body)
-}
-
 func newRunService(t *testing.T) (*runservice.Service, store.Store, *storetest.CallCounter) {
 	t.Helper()
 	st, clk := sqlitetest.Open(t)
 	rc := &storetest.CallCounter{Store: st}
 	svc := &runservice.Service{
-		Store:               storeTickets{rc},
+		Store:               rc,
 		RunMu:               &sync.Mutex{},
 		CommentMu:           &sync.Mutex{},
 		Log:                 testutil.DiscardLog(),
@@ -107,7 +81,7 @@ func TestSweepRunsReads(t *testing.T) {
 			},
 		}},
 	}
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	for i := range 33 {
 		_, err := svc.StartRun(ctx, cfg, admin, rpc.RunStartParams{
 			Project: "js", Workflow: "w", Vars: map[string]string{"n": strconv.Itoa(i)}, Key: "k" + strconv.Itoa(i),
@@ -130,7 +104,7 @@ func TestSweepRunsRepairsMissedCompletion(t *testing.T) {
 		Pools:          map[string]config.Pool{"dev": {Project: "js"}},
 		Workflows:      map[string]config.Workflow{"w": {Steps: []config.Step{{ID: "a", Pool: "dev", Title: "A", Prompt: "a"}}}},
 	}
-	admin := runservice.Scope{Admin: true, Actor: "admin", Project: "js"}
+	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
 	for _, key := range []string{"ready", "idle"} {
 		_, err := svc.StartRun(ctx, cfg, admin, rpc.RunStartParams{Project: "js", Workflow: "w", Key: key}, nil)
 		require.NoError(t, err)

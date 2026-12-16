@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -29,14 +27,14 @@ const (
 
 // sessions binds the controller lifetime, shared supervisor and pool policies.
 func (c *Controller) sessions() *sessionmanager.Manager {
-	return c.super.manager.get(func() *sessionmanager.Manager { return newSessionManager(c) })
+	return c.services.sessions.get(func() *sessionmanager.Manager { return newSessionManager(c) })
 }
 
 // Construct once. Only the long-lived drivers use live config callbacks;
 // synchronous tick work receives the config and lease from that pass.
 func newSessionManager(c *Controller) *sessionmanager.Manager {
 	return &sessionmanager.Manager{
-		Super: c.super.Supervisor, Store: sessionmanager.BindStore(c.store), Root: c.root,
+		Super: c.super, Store: c.store, Root: c.root,
 		Context: c.ctx, Go: c.wg.Go, Config: c.config, LeaseDur: c.leaseDur,
 		Clock: c.clk(), Log: c.log, Tracer: c.tracer, Metrics: c.metrics,
 		Options: sessionmanager.Options{
@@ -56,13 +54,13 @@ func newSessionManager(c *Controller) *sessionmanager.Manager {
 
 func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease time.Duration) {
 	held := c.sessions().Supervise(ctx, cfg, lease, c.metricsServing)
-	if !c.super.drain.Load() && held != nil {
+	if !c.draining.Load() && held != nil {
 		c.reconcile(ctx, cfg, held)
 	}
 }
 
 func (c *Controller) stopAll() {
-	c.super.drain.Store(true)
+	c.draining.Store(true)
 	c.sessions().StopAll()
 	c.cancel()
 }
@@ -223,25 +221,6 @@ func (c *Controller) probeSessionHost(dir string) bool {
 	}
 	return session.HostAlive(dir)
 }
-
-// The controller owns CLI listeners and the shutdown gate shared with non-session work.
-type supervisor struct {
-	*sessionmanager.Supervisor
-	manager  lazy[sessionmanager.Manager]
-	mu       sync.Mutex
-	sessions map[string]context.CancelFunc
-	drain    atomic.Bool
-}
-
-func newSupervisor() supervisor {
-	return supervisor{Supervisor: sessionmanager.NewSupervisor(), sessions: map[string]context.CancelFunc{}}
-}
-
-func (s *supervisor) setReadOnly(id string, on bool) { s.SetReadOnly(id, on) }
-func (s *supervisor) isReadOnly(id string) bool      { return s.IsReadOnly(id) }
-func (s *supervisor) watch(id string) func()         { return s.Watch(id) }
-func (s *supervisor) watched(id string) bool         { return s.Watched(id) }
-func (s *supervisor) wakeRunner(id string)           { s.WakeRunner(id) }
 
 // PromptPart preserves the public prompt format.
 type PromptPart = sessionrun.PromptPart

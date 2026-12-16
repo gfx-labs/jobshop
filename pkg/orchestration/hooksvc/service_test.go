@@ -89,36 +89,6 @@ hooks:
 	assert.Equal(t, "read", run("").Reason, "no pool: unsandboxed, reads it")
 }
 
-type storeTickets struct{ store.Store }
-
-func (t storeTickets) Comments(ctx context.Context, id string) ([]domain.Comment, error) {
-	return store.Comments(ctx, t.Store, id)
-}
-
-func (t storeTickets) OpenRun(ctx context.Context, wf, key string) (domain.Ticket, error) {
-	return store.OpenRun(ctx, t.Store, wf, key)
-}
-
-func (t storeTickets) ReadSetCurrent(ctx context.Context, set map[string]int64) bool {
-	return hooks.ReadSetCurrent(ctx, t.Store, set)
-}
-
-func (t storeTickets) Plan(ctx context.Context, rt *hooks.Runtime, key string, in hooks.Invocation, runs map[int]hooks.PreparedRun) (store.Graph, error) {
-	return (hooks.Planner{Store: t.Store, Runs: runs}).Plan(ctx, rt, key, in)
-}
-
-func (t storeTickets) CheckPlan(ctx context.Context, rt *hooks.Runtime, in hooks.Invocation, a *domain.RunAutomation) error {
-	return rt.CheckPlan(ctx, t.Store, in, a)
-}
-
-func (t storeTickets) CreateApproval(ctx context.Context, nt store.NewTicket) (domain.Ticket, error) {
-	return store.Create(ctx, t.Store, "controller", nt)
-}
-
-func (t storeTickets) Comment(ctx context.Context, actor, id, body string) {
-	_, _ = store.AddComment(ctx, t.Store, actor, id, body)
-}
-
 type hookChildReads struct {
 	store.Store
 	batches      []int
@@ -177,7 +147,7 @@ func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 	st, clk := sqlitetest.Open(t)
 	ctx := t.Context()
 	s := &hookChildReads{Store: st}
-	svc := hooksvc.New(storeTickets{s}, hooksvc.Deps{Log: testutil.DiscardLog(), Now: clk.Now})
+	svc := hooksvc.New(s, hooksvc.Deps{Log: testutil.DiscardLog(), Now: clk.Now})
 
 	var runs []domain.Ticket
 	var expectedFirst, expectedSecond, note domain.Ticket
@@ -233,7 +203,7 @@ func TestEnqueueRunHookBatchFailurePreservesOffers(t *testing.T) {
 	t.Parallel()
 	st, clk := sqlitetest.Open(t)
 	s := &hookChildReads{Store: st, batchFails: true}
-	svc := hooksvc.New(storeTickets{s}, hooksvc.Deps{Log: testutil.DiscardLog(), Now: clk.Now})
+	svc := hooksvc.New(s, hooksvc.Deps{Log: testutil.DiscardLog(), Now: clk.Now})
 	var runs []domain.Ticket
 	for i := range 3 {
 		clk.Advance(time.Second)

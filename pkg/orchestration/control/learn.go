@@ -6,6 +6,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -19,14 +20,14 @@ func (c *Controller) knowledge() *knowledgesvc.Service {
 			Log:          c.log,
 			Config:       c.config,
 			Now:          c.now,
-			RequireAdmin: func(w rpc.Whoami, what string) error { return requireAdmin(conversationScope(w), what) },
+			RequireAdmin: controlapi.RequireAdmin,
 			RequireGrant: func(w rpc.Whoami, method, what string) error {
-				return c.requireGrant(conversationScope(w), method, what)
+				return c.api().RequireGrant(w, method, what)
 			},
-			Current: scopedCall(c.current),
-			RedactWrite: func(w rpc.Whoami, what, target string, texts ...*string) {
-				c.redactWrite(conversationScope(w), what, target, texts...)
+			Current: func(ctx context.Context, w rpc.Whoami, id string) (string, error) {
+				return c.passAPI().Current(ctx, w, id)
 			},
+			RedactWrite:  c.redactWhoami,
 			EditPools:    c.editPools,
 			RecordEdit:   c.recordEdit,
 			GitHubOrHost: c.githubOrHost,
@@ -100,7 +101,7 @@ func (c *Controller) expireLearnings(ctx context.Context, cfg *config.Config) {
 }
 
 func (c *Controller) editGate() *runservice.Gate {
-	return &runservice.Gate{Store: runTickets{c.store}, Now: c.now, RestoreEdit: c.restoreEdit}
+	return &runservice.Gate{Store: c.store, Now: c.now, RestoreEdit: c.restoreEdit}
 }
 
 func (c *Controller) editPools(ctx context.Context, ls []domain.Learning) []string {
@@ -120,5 +121,5 @@ func (c *Controller) learnEdits(ctx context.Context, _ scope, p rpc.LearnEditsPa
 }
 
 func (c *Controller) editsHold(ctx context.Context, w config.EditsWhen, now time.Time) (string, error) {
-	return (&runservice.Gate{Store: runTickets{c.store}, Now: c.now}).EditsHold(ctx, w, now)
+	return (&runservice.Gate{Store: c.store, Now: c.now}).EditsHold(ctx, w, now)
 }

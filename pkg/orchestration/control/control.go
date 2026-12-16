@@ -29,6 +29,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
@@ -67,7 +68,10 @@ type Controller struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	configWatch    runtime.WatchState
-	super          supervisor
+	super          *sessionmanager.Supervisor
+	sessionSocksMu sync.Mutex
+	sessionSocks   map[string]context.CancelFunc
+	draining       atomic.Bool
 	sched          scaleplan.Scheduler
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
@@ -163,7 +167,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 	c.log, c.incidents, c.metrics = env.Log, env.Incidents, env.Metrics
 	c.tracer, c.opt.Tracer = env.Tracer, env.Tracer
 	c.cgroups = sandbox.Cgroups{Setup: sandbox.Setup, Log: c.log}
-	c.super, c.minter = newSupervisor(), identity.NewMinter()
+	c.super, c.minter = sessionmanager.NewSupervisor(), identity.NewMinter()
 	c.backgroundChecks, c.offWake = true, env.Wake
 	c.hooks().Remember(c.live.Load().runtime)
 	// The stream starts at the current end of history. Older rows are replay only.
@@ -186,7 +190,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 		},
 		StartAdmin:     func(ln net.Listener) { c.start(ln, scope{admin: true, actor: "admin"}) },
 		MetricsServing: func() { c.metricsServing = true }, ServeLinear: func() error { return c.linearSvc().Serve() },
-		List: c.store.List, SetReadOnly: c.super.setReadOnly, OpenSession: c.openSession, StartRunner: c.startRunner,
+		List: c.store.List, SetReadOnly: c.super.SetReadOnly, OpenSession: c.openSession, StartRunner: c.startRunner,
 		ReapOrphans: c.reapOrphans, PreflightPools: c.preflightPools,
 		Tick: c.tick, Housekeeping: c.housekeeping, Reload: c.reloadWith, CloseSpool: func() { c.queue().CloseSpool() },
 	}, nil
@@ -194,7 +198,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 
 func (c *Controller) tick() {
 	pass := runtime.Pass{
-		Tracing: c.tracing(), Lock: &c.tickMu, Finish: c.finishTick, Draining: c.super.drain.Load,
+		Tracing: c.tracing(), Lock: &c.tickMu, Finish: c.finishTick, Draining: c.draining.Load,
 		Load:       func() (*config.Config, time.Duration) { lc := c.live.Load(); return lc.cfg, lc.lease },
 		Expire:     func(ctx context.Context) ([]string, error) { return c.store.Expire(ctx, "controller", "", "") },
 		StepEvents: c.stepEvents, ProviderPass: c.providerPass, ProbeOutages: c.probeOutages, RunTriggers: c.runTriggers,
@@ -226,25 +230,28 @@ func (c *Controller) socketPath(session string) string {
 // session keeps the second call from removing or rebinding the live
 // socket (#479).
 func (c *Controller) openSession(t domain.Ticket) error {
-	c.super.mu.Lock()
-	defer c.super.mu.Unlock()
-	if _, ok := c.super.sessions[t.ID]; ok {
+	c.sessionSocksMu.Lock()
+	defer c.sessionSocksMu.Unlock()
+	if _, ok := c.sessionSocks[t.ID]; ok {
 		return nil
 	}
 	ln, err := runtime.Listen(c.socketPath(t.ID))
 	if err != nil {
 		return err
 	}
+	if c.sessionSocks == nil {
+		c.sessionSocks = map[string]context.CancelFunc{}
+	}
 	sc := scope{actor: t.ID, session: t.ID, project: t.Project, pool: t.Pool}
-	c.super.sessions[t.ID] = c.start(ln, sc)
+	c.sessionSocks[t.ID] = c.start(ln, sc)
 	return nil
 }
 
 func (c *Controller) closeSession(id string) {
-	c.super.mu.Lock()
-	stop := c.super.sessions[id]
-	delete(c.super.sessions, id)
-	c.super.mu.Unlock()
+	c.sessionSocksMu.Lock()
+	stop := c.sessionSocks[id]
+	delete(c.sessionSocks, id)
+	c.sessionSocksMu.Unlock()
 	if stop != nil {
 		stop()
 		_ = os.Remove(c.socketPath(id))

@@ -17,7 +17,7 @@ import (
 )
 
 type stubTickets struct {
-	hooksvc.Tickets
+	store.Store
 	runs map[string]domain.Ticket
 }
 

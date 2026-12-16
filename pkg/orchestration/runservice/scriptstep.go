@@ -8,14 +8,12 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
 // Scripts reads the live callback runtime only inside a running attempt.
 type Scripts struct {
-	Store interface {
-		Get(context.Context, string) (domain.Ticket, error)
-		Children(context.Context, string) ([]domain.Ticket, error)
-	}
+	Store        store.Store
 	FollowLive   func(context.Context, domain.Ticket, domain.RunFields) (domain.Ticket, domain.RunFields, error)
 	CurrentHooks func() *hooks.Runtime
 }
@@ -48,7 +46,7 @@ func (c Scripts) Inputs(ctx context.Context, t domain.Ticket, sf domain.StepFiel
 	if program == nil {
 		return stepexec.ScriptInputs{}, fmt.Errorf("callback %s is not loaded", sf.ScriptHook)
 	}
-	children, err := c.Store.Children(ctx, sf.Run)
+	children, err := store.Children(ctx, c.Store, sf.Run)
 	if err != nil {
 		return stepexec.ScriptInputs{}, err
 	}
