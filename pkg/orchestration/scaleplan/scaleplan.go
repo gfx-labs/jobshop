@@ -5,6 +5,7 @@ package scaleplan
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"time"
 
@@ -143,6 +144,222 @@ func CapStarts(reqs []CapRequest, open, limit int) map[string]int {
 		if n > 0 {
 			out[r.Pool] = n
 		}
+	}
+	return out
+}
+
+// ReadyChan is the channel the next wake of pool closes.
+func (s *Scheduler) ReadyChan(pool string) <-chan struct{} {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	ch, ok := s.readyWakes[pool]
+	if !ok {
+		if s.readyWakes == nil {
+			s.readyWakes = map[string]chan struct{}{}
+		}
+		ch = make(chan struct{})
+		s.readyWakes[pool] = ch
+	}
+	return ch
+}
+
+// WakePool ends the idle wait of every runner of pool.
+func (s *Scheduler) WakePool(pool string) {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	if ch := s.readyWakes[pool]; ch != nil {
+		close(ch)
+		delete(s.readyWakes, pool)
+	}
+}
+
+// WakeAllPools wakes every pool. A close can unblock a ticket of another
+// pool, and a reload can change resource caps, so those wake them all.
+func (s *Scheduler) WakeAllPools() {
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	for pool, ch := range s.readyWakes {
+		close(ch)
+		delete(s.readyWakes, pool)
+	}
+}
+
+// ForKeys plans a pool keyed by repo (JOB-207). desired is the pool's
+// total. ready holds the ready tickets per repo key, with an entry for
+// every key the pool has, "" (the default sessions) included. sessions
+// groups the open sessions by key. A group whose key is not in ready
+// (dropped from the pool) wants none, so it is cordoned and drains.
+//
+// desired is split over the keys by demand (ready plus working
+// sessions), one at a time in key order, so no repo starves while
+// another has work queued. What is left (min_sessions, a stabilization
+// hold) keeps the sessions each key has in rotation, then goes to the
+// default key. Each key is then planned by ForPool. starts lists the key
+// of each session to start, interleaved, so a host cap granting fewer
+// starts than wanted still spreads them over the keys.
+func ForKeys(desired int, ready map[string]int, sessions map[string][]Session) (plan Plan, starts []string) {
+	keys := slices.Sorted(maps.Keys(ready))
+	demand := map[string]int{}
+	active := map[string]int{}
+	for _, k := range keys {
+		demand[k] = ready[k]
+		for _, s := range sessions[k] {
+			if !s.Idle {
+				demand[k]++
+			}
+			if s.Cordon == "" {
+				active[k]++
+			}
+		}
+	}
+	split := map[string]int{}
+	left := desired
+	fill := func(want map[string]int) {
+		for left > 0 {
+			gave := false
+			for _, k := range keys {
+				if left > 0 && split[k] < want[k] {
+					split[k]++
+					left--
+					gave = true
+				}
+			}
+			if !gave {
+				return
+			}
+		}
+	}
+	fill(demand)
+	fill(active)
+	if _, ok := ready[""]; ok {
+		split[""] += left
+	}
+	perKey := map[string]int{}
+	all := slices.Sorted(maps.Keys(sessions))
+	all = slices.Compact(slices.Sorted(slices.Values(append(all, keys...))))
+	for _, k := range all {
+		kp := ForPool(split[k], sessions[k])
+		plan.Cordon = append(plan.Cordon, kp.Cordon...)
+		plan.Uncordon = append(plan.Uncordon, kp.Uncordon...)
+		plan.Start += kp.Start
+		perKey[k] = kp.Start
+	}
+	for len(starts) < plan.Start {
+		for _, k := range all {
+			if perKey[k] > 0 {
+				starts = append(starts, k)
+				perKey[k]--
+			}
+		}
+	}
+	return plan, starts
+}
+
+// Target is the pool's manual or drain override.
+type Target struct {
+	Count int
+	Fixed bool
+}
+
+// Override gives drains precedence over a manual target and caps the target.
+func Override(p config.Pool, drained bool, manual int, set bool) Target {
+	if drained {
+		return Target{Fixed: true}
+	}
+	return Target{Count: min(max(manual, 0), p.MaxSessions), Fixed: set}
+}
+
+// Recommend seeds the first window with the open count, so adopted sessions
+// get the same scale_down_after grace as after a burst. Overrides do not
+// contribute samples to the automatic window.
+func (t Target) Recommend(p config.Pool, demand, open int, now time.Time, hist []Sample) (int, []Sample) {
+	if hist == nil {
+		hist = []Sample{{At: now, N: min(open, p.MaxSessions)}}
+	}
+	if t.Fixed {
+		return t.Count, hist
+	}
+	return Desired(p, demand, now, hist)
+}
+
+// WarmFloor returns the minimum idle capacity for this target.
+func (t Target) WarmFloor(p config.Pool) int {
+	if t.Fixed {
+		return t.Count
+	}
+	return p.MinSessions
+}
+
+// Rotation counts all cordons and only the idle sessions still in rotation.
+func Rotation(sessions []Session) (cordoned, idle int) {
+	for _, s := range sessions {
+		if s.Cordon != "" {
+			cordoned++
+		} else if s.Idle {
+			idle++
+		}
+	}
+	return cordoned, idle
+}
+
+// Reconcile chooses the pool-wide or per-repo plan. For keyed pools it
+// also returns the order in which to spend any granted starts.
+func Reconcile(desired int, ready map[string]int, sessions []Session) (Plan, []string) {
+	if ready == nil {
+		return ForPool(desired, sessions), nil
+	}
+	byRepo := map[string][]Session{}
+	for _, s := range sessions {
+		byRepo[s.Repo] = append(byRepo[s.Repo], s)
+	}
+	return ForKeys(desired, ready, byRepo)
+}
+
+// Starts collects eligible requests for one pass. Open includes sessions
+// in pools where starts are blocked or scaling is manual.
+type Starts struct {
+	Open     int
+	requests []CapRequest
+	keys     map[string][]string
+}
+
+// Request applies the per-session id range limit before host allocation.
+func (s *Starts) Request(pool string, priority, wanted, free int, keys []string) {
+	if free >= 0 {
+		wanted = min(wanted, free)
+	}
+	if wanted > 0 {
+		s.requests = append(s.requests, CapRequest{Pool: pool, Priority: priority, Start: wanted})
+		if len(keys) > 0 {
+			if s.keys == nil {
+				s.keys = map[string][]string{}
+			}
+			s.keys[pool] = keys
+		}
+	}
+}
+
+// Grant names the repo key for each start, or the empty key on unkeyed pools.
+type Grant struct {
+	Pool  string
+	Count int
+	keys  []string
+}
+
+// Repo returns the assigned repository or an empty string for an unkeyed slot.
+func (g Grant) Repo(i int) string {
+	if i < len(g.keys) {
+		return g.keys[i]
+	}
+	return ""
+}
+
+// Grants allocates by priority but returns pools in deterministic launch order.
+func (s *Starts) Grants(limit int) []Grant {
+	counts := CapStarts(s.requests, s.Open, limit)
+	var out []Grant
+	for _, pool := range slices.Sorted(maps.Keys(counts)) {
+		out = append(out, Grant{Pool: pool, Count: counts[pool], keys: s.keys[pool]})
 	}
 	return out
 }

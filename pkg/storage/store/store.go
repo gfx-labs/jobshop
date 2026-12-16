@@ -1,3 +1,5 @@
+// Package store defines the ticket store interface, ticket/edge/comment
+// types, engine kinds and their typed fields. Backends live in subpackages.
 package store
 
 import (
@@ -405,4 +407,67 @@ type LearningFilter struct {
 	// DuplicateOf selects the duplicates of this learning id (JOB-199).
 	DuplicateOf int64
 	Limit       int // 0 means DefaultLimit
+}
+
+// PollCursor is an ingest poller's read position on one repo and event
+// stream (#341). Since is the newest updated_at handled; ETag is the
+// last response's, sent as If-None-Match.
+type PollCursor struct {
+	Poller string    `json:"poller"`
+	Repo   string    `json:"repo"`
+	Stream string    `json:"stream"`
+	Since  time.Time `json:"since,omitzero"`
+	ETag   string    `json:"etag,omitempty"`
+	// Found is false when no cursor was stored yet.
+	Found bool `json:"-"`
+}
+
+// InboxFilter narrows InboxList. Empty fields match all; Limit 0 is 100.
+type InboxFilter struct {
+	State  string
+	Source string
+	Limit  int
+}
+
+// InboxUpdate is an InboxSetState change. Nil Admitted or HookResults
+// keep the stored value.
+type InboxUpdate struct {
+	State       string
+	Admitted    json.RawMessage
+	HookResults json.RawMessage
+}
+
+// WriteKey is the idempotency record of one tracker write (#280).
+// Pending (Done false) from the claim until the write's result is stored.
+type WriteKey struct {
+	Key       string    `json:"key"`
+	Op        string    `json:"op"`
+	Result    string    `json:"result,omitempty"`
+	Done      bool      `json:"done"`
+	Actor     string    `json:"actor,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// New is set by ClaimWriteKey when this call inserted the key. A
+	// pending key that is not new had an earlier attempt with an unknown
+	// outcome.
+	New bool `json:"new,omitempty"`
+	// Scoped is the project-scoped name the controller stores the key
+	// under; GitHub markers carry it (#415).
+	Scoped string `json:"scoped,omitempty"`
+}
+
+type stepKey struct{}
+
+// WithStep returns ctx labeled with the supervisor step that makes the
+// store calls below it. A store that records who holds its writer (the
+// SQLite one, #1273) names the step in the record, so a slow tick can say
+// which step queued and which one held.
+func WithStep(ctx context.Context, step string) context.Context {
+	return context.WithValue(ctx, stepKey{}, step)
+}
+
+// StepOf returns the label WithStep set, or "".
+func StepOf(ctx context.Context) string {
+	s, _ := ctx.Value(stepKey{}).(string)
+	return s
 }
