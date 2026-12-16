@@ -3,7 +3,6 @@ package ticketview
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -76,14 +75,11 @@ func (c *View) traceReference(ctx context.Context, sc Scope, ref string) (string
 	var root string
 	for _, t := range tickets {
 		if github {
-			var m struct {
-				GitHub map[string]any `json:"github"`
-			}
-			_ = json.Unmarshal(t.Meta, &m)
-			actual := fmt.Sprint(m.GitHub["repo"])
+			gh, _ := domain.DecodeMeta[map[string]any](t.Meta, "github")
+			actual := fmt.Sprint(gh["repo"])
 			_, name, qualified := strings.Cut(actual, "/")
 			matchesRepo := strings.EqualFold(repo, actual) || qualified && strings.EqualFold(repo, name)
-			matchesNumber := number == fmt.Sprint(m.GitHub["pr"]) || number == fmt.Sprint(m.GitHub["issue"])
+			matchesNumber := number == fmt.Sprint(gh["pr"]) || number == fmt.Sprint(gh["issue"])
 			if (!matchesRepo || !matchesNumber) && !prReference.MatchString(t.Title+"\n"+t.Body) {
 				continue
 			}
@@ -115,7 +111,7 @@ func (c *View) traceNode(ctx context.Context, id string, depth int, seen map[str
 	n := rpc.TraceNode{
 		Kind: t.Kind, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ClosedAt: t.ClosedAt,
 		ID: t.ID, Title: t.Title, Pool: t.Pool, Status: t.Status,
-		Resolution: t.Resolution, CreatedBy: t.CreatedBy, Trigger: triggerName(t.Meta),
+		Resolution: t.Resolution, CreatedBy: t.CreatedBy, Trigger: domain.MetaString(t.Meta, "trigger", "name"),
 	}
 	if t.Status == domain.StatusInProgress {
 		n.Holder = t.Holder
@@ -215,18 +211,6 @@ func (c *View) childIDs(ctx context.Context, id string, windows []holdWindow) ([
 		}
 	}
 	return out, nil
-}
-
-func triggerName(meta json.RawMessage) string {
-	var m struct {
-		Trigger struct {
-			Name string `json:"name"`
-		} `json:"trigger"`
-	}
-	if len(meta) == 0 || json.Unmarshal(meta, &m) != nil {
-		return ""
-	}
-	return m.Trigger.Name
 }
 
 // creatorIDs are the tickets t's creator held when it created t: childIDs

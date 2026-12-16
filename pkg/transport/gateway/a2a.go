@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -196,23 +195,12 @@ func (a *A2A) start(ctx context.Context, t domain.Ticket) {
 
 // chatCause is meta.escalation.cause, the escalation kind.
 func chatCause(t domain.Ticket) string {
-	var c struct {
-		Cause string `json:"cause"`
-	}
-	if raw, ok := ticketMeta(t)["escalation"]; ok {
-		_ = json.Unmarshal(raw, &c)
-	}
-	return c.Cause
+	return domain.MetaString(t.Meta, domain.MetaEscalation, "cause")
 }
 
 // metaEscalationAny is meta.gateway even without a chat thread.
 func metaEscalationAny(t domain.Ticket) (Escalation, bool) {
-	var e Escalation
-	raw, ok := ticketMeta(t)[MetaPack]
-	if !ok || json.Unmarshal(raw, &e) != nil {
-		return e, false
-	}
-	return e, true
+	return domain.DecodeMeta[Escalation](t.Meta, MetaPack)
 }
 
 // a2aConv is one escalation's conversation with the peer.

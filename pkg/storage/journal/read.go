@@ -26,6 +26,7 @@ import (
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -45,19 +46,13 @@ const (
 	RecallBytes = 64 << 10
 )
 
-// Redactor redacts one journal message. The controller builds it from
-// its rules and the session's env.
-type Redactor interface {
-	JSON(json.RawMessage) json.RawMessage
-}
-
 // Access is read access to one session's journal that the controller has
 // already authorized.
 type Access struct {
 	// Dir is the session dir holding journal.ndjson or its .zst.
 	Dir string
-	// Redact is applied to every frame returned.
-	Redact Redactor
+	// Redact is applied to every frame returned when non-nil.
+	Redact *redact.Redactor
 }
 
 // ValidatePage checks the caller's paging parameters.
@@ -98,7 +93,11 @@ func Page(a Access, p rpc.SessionJournalParams) (rpc.SessionJournalResult, error
 		if (p.From != "" && f.From != p.From) || (len(p.Kinds) > 0 && !slices.ContainsFunc(frameKinds(f.Msg), func(k string) bool { return slices.Contains(p.Kinds, k) })) {
 			continue
 		}
-		res.Frames = append(res.Frames, rpc.JournalFrame{Seq: f.Seq, T: f.T, From: f.From, Msg: a.Redact.JSON(f.Msg)})
+		msg := f.Msg
+		if a.Redact != nil {
+			msg = a.Redact.JSON(msg)
+		}
+		res.Frames = append(res.Frames, rpc.JournalFrame{Seq: f.Seq, T: f.T, From: f.From, Msg: msg})
 	}
 	return res, nil
 }
@@ -106,14 +105,7 @@ func Page(a Access, p rpc.SessionJournalParams) (rpc.SessionJournalResult, error
 // frameKinds are msg.method and params.update.sessionUpdate, the two
 // things callers filter on.
 func frameKinds(msg json.RawMessage) []string {
-	var m struct {
-		Method string `json:"method"`
-		Params struct {
-			Update struct {
-				SessionUpdate string `json:"sessionUpdate"`
-			} `json:"update"`
-		} `json:"params"`
-	}
+	var m FrameInfo
 	if json.Unmarshal(msg, &m) != nil {
 		return nil
 	}

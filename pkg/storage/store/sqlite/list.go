@@ -3,106 +3,34 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
-
-	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 
 	"github.com/nullism/bqb"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqldb"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
-// Ticket reads built in Go (#579 step 3): List builds its WHERE from the
-// Filter fields with bqb, and ClaimNext shares the readiness fragments
-// below, so the rule that makes a ticket ready is written once. The
-// backend renders placeholders (Driver.Render). Every value is bound;
-// only fixed SQL text is concatenated.
+// SQLite ticket reads (#579 step 3): List and ClaimNext build their WHERE
+// clauses with SQLite-specific planner hints (partial indexes #1293, #1325,
+// #1412; uncorrelated IN lists JOB-191; CROSS JOIN ticket_meta_newest #1314;
+// MATERIALIZED recent-closed CTE). Every value is bound; only fixed SQL text
+// is concatenated.
 
-const ticketCols = "t.id, t.project, t.kind, t.title, t.body, t.status, t.resolution, t.priority, t.pool, " +
-	"t.holder, t.lease_until, t.fence, t.parent_id, t.defer_until, t.ephemeral, t.fields, t.meta, " +
-	"t.revision, t.created_by, t.created_at, t.updated_at, t.closed_at, t.f_key, t.f_to, t.f_state, " +
-	"t.f_workflow, t.f_index, t.f_waiting"
-
-// Readiness fragments over tickets aliased t.
-const (
-	// A blocks or waits_for target that is open, or a step that closed
-	// other than done or skipped, blocks t (#90, #385).
-	notBlocked = `NOT EXISTS (
-    SELECT 1 FROM edges e JOIN tickets b ON b.id = e.to_id
-    WHERE e.from_id = t.id AND e.kind IN ('blocks','waits_for')
-      AND (b.status <> 'closed' OR (b.kind = 'step' AND b.resolution NOT IN ('done','skipped'))))`
-	// Every resource t needs has a free slot (#400). Occupancy is
-	// in-progress tickets naming the same key; a key "name:..." takes
-	// the cap of "name"; a key with no cap is unlimited. h.id <> t.id
-	// leaves out a holder's own in-progress ticket.
-	slotsFree = `NOT EXISTS (
-    SELECT 1 FROM ticket_resources r
-    JOIN resource_caps c ON c.name = r.rkey OR c.name = r.rname
-    WHERE r.ticket_id = t.id AND c.capacity <= (
-      SELECT count(*) FROM ticket_resources hr JOIN tickets h ON h.id = hr.ticket_id
-      WHERE h.status = 'in_progress' AND h.id <> t.id AND hr.rkey = r.rkey))`
-	// A provider resource needs a ready slot (#407).
-	providerReady = `NOT EXISTS (
-    SELECT 1 FROM ticket_resources r
-    JOIN resource_providers p ON p.name = r.rkey
-    WHERE r.ticket_id = t.id
-      AND NOT EXISTS (SELECT 1 FROM resource_slots s WHERE s.pool = p.name AND s.state = 'ready'))`
-	// fields.wait parks a ticket until the controller clears it (#381).
-	notWaiting = "t.f_waiting = 0"
-)
-
-func strs[T ~string](xs []T) []string {
-	out := make([]string, len(xs))
-	for i, x := range xs {
-		out[i] = string(x)
-	}
-	return out
-}
-
-// filterKinds is f.Kinds plus f.Kind; Ready with none means the
-// claimable kinds.
-func filterKinds(f store.Filter) []string {
-	ks := strs(f.Kinds)
-	if f.Kind != "" {
-		ks = append(ks, string(f.Kind))
-	}
-	if len(ks) == 0 && f.Ready {
-		ks = strs(domain.ClaimableKinds)
-	}
-	return ks
-}
-
-func filterStatuses(f store.Filter) []string {
-	ss := strs(f.Statuses)
-	if f.Status != "" {
-		ss = append(ss, string(f.Status))
-	}
-	return ss
-}
-
-// listQuery builds the List statement for f at now (ms).
+// listQuery builds the List statement for f at now (ns).
 func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	terms, err := store.QueryTerms(f.Query)
 	if err != nil {
 		return nil, err
 	}
-	metas := f.Meta
-	if f.MetaPack != "" && f.MetaKey != "" {
-		metas = append([]store.MetaMatch{{Pack: f.MetaPack, Key: f.MetaKey, Value: f.MetaValue}}, metas...)
-	}
-	if len(metas) > store.MaxMetaFilters {
-		return nil, fmt.Errorf("%w: at most %d meta filters", domain.ErrInvalid, store.MaxMetaFilters)
+	metas, err := ticketstore.MetaMatches(f)
+	if err != nil {
+		return nil, err
 	}
 	order := f.Order
 	w := bqb.Optional("WHERE")
-	for _, term := range terms {
-		w.And(`(LOWER(t.id) LIKE ? ESCAPE '!' OR LOWER(t.title) LIKE ? ESCAPE '!'
- OR LOWER(t.body) LIKE ? ESCAPE '!' OR LOWER(CAST(t.fields AS TEXT)) LIKE ? ESCAPE '!'
- OR LOWER(CAST(t.meta AS TEXT)) LIKE ? ESCAPE '!')`, term, term, term, term, term)
-	}
+	ticketstore.AddTextTerms(w, terms)
 	eq := func(col, v string) {
 		if v != "" {
 			w.And("t."+col+" = ?", v)
@@ -129,7 +57,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	eq("f_key", f.Key)
 	eq("f_workflow", f.Workflow)
 	eq("f_state", f.State)
-	ks := filterKinds(f)
+	ks := ticketstore.FilterKinds(f)
 	if len(ks) > 0 {
 		w.And("t.kind IN (?)", ks)
 		if f.State != "" && len(ks) == 1 && ks[0] == string(domain.KindRun) {
@@ -140,7 +68,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 			w.And("t.kind = 'run'")
 		}
 	}
-	ss := filterStatuses(f)
+	ss := ticketstore.FilterStatuses(f)
 	// Open work is a few tickets: a meta filter on it starts from them
 	// (openMeta). Otherwise a newest or oldest list starts from the
 	// meta index, which holds created_at (metaOrdered).
@@ -164,26 +92,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	case len(ss) > 0:
 		w.And("t.status IN (?)", ss)
 	}
-	if f.Unheld {
-		w.And("t.holder = ''")
-	}
-	if len(f.PoolNotIn) > 0 {
-		w.And("(t.pool = '' OR t.pool NOT IN (?))", f.PoolNotIn)
-	}
-	if !f.Since.IsZero() {
-		w.And("t.updated_at >= ?", ns(f.Since))
-	}
-	if !f.KeepClosedSince.IsZero() {
-		w.And("(t.status <> 'closed' OR t.closed_at >= ?)", ns(f.KeepClosedSince))
-	}
-	if f.Created != nil {
-		if !f.Created.Since.IsZero() {
-			w.And("t.created_at >= ?", ns(f.Created.Since))
-		}
-		if !f.Created.Until.IsZero() {
-			w.And("t.created_at < ?", ns(f.Created.Until))
-		}
-	}
+	ticketstore.AddRangeFilters(w, f)
 	// Label and meta filters are uncorrelated IN lists, not EXISTS: with
 	// statistics SQLite planned the EXISTS form for some values as a scan
 	// of tickets that probed ticket_meta_lookup per row, 330ms for one
@@ -222,47 +131,11 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		w.And("UPPER((SELECT m.value FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = 'linear' AND m.mkey = 'issue')) = UPPER(?)", f.LinearIssue)
 	}
 	if f.Ready {
-		w.And("t.status = 'open'")
-		w.And("t.defer_until <= ?", now)
-		w.And(notWaiting)
-		w.And(notBlocked)
-		w.And(slotsFree)
-		w.And(providerReady)
+		ticketstore.AddReadyFilter(w, now)
 	}
-	var by string
-	switch order {
-	case "", store.OrderPriority:
-		by = "t.priority, t.created_at, t.id"
-		if f.After != "" {
-			w.And(`EXISTS (SELECT 1 FROM tickets a WHERE a.id = ?
-      AND (t.priority > a.priority OR (t.priority = a.priority AND (t.created_at > a.created_at
-        OR (t.created_at = a.created_at AND t.id > a.id)))))`, f.After)
-		}
-	case store.OrderNewest:
-		by = "t.created_at DESC, t.id DESC"
-		if metaOrdered {
-			by = "m0.created_at DESC, m0.ticket_id DESC"
-		}
-		if f.After != "" {
-			w.And(`EXISTS (SELECT 1 FROM tickets a WHERE a.id = ?
-      AND (t.created_at < a.created_at OR (t.created_at = a.created_at AND t.id < a.id)))`, f.After)
-		}
-	case store.OrderOldest:
-		by = "t.created_at, t.id"
-		if metaOrdered {
-			by = "m0.created_at, m0.ticket_id"
-		}
-		if f.After != "" {
-			w.And(`EXISTS (SELECT 1 FROM tickets a WHERE a.id = ?
-      AND (t.created_at > a.created_at OR (t.created_at = a.created_at AND t.id > a.id)))`, f.After)
-		}
-	case store.OrderIndex:
-		if f.After != "" {
-			return nil, fmt.Errorf("%w: order %q has no cursor", domain.ErrInvalid, order)
-		}
-		by = "t.f_index, t.created_at, t.id"
-	default:
-		return nil, fmt.Errorf("%w: order %q", domain.ErrInvalid, order)
+	by, err := ticketstore.OrderClause(w, order, f.After, metaOrdered)
+	if err != nil {
+		return nil, err
 	}
 	from := "tickets t"
 	if metaOrdered {
@@ -279,10 +152,10 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		// the single pass, and keep using the ordered index for meta lists.
 		recent := bqb.New("SELECT t.id, t.created_at FROM tickets t ? ORDER BY "+by+
 			" LIMIT CAST(? AS BIGINT)", w, ticketstore.Limit(f.Limit))
-		return bqb.New("WITH recent AS MATERIALIZED (?) SELECT "+ticketCols+
+		return bqb.New("WITH recent AS MATERIALIZED (?) SELECT "+ticketstore.TicketCols+
 			" FROM recent r CROSS JOIN tickets t ON t.id = r.id ORDER BY r.created_at DESC, r.id DESC", recent), nil
 	}
-	q := bqb.New("SELECT "+ticketCols+" FROM "+from+" ?", w)
+	q := bqb.New("SELECT "+ticketstore.TicketCols+" FROM "+from+" ?", w)
 	q.Space("ORDER BY " + by)
 	if f.Limit >= 0 {
 		// CAST keeps the statement text the same for every limit: a bare
@@ -298,7 +171,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 // already holds its provider slots.
 func candidateQuery(req store.ClaimNext, now int64) *bqb.Query {
 	w := bqb.New("t.project = ?", req.Project)
-	w.And("t.kind IN (?)", filterKinds(store.Filter{Kinds: req.Kinds, Ready: true}))
+	w.And("t.kind IN (?)", ticketstore.FilterKinds(store.Filter{Kinds: req.Kinds, Ready: true}))
 	queue := bqb.New("t.status = 'open' AND t.holder = '' AND t.pool = ?", req.Pool)
 	repoFilter(queue, req.Repo, req.RepoNotIn)
 	// ClaimNext validates that Holder is nonempty. Spell it out so SQLite
@@ -308,11 +181,11 @@ func candidateQuery(req store.ClaimNext, now int64) *bqb.Query {
     (t.status IN ('in_progress', 'open') AND t.holder <> '' AND t.holder = ?)
     OR (?))`, req.Holder, queue)
 	w.And("t.defer_until <= ?", now)
-	w.And(notWaiting)
-	w.And(notBlocked)
-	w.And(slotsFree)
-	w.And("(t.status = 'in_progress' OR " + providerReady + ")")
-	return bqb.New("SELECT "+ticketCols+" FROM tickets t WHERE ? ORDER BY "+
+	w.And(ticketstore.NotWaiting)
+	w.And(ticketstore.NotBlocked)
+	w.And(ticketstore.SlotsFree)
+	w.And("(t.status = 'in_progress' OR " + ticketstore.ProviderReady + ")")
+	return bqb.New("SELECT "+ticketstore.TicketCols+" FROM tickets t WHERE ? ORDER BY "+
 		"CASE WHEN t.status = 'in_progress' THEN 0 WHEN t.holder <> '' THEN 1 ELSE 2 END, "+
 		"t.priority, t.created_at, t.id LIMIT 1", w)
 }
@@ -333,72 +206,18 @@ func repoFilter(w *bqb.Query, repo string, notIn []string) {
 	}
 }
 
-type rowScanner interface{ Scan(dest ...any) error }
-
-func scanTicket(r rowScanner) (sqldb.Ticket, error) {
-	var i sqldb.Ticket
-	err := r.Scan(&i.ID, &i.Project, &i.Kind, &i.Title, &i.Body, &i.Status, &i.Resolution, &i.Priority,
-		&i.Pool, &i.Holder, &i.LeaseUntil, &i.Fence, &i.ParentID, &i.DeferUntil, &i.Ephemeral, &i.Fields,
-		&i.Meta, &i.Revision, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt, &i.ClosedAt, &i.FKey, &i.FTo,
-		&i.FState, &i.FWorkflow, &i.FIndex, &i.FWaiting)
-	return i, err
-}
-
-// conn is d through its statement cache (#433).
-func (s *Store) conn(d sqldb.DBTX) sqldb.DBTX {
-	if db, ok := d.(*sql.DB); ok && db == s.rdb {
-		return s.rc.conn(d)
-	}
-	return s.wc.conn(d)
-}
-
-func (s *Store) render(q *bqb.Query) (string, []any, error) { return q.ToSql() }
-
-func (s *Store) queryTickets(ctx context.Context, d sqldb.DBTX, q *bqb.Query) ([]sqldb.Ticket, error) {
-	text, args, err := s.render(q)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.conn(d).QueryContext(ctx, text, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	out := []sqldb.Ticket{}
-	for rows.Next() {
-		t, err := scanTicket(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
-}
-
 // List returns tickets matching f in f.Order.
 func (s *Store) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	q, err := listQuery(f, ns(s.Now()))
+	q, err := listQuery(f, ticketstore.NS(s.Now()))
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.queryTickets(ctx, s.rdb, q)
-	if err != nil {
-		return nil, err
-	}
-	return s.ListRows(ctx, rows)
+	return s.ListQuery(ctx, q)
 }
 
-// claimCandidate reads ClaimNext's candidate in tx; sql.ErrNoRows means
-// none.
+// claimCandidate reads ClaimNext's candidate in tx; sql.ErrNoRows means none.
 func (s *Store) claimCandidate(ctx context.Context, tx *sql.Tx, req store.ClaimNext) (string, error) {
-	rows, err := s.queryTickets(ctx, tx, candidateQuery(req, ns(s.Now())))
-	if err != nil {
-		return "", err
-	}
-	if len(rows) == 0 {
-		return "", sql.ErrNoRows
-	}
-	return rows[0].ID, nil
+	return s.CandidateID(ctx, tx, candidateQuery(req, ticketstore.NS(s.Now())))
 }
 
 // onlyOpen reports whether ss names statuses and all of them are open work.

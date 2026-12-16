@@ -61,11 +61,24 @@ func (c *Controller) queue() *queue.Service {
 }
 
 func (c *Controller) compressor() *journal.Sweeper {
-	return c.services.compress.get(func() *journal.Sweeper { return journal.NewSweeper(compressHost{journalHost{c}}, c.log) })
+	return c.services.compress.get(func() *journal.Sweeper {
+		return &journal.Sweeper{Store: c.store, SessionDir: c.root.SessionDir, Log: c.log}
+	})
 }
 
 func (c *Controller) shipper() *journal.Shipper {
-	return c.services.ship.get(func() *journal.Shipper { return journal.NewShipper(shipHost{journalHost{c}}, c.log, c.metrics) })
+	return c.services.ship.get(func() *journal.Shipper {
+		return journal.NewShipper(journal.ShipOptions{
+			Store:      c.store,
+			Config:     c.config,
+			Now:        c.now,
+			After:      c.after,
+			SessionDir: c.root.SessionDir,
+			Redactor:   func(id string) *redact.Redactor { return c.redactor(sessionEnv(c.root.SessionDir(id))) },
+			Log:        c.log,
+			Metrics:    c.metrics,
+		})
+	})
 }
 
 func (c *Controller) linearSvc() *linearsvc.Service {

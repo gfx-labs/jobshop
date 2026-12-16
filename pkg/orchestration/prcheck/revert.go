@@ -2,7 +2,6 @@ package prcheck
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -80,13 +79,10 @@ func Revert(ctx context.Context, st store.Store, src github.PullSource, repo str
 		}
 	}
 	issue := ""
-	var m struct {
-		GitHub struct {
-			Issue any `json:"issue"`
-		} `json:"github"`
-	}
-	if json.Unmarshal(run.Meta, &m) == nil {
-		if i := github.RefNumber(m.GitHub.Issue); i > 0 {
+	if gh, ok := domain.DecodeMeta[struct {
+		Issue any `json:"issue"`
+	}](run.Meta, "github"); ok {
+		if i := github.RefNumber(gh.Issue); i > 0 {
 			issue = fmt.Sprintf(" for issue #%d", i)
 		}
 	}

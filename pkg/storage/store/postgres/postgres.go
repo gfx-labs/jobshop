@@ -1,7 +1,7 @@
 // Package postgres is the Postgres store backend (#493, JOB-41). It owns
-// its SQL (pgdb, list.go), transactions, retries and connection pools;
-// it shares only the pkg/storage/store types and the pure rules in storerules
-// with the SQLite store.
+// its driver, transactions, retries, partitioning, FOR UPDATE SKIP LOCKED
+// claim queries and connection pools; it shares store types and core SQL
+// logic in internal/ticketstore with the SQLite backend.
 package postgres
 
 import (

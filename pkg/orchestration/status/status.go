@@ -151,17 +151,14 @@ func blocked(ts []domain.Ticket) rpc.StatusBlocked {
 			continue
 		}
 		it := rpc.StatusBlockedItem{ID: t.ID, Project: t.Project, Kind: string(t.Kind), Title: t.Title, Since: t.CreatedAt.UTC()}
-		var m struct {
-			Report struct {
-				Note string    `json:"note"`
-				By   string    `json:"by"`
-				At   time.Time `json:"at"`
-			} `json:"report"`
-		}
-		if json.Unmarshal(t.Meta, &m) == nil {
-			it.Note, it.By = m.Report.Note, m.Report.By
-			if !m.Report.At.IsZero() {
-				it.Since = m.Report.At.UTC()
+		if rep, ok := domain.DecodeMeta[struct {
+			Note string    `json:"note"`
+			By   string    `json:"by"`
+			At   time.Time `json:"at"`
+		}](t.Meta, "report"); ok {
+			it.Note, it.By = rep.Note, rep.By
+			if !rep.At.IsZero() {
+				it.Since = rep.At.UTC()
 			}
 		}
 		out.Items = append(out.Items, it)

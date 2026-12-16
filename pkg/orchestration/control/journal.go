@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -12,7 +11,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/support/redact"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -130,57 +128,10 @@ func (c *Controller) journalBackfill(ctx context.Context, sc scope, p rpc.Journa
 	return res, nil
 }
 
-// journalHost provides the reads shared by shipping and compression.
-type journalHost struct{ c *Controller }
-
-func (h journalHost) Now() time.Time              { return h.c.now() }
-func (h journalHost) SessionDir(id string) string { return h.c.root.SessionDir(id) }
-func (h journalHost) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	return h.c.store.List(ctx, f)
-}
-
-type shipHost struct{ journalHost }
-
-func (h shipHost) Config() *config.Config                 { return h.c.config() }
-func (h shipHost) After(d time.Duration) <-chan time.Time { return h.c.after(d) }
-func (h shipHost) Redactor(session string) *redact.Redactor {
-	return h.c.redactor(sessionEnv(h.SessionDir(session)))
-}
-
-func (h shipHost) SaveCursor(ctx context.Context, session string, seq int64) error {
-	return h.c.updateSessionFields(ctx, session, func(f *domain.SessionFields) { f.ShippedSeq = max(f.ShippedSeq, seq) })
-}
-
-// Work is a ticket's run, workflow and step, for row fields.
-func (h shipHost) Work(id string) journal.Work {
-	ctx := context.WithoutCancel(h.c.ctx)
-	t, err := h.c.store.Get(ctx, id)
-	if err != nil || t.Kind != domain.KindStep {
-		return journal.Work{}
-	}
-	sf, err := domain.DecodeFields[domain.StepFields](t)
-	if err != nil {
-		return journal.Work{}
-	}
-	w := journal.Work{Run: sf.Run, Step: sf.Step}
-	if run, err := h.c.store.Get(ctx, sf.Run); err == nil {
-		if rf, err := domain.DecodeFields[domain.RunFields](run); err == nil {
-			w.Workflow = rf.Workflow
-		}
-	}
-	return w
-}
-
 // maybeCompressJournals is the tick step: it starts a sweep when due.
 func (c *Controller) maybeCompressJournals(_ context.Context, passCfg *config.Config) {
-	c.compressor().Maybe(passCfg.Journal.Compress)
+	c.compressor().Maybe(c.ctx, c.now(), passCfg.Journal.Compress, c.wg.Go)
 }
-
-// compressHost is the controller as journal.CompressHost.
-type compressHost struct{ journalHost }
-
-func (h compressHost) Go(f func())              { h.c.wg.Go(f) }
-func (h compressHost) Context() context.Context { return h.c.ctx }
 
 // recall searches comments, session journals and learnings (#265). The
 // project scope is decided here and the three sources are merged here;

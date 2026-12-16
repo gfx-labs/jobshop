@@ -52,12 +52,8 @@ type Meta struct {
 
 // Of is meta.question of a question ticket.
 func Of(t domain.Ticket) (Meta, bool) {
-	var m map[string]json.RawMessage
-	var q Meta
-	if json.Unmarshal(t.Meta, &m) != nil || json.Unmarshal(m[domain.MetaQuestion], &q) != nil || q.Ticket == "" {
-		return q, false
-	}
-	return q, true
+	q, ok := domain.DecodeMeta[Meta](t.Meta, domain.MetaQuestion)
+	return q, ok && q.Ticket != ""
 }
 
 // Options checks the asker's options and numbers them 1..n.

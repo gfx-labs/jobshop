@@ -20,7 +20,7 @@ func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (store.Thre
 	var err error
 	if p.Edges {
 		th.Edges = []domain.Edge{}
-		err = s.engine.Each(ctx, bqb.New("SELECT from_id, to_id, kind, created_at FROM edges "+
+		err = s.Each(ctx, bqb.New("SELECT from_id, to_id, kind, created_at FROM edges "+
 			"WHERE from_id = ? OR to_id = ? ORDER BY created_at, from_id, to_id, kind", id, id),
 			func(r *sql.Rows) error {
 				var e domain.Edge
@@ -28,7 +28,7 @@ func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (store.Thre
 				if err := r.Scan(&e.From, &e.To, &e.Kind, &at); err != nil {
 					return err
 				}
-				e.CreatedAt = fromNS(at)
+				e.CreatedAt = FromNS(at)
 				th.Edges = append(th.Edges, e)
 				return nil
 			})
@@ -38,7 +38,7 @@ func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (store.Thre
 	}
 	if p.Comments {
 		th.Comments = []domain.Comment{}
-		err = s.engine.Each(ctx, bqb.New("SELECT id, ticket_id, author, body, created_at FROM comments "+
+		err = s.Each(ctx, bqb.New("SELECT id, ticket_id, author, body, created_at FROM comments "+
 			"WHERE ticket_id = ? AND deleted = 0 ORDER BY id", id),
 			func(r *sql.Rows) error {
 				var c domain.Comment
@@ -46,7 +46,7 @@ func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (store.Thre
 				if err := r.Scan(&c.ID, &c.TicketID, &c.Author, &c.Body, &at); err != nil {
 					return err
 				}
-				c.CreatedAt = fromNS(at)
+				c.CreatedAt = FromNS(at)
 				th.Comments = append(th.Comments, c)
 				return nil
 			})
@@ -68,7 +68,7 @@ func (s *Core) CommentsFor(ctx context.Context, ids []string) (map[string][]doma
 	if len(ids) == 0 {
 		return out, nil
 	}
-	err := s.engine.Each(ctx, bqb.New("SELECT id, ticket_id, author, body, created_at FROM comments "+
+	err := s.Each(ctx, bqb.New("SELECT id, ticket_id, author, body, created_at FROM comments "+
 		"WHERE ticket_id IN (?) AND deleted = 0 ORDER BY id", ids),
 		func(r *sql.Rows) error {
 			var c domain.Comment
@@ -76,7 +76,7 @@ func (s *Core) CommentsFor(ctx context.Context, ids []string) (map[string][]doma
 			if err := r.Scan(&c.ID, &c.TicketID, &c.Author, &c.Body, &at); err != nil {
 				return err
 			}
-			c.CreatedAt = fromNS(at)
+			c.CreatedAt = FromNS(at)
 			out[c.TicketID] = append(out[c.TicketID], c)
 			return nil
 		})
@@ -87,7 +87,7 @@ func (s *Core) CommentsFor(ctx context.Context, ids []string) (map[string][]doma
 // and the newest seq.
 func (s *Core) Changes(ctx context.Context, after int64, n int) (store.ChangePage, error) {
 	var p store.ChangePage
-	err := s.engine.Each(ctx, bqb.New("SELECT CAST(COALESCE(MAX(seq), 0) AS BIGINT) FROM history"),
+	err := s.Each(ctx, bqb.New("SELECT CAST(COALESCE(MAX(seq), 0) AS BIGINT) FROM history"),
 		func(r *sql.Rows) error { return r.Scan(&p.Last) })
 	if err != nil || n < 0 {
 		return p, err
@@ -103,7 +103,7 @@ func (s *Core) Changes(ctx context.Context, after int64, n int) (store.ChangePag
 
 func (s *Core) historyRows(ctx context.Context, where *bqb.Query) ([]store.HistoryEntry, error) {
 	out := []store.HistoryEntry{}
-	err := s.engine.Each(ctx, bqb.New("SELECT seq, ticket_id, at, actor, op, revision, diff FROM history ?", where),
+	err := s.Each(ctx, bqb.New("SELECT seq, ticket_id, at, actor, op, revision, diff FROM history ?", where),
 		func(r *sql.Rows) error {
 			var h store.HistoryEntry
 			var at int64
@@ -111,7 +111,7 @@ func (s *Core) historyRows(ctx context.Context, where *bqb.Query) ([]store.Histo
 			if err := r.Scan(&h.Seq, &h.TicketID, &at, &h.Actor, &h.Op, &h.Revision, &diff); err != nil {
 				return err
 			}
-			h.At, h.Diff = fromNS(at), json.RawMessage(diff)
+			h.At, h.Diff = FromNS(at), json.RawMessage(diff)
 			out = append(out, h)
 			return nil
 		})
@@ -124,10 +124,10 @@ func (s *Core) historyRows(ctx context.Context, where *bqb.Query) ([]store.Histo
 // trace to confirm with the ticket's hold windows (JOB-190).
 func (s *Core) HeldAt(ctx context.Context, actor string, at time.Time) ([]string, error) {
 	out := []string{}
-	err := s.engine.Each(ctx, bqb.New("SELECT h.ticket_id FROM history h WHERE h.op = 'claim' AND h.actor = ? AND h.at <= ? "+
+	err := s.Each(ctx, bqb.New("SELECT h.ticket_id FROM history h WHERE h.op = 'claim' AND h.actor = ? AND h.at <= ? "+
 		"AND NOT EXISTS (SELECT 1 FROM history e WHERE e.ticket_id = h.ticket_id AND e.seq > h.seq AND e.at < ? "+
 		"AND (e.op IN ('close', 'release', 'lease_expired') OR (e.op = 'claim' AND e.actor <> h.actor))) "+
-		"GROUP BY h.ticket_id ORDER BY MIN(h.seq)", actor, ns(at), ns(at)),
+		"GROUP BY h.ticket_id ORDER BY MIN(h.seq)", actor, NS(at), NS(at)),
 		func(r *sql.Rows) error {
 			var id string
 			if err := r.Scan(&id); err != nil {

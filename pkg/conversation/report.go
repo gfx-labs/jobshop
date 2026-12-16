@@ -110,12 +110,8 @@ func (rm Report) Comment(question string) string {
 
 // ReportOf is the ticket's last report, if any.
 func ReportOf(t domain.Ticket) (Report, bool) {
-	var m map[string]json.RawMessage
-	var rm Report
-	if json.Unmarshal(t.Meta, &m) != nil || json.Unmarshal(m[ReportPack], &rm) != nil || rm.State == "" {
-		return rm, false
-	}
-	return rm, true
+	rm, ok := domain.DecodeMeta[Report](t.Meta, ReportPack)
+	return rm, ok && rm.State != ""
 }
 
 // NewQuestion builds a message addressed only to a human. Inherit issue

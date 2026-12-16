@@ -15,7 +15,7 @@ import (
 // listed the whole tickets for this, labels query included (#1361).
 func (s *Store) ClosedSessions(ctx context.Context) ([]store.ClosedSession, error) {
 	out := []store.ClosedSession{}
-	err := s.each(ctx, bqb.New("SELECT id, CAST(fields AS jsonb)->>'ended' IS NOT NULL FROM tickets "+
+	err := s.Each(ctx, bqb.New("SELECT id, CAST(fields AS jsonb)->>'ended' IS NOT NULL FROM tickets "+
 		"WHERE kind = ? AND status = ? ORDER BY id", string(domain.KindSession), string(domain.StatusClosed)),
 		func(r *sql.Rows) error {
 			var c store.ClosedSession

@@ -48,14 +48,6 @@ type Escalation struct {
 	A2A map[string]*A2AState `json:"a2a,omitempty"`
 }
 
-func ticketMeta(t domain.Ticket) map[string]json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(t.Meta) > 0 {
-		_ = json.Unmarshal(t.Meta, &m)
-	}
-	return m
-}
-
 // chatMeta is meta.escalation, the controller's escalation chat (#379).
 type chatMeta struct {
 	Key     string `json:"key"`
@@ -64,12 +56,8 @@ type chatMeta struct {
 }
 
 func metaChat(t domain.Ticket) (chatMeta, bool) {
-	var c chatMeta
-	raw, ok := ticketMeta(t)["escalation"]
-	if !ok || json.Unmarshal(raw, &c) != nil || c.Key == "" || c.Session == "" {
-		return c, false
-	}
-	return c, true
+	c, ok := domain.DecodeMeta[chatMeta](t.Meta, domain.MetaEscalation)
+	return c, ok && c.Key != "" && c.Session != ""
 }
 
 // updateGatewayMeta reads the ticket, lets fn change its meta.gateway, and
@@ -87,7 +75,7 @@ func updateGatewayMeta(ctx context.Context, ctl Controller, id string, fn func(t
 		if err := fn(t, &e, ok); err != nil {
 			return t, err
 		}
-		m := ticketMeta(t)
+		m := domain.MetaMap(t.Meta)
 		m[MetaPack], _ = json.Marshal(e)
 		mb, err := json.Marshal(m)
 		if err != nil {

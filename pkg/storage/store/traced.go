@@ -22,6 +22,8 @@ func Traced(s Store) Store { return &tracedStore{Store: s} }
 
 type tracedStore struct{ Store }
 
+var _ Store = (*tracedStore)(nil)
+
 // slow records the call op that began at start.
 func slow(ctx context.Context, op, coll string, start time.Time, err error) {
 	attrs := []attribute.KeyValue{telemetry.AttrStoreOp.String(op)}
@@ -173,6 +175,13 @@ func (t *tracedStore) ClosedSessions(ctx context.Context) ([]ClosedSession, erro
 	return r, err
 }
 
+func (t *tracedStore) Maintain(ctx context.Context) error {
+	start := time.Now()
+	err := t.Store.Maintain(ctx)
+	slow(ctx, "maintain", "", start, err)
+	return err
+}
+
 func (t *tracedStore) Recall(ctx context.Context, q RecallQuery) ([]RecallHit, error) {
 	start := time.Now()
 	r, err := t.Store.Recall(ctx, q)
@@ -192,6 +201,8 @@ type tracedCollection struct {
 	Collection
 	name string
 }
+
+var _ Collection = (*tracedCollection)(nil)
 
 func (t *tracedCollection) Put(ctx context.Context, r Record) (Record, bool, error) {
 	start := time.Now()

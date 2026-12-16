@@ -1,13 +1,6 @@
-// Package storerules holds the I/O-free ticket rules every store must
-// apply the same way (JOB-40): claim and fence decisions, release,
-// handoff, close and step failure transitions, the revision bump, update
-// diffs and the field-derived columns. A store loads a ticket, calls a
-// rule, then writes the result in its own transaction. Plain glue stays
-// in each store; nothing here touches a database.
-package storerules
+package ticketstore
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -17,21 +10,25 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
-// Stamp is the time stored for now: UTC, nanosecond precision, as the
-// stores keep timestamps (JOB-58). Round(0) drops the monotonic reading.
-func Stamp(now time.Time) time.Time { return now.UTC().Round(0) }
+// Pure ticket rules both SQL engines share (JOB-40): claim and fence
+// decisions, release, handoff, close and step failure transitions, the
+// revision bump, and update diffs.
 
-// Clock hands out strictly increasing creation times (JOB-58): a batch
+// stamp is the time stored for now: UTC, nanosecond precision, as the
+// stores keep timestamps (JOB-58). Round(0) drops the monotonic reading.
+func stamp(now time.Time) time.Time { return now.UTC().Round(0) }
+
+// monoClock hands out strictly increasing creation times (JOB-58): a batch
 // insert in one transaction gets distinct, ordered created_at values,
 // so ticket order reaches the id tiebreak only across controllers.
-type Clock struct {
+type monoClock struct {
 	mu   sync.Mutex
 	last int64
 }
 
 // Next returns now, or 1ns after the last value when the clock returned
 // the same or an earlier time.
-func (c *Clock) Next(now time.Time) time.Time {
+func (c *monoClock) Next(now time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := now.UnixNano()
@@ -44,7 +41,7 @@ func (c *Clock) Next(now time.Time) time.Time {
 
 // Floor returns now, or the last value Next handed out when now is
 // earlier, so a write after a ticket creation is never stamped before it.
-func (c *Clock) Floor(now time.Time) time.Time {
+func (c *monoClock) Floor(now time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if now.UnixNano() < c.last {
@@ -55,33 +52,33 @@ func (c *Clock) Floor(now time.Time) time.Time {
 
 // Seed starts the clock at last (unix ns), the newest stored creation
 // time, so a restarted store does not hand out times below it.
-func (c *Clock) Seed(last int64) {
+func (c *monoClock) Seed(last int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.last = max(c.last, last)
 }
 
-// Bump moves t to its next revision at now and returns the revision the
+// bump moves t to its next revision at now and returns the revision the
 // guarded write must still find.
-func Bump(t *domain.Ticket, now time.Time) (prev int64) {
+func bump(t *domain.Ticket, now time.Time) (prev int64) {
 	prev = t.Revision
 	t.Revision++
-	t.UpdatedAt = Stamp(now)
+	t.UpdatedAt = stamp(now)
 	return prev
 }
 
-// CheckLease rejects a claim or heartbeat without a holder or lease.
-func CheckLease(holder string, lease time.Duration) error {
+// checkLease rejects a claim or heartbeat without a holder or lease.
+func checkLease(holder string, lease time.Duration) error {
 	if holder == "" || lease <= 0 {
 		return fmt.Errorf("%w: holder and a positive lease are required", domain.ErrInvalid)
 	}
 	return nil
 }
 
-// CanClaim is the check for claiming one named ticket: it must be open
+// canClaim is the check for claiming one named ticket: it must be open
 // and unassigned or assigned to holder (or already held by holder, a
 // resume), unblocked, and an open one must not wait for a resource slot.
-func CanClaim(t domain.Ticket, holder string, blocked, waitsSlot bool) error {
+func canClaim(t domain.Ticket, holder string, blocked, waitsSlot bool) error {
 	switch {
 	case t.Status == domain.StatusClosed:
 		return fmt.Errorf("%w: %s", domain.ErrClosed, t.ID)
@@ -97,23 +94,23 @@ func CanClaim(t domain.Ticket, holder string, blocked, waitsSlot bool) error {
 	return nil
 }
 
-// StillCandidate rechecks a ClaimNext candidate inside the claiming
+// stillCandidate rechecks a ClaimNext candidate inside the claiming
 // transaction: without a single writer another claimer may have taken it.
-func StillCandidate(t domain.Ticket, holder string) error {
+func stillCandidate(t domain.Ticket, holder string) error {
 	if t.Status == domain.StatusClosed || (t.Holder != "" && t.Holder != holder) {
 		return fmt.Errorf("%w: %s was taken", domain.ErrConflict, t.ID)
 	}
 	return nil
 }
 
-// Claim gives t to holder until now+lease. A fresh claim (from open)
+// claimTicket gives t to holder until now+lease. A fresh claim (from open)
 // bumps the fence; a resume by the same holder keeps it. It returns the
 // claim and the history diff; fresh reports whether slots must be taken.
-func Claim(t *domain.Ticket, holder string, lease time.Duration, now time.Time) (c store.Claim, diff map[string]any, fresh bool) {
+func claimTicket(t *domain.Ticket, holder string, lease time.Duration, now time.Time) (c store.Claim, diff map[string]any, fresh bool) {
 	resumed := t.Status == domain.StatusInProgress
 	t.Status = domain.StatusInProgress
 	t.Holder = holder
-	t.LeaseUntil = Stamp(now.Add(lease))
+	t.LeaseUntil = stamp(now.Add(lease))
 	if !resumed {
 		t.Fence++
 	}
@@ -121,33 +118,33 @@ func Claim(t *domain.Ticket, holder string, lease time.Duration, now time.Time) 
 		map[string]any{"holder": holder, "fence": t.Fence, "resumed": resumed}, !resumed
 }
 
-// Holds reports ErrNotHolder unless c is t's current claim.
-func Holds(t domain.Ticket, c store.Claim) error {
+// holds reports ErrNotHolder unless c is t's current claim.
+func holds(t domain.Ticket, c store.Claim) error {
 	if t.Status != domain.StatusInProgress || t.Holder != c.Holder || t.Fence != c.Fence {
 		return fmt.Errorf("%w: %s", domain.ErrNotHolder, t.ID)
 	}
 	return nil
 }
 
-// Reopen returns t to open and unassigned. Resolution and closed time
+// reopenTicket returns t to open and unassigned. Resolution and closed time
 // are the caller's to clear.
-func Reopen(t *domain.Ticket) {
+func reopenTicket(t *domain.Ticket) {
 	t.Status = domain.StatusOpen
 	t.Holder = ""
 	t.LeaseUntil = time.Time{}
 }
 
-func reopenClosed(t *domain.Ticket) {
-	Reopen(t)
+func clearClosed(t *domain.Ticket) {
+	reopenTicket(t)
 	t.Resolution = ""
 	t.ClosedAt = time.Time{}
 }
 
-// StepFailure counts a failure when t is a step. At the retry limit the
+// stepFailure counts a failure when t is a step. At the retry limit the
 // step is closed failed; below it a failed close becomes another
 // attempt. It returns the comment to add ("" for non-steps) and records
 // the count in d.
-func StepFailure(t *domain.Ticket, how string, d map[string]any, now time.Time) (string, error) {
+func stepFailure(t *domain.Ticket, how string, d map[string]any, now time.Time) (string, error) {
 	f, exhausted, isStep, err := domain.StepFailure(t)
 	if err != nil || !isStep {
 		return "", err
@@ -158,41 +155,41 @@ func StepFailure(t *domain.Ticket, how string, d map[string]any, now time.Time) 
 		t.Resolution = "failed"
 		t.Holder = ""
 		t.LeaseUntil = time.Time{}
-		t.ClosedAt = Stamp(now)
+		t.ClosedAt = stamp(now)
 	}
 	if !exhausted && t.Status == domain.StatusClosed {
-		reopenClosed(t)
+		clearClosed(t)
 	}
 	return domain.StepFailureComment(f, how, exhausted), nil
 }
 
-// CreateDiff is the history diff of a new ticket: the labels it was born
+// createDiff is the history diff of a new ticket: the labels it was born
 // with, so a replay of the history knows them (#1103). Nil for none.
-func CreateDiff(nt store.NewTicket) any {
+func createDiff(nt store.NewTicket) any {
 	if len(nt.Labels) == 0 {
 		return nil
 	}
 	return map[string]any{"labels": nt.Labels}
 }
 
-// Release returns a ticket held by c to open. With until set it is a
+// releaseRule returns a ticket held by c to open. With until set it is a
 // deferral ("not yet"), not a failed attempt; otherwise a step counts a
 // failure. It returns the history diff and the controller note.
-func Release(t *domain.Ticket, c store.Claim, reason string, until, now time.Time) (map[string]any, string, error) {
-	if err := Holds(*t, c); err != nil {
+func releaseRule(t *domain.Ticket, c store.Claim, reason string, until, now time.Time) (map[string]any, string, error) {
+	if err := holds(*t, c); err != nil {
 		return nil, "", err
 	}
-	Reopen(t)
+	reopenTicket(t)
 	d := map[string]any{"reason": reason}
 	if !until.IsZero() {
-		t.DeferUntil = Stamp(until)
+		t.DeferUntil = stamp(until)
 		d["defer_until"] = t.DeferUntil
 		if err := noteDefer(t, reason); err != nil {
 			return nil, "", err
 		}
 		return d, fmt.Sprintf("Released until %s: %s", t.DeferUntil.Format(time.RFC3339), reason), nil
 	}
-	note, err := StepFailure(t, "released: "+reason, d, now)
+	note, err := stepFailure(t, "released: "+reason, d, now)
 	return d, note, err
 }
 
@@ -216,10 +213,10 @@ func noteDefer(t *domain.Ticket, reason string) error {
 	return nil
 }
 
-// Handoff moves t to pool. A held ticket is released and its fence
+// handoffRule moves t to pool. A held ticket is released and its fence
 // bumped, so the old holder's claim stops working. A non-nil c must
 // still hold it. It is not a step failure.
-func Handoff(t *domain.Ticket, c *store.Claim, pool, note string) (map[string]any, error) {
+func handoffRule(t *domain.Ticket, c *store.Claim, pool, note string) (map[string]any, error) {
 	if pool == "" {
 		return nil, fmt.Errorf("%w: handoff needs a pool", domain.ErrInvalid)
 	}
@@ -227,14 +224,14 @@ func Handoff(t *domain.Ticket, c *store.Claim, pool, note string) (map[string]an
 		return nil, fmt.Errorf("%w: %s", domain.ErrClosed, t.ID)
 	}
 	if c != nil {
-		if err := Holds(*t, *c); err != nil {
+		if err := holds(*t, *c); err != nil {
 			return nil, err
 		}
 	}
 	d := map[string]any{"from_pool": t.Pool, "pool": pool, "holder": t.Holder}
 	t.Pool = pool
 	if t.Status == domain.StatusInProgress {
-		Reopen(t)
+		reopenTicket(t)
 		t.Fence++
 	}
 	if note != "" {
@@ -243,16 +240,16 @@ func Handoff(t *domain.Ticket, c *store.Claim, pool, note string) (map[string]an
 	return d, nil
 }
 
-// Close closes t with resolution, fenced by c when non-nil. A failed
+// closeRule closes t with resolution, fenced by c when non-nil. A failed
 // close counts a step failure (and below the limit reopens it); a
 // rebase close of a step reopens it without counting. It returns the
 // history diff and the controller note.
-func Close(t *domain.Ticket, c *store.Claim, resolution string, now time.Time, results ...*store.StepResult) (map[string]any, string, error) {
+func closeRule(t *domain.Ticket, c *store.Claim, resolution string, now time.Time, results ...*store.StepResult) (map[string]any, string, error) {
 	if t.Status == domain.StatusClosed {
 		return nil, "", fmt.Errorf("%w: %s", domain.ErrClosed, t.ID)
 	}
 	if c != nil {
-		if err := Holds(*t, *c); err != nil {
+		if err := holds(*t, *c); err != nil {
 			return nil, "", err
 		}
 	}
@@ -276,14 +273,14 @@ func Close(t *domain.Ticket, c *store.Claim, resolution string, now time.Time, r
 	t.Status = domain.StatusClosed
 	t.Resolution = resolution
 	t.LeaseUntil = time.Time{}
-	t.ClosedAt = Stamp(now)
+	t.ClosedAt = stamp(now)
 	d := map[string]any{"resolution": resolution}
 	if resolution == "failed" {
-		note, err := StepFailure(t, "closed failed", d, now)
+		note, err := stepFailure(t, "closed failed", d, now)
 		return d, note, err
 	}
 	if resolution == domain.ResolutionRebase && t.Kind == domain.KindStep {
-		reopenClosed(t)
+		clearClosed(t)
 		return d, "Closed for a rebase: reopened without counting a failed attempt.", nil
 	}
 	if resolution == domain.ResolutionRequestChanges && t.Kind == domain.KindStep {
@@ -319,15 +316,15 @@ func requestChangesRound(t *domain.Ticket, d map[string]any) (map[string]any, st
 	if f.ReviewRounds > f.ReviewRoundLimit() {
 		return d, fmt.Sprintf("Changes requested in review round %d, over the limit of %d: step closed, run needs a human.", f.ReviewRounds, f.ReviewRoundLimit()), nil
 	}
-	reopenClosed(t)
+	clearClosed(t)
 	return d, fmt.Sprintf("Changes requested (review round %d of %d): reopened behind the step it reviews, without counting a failed attempt.", f.ReviewRounds, f.ReviewRoundLimit()), nil
 }
 
-// RequestChanges reopens target, a closed step of reviewer's run, with
+// requestChanges reopens target, a closed step of reviewer's run, with
 // the reviewer's findings in fields.changes (JOB-98). reviewer is the
 // reviewing step after its close counted the round. It returns the
 // history diff and the comment for target.
-func RequestChanges(target *domain.Ticket, reviewer domain.Ticket, findings string) (map[string]any, string, error) {
+func requestChanges(target *domain.Ticket, reviewer domain.Ticket, findings string) (map[string]any, string, error) {
 	if target.Kind != domain.KindStep || target.ID == reviewer.ID || target.ParentID == "" || target.ParentID != reviewer.ParentID {
 		return nil, "", fmt.Errorf("%w: request_changes: %s is not another step of run %s", domain.ErrInvalid, target.ID, reviewer.ParentID)
 	}
@@ -349,15 +346,15 @@ func RequestChanges(target *domain.Ticket, reviewer domain.Ticket, findings stri
 	if target.Fields, err = json.Marshal(tf); err != nil {
 		return nil, "", err
 	}
-	reopenClosed(target)
+	clearClosed(target)
 	d := map[string]any{"request_changes": reviewer.ID, "round": rf.ReviewRounds}
 	note := fmt.Sprintf("Changes requested by step %s (%s), review round %d of %d; reopened. The findings are in the prompt and on %s.",
 		rf.Step, reviewer.ID, rf.ReviewRounds, rf.ReviewRoundLimit(), reviewer.ID)
 	return d, note, nil
 }
 
-// ReopenClosed returns a closed ticket to open, checking ifRev when set.
-func ReopenClosed(t *domain.Ticket, ifRev int64) error {
+// reopenClosedRule returns a closed ticket to open, checking ifRev when set.
+func reopenClosedRule(t *domain.Ticket, ifRev int64) error {
 	if ifRev != 0 && ifRev != t.Revision {
 		return fmt.Errorf("%w: %s at revision %d, want %d", domain.ErrConflict, t.ID, t.Revision, ifRev)
 	}
@@ -374,21 +371,21 @@ func ReopenClosed(t *domain.Ticket, ifRev int64) error {
 			return err
 		}
 	}
-	reopenClosed(t)
+	clearClosed(t)
 	return nil
 }
 
-// Expire reopens a ticket a dead holder held or was assigned, or whose
+// expireRule reopens a ticket a dead holder held or was assigned, or whose
 // lease ran out (op "release" or "lease_expired"). extra is merged into
 // the diff. A pre-assigned ticket that was never claimed has not failed;
 // a claimed step counts a failure. It returns the diff and the note.
-func Expire(t *domain.Ticket, op string, extra map[string]any, now time.Time) (map[string]any, string, error) {
+func expireRule(t *domain.Ticket, op string, extra map[string]any, now time.Time) (map[string]any, string, error) {
 	d := map[string]any{"holder": t.Holder, "status": t.Status}
 	for k, v := range extra {
 		d[k] = v
 	}
 	claimed := t.Status == domain.StatusInProgress
-	Reopen(t)
+	reopenTicket(t)
 	if !claimed {
 		return d, "", nil
 	}
@@ -396,14 +393,14 @@ func Expire(t *domain.Ticket, op string, extra map[string]any, now time.Time) (m
 	if r, ok := d["reason"].(string); ok && r != "" {
 		how += ": " + r
 	}
-	note, err := StepFailure(t, how, d, now)
+	note, err := stepFailure(t, how, d, now)
 	return d, note, err
 }
 
-// ApplyUpdate applies u's field changes to t and returns the history
+// applyUpdate applies u's field changes to t and returns the history
 // diff: only what changed. Holder changes (pre-assignment) are allowed
 // only while open.
-func ApplyUpdate(t *domain.Ticket, u store.Update) (map[string]any, error) {
+func applyUpdate(t *domain.Ticket, u store.Update) (map[string]any, error) {
 	if u.IfRevision != 0 && u.IfRevision != t.Revision {
 		return nil, fmt.Errorf("%w: %s at revision %d, want %d", domain.ErrConflict, t.ID, t.Revision, u.IfRevision)
 	}
@@ -429,7 +426,7 @@ func ApplyUpdate(t *domain.Ticket, u store.Update) (map[string]any, error) {
 		d["priority"] = *u.Priority
 	}
 	if u.DeferUntil != nil {
-		t.DeferUntil = Stamp(*u.DeferUntil)
+		t.DeferUntil = stamp(*u.DeferUntil)
 		d["defer_until"] = t.DeferUntil
 	}
 	if u.Fields != nil {
@@ -449,39 +446,4 @@ func ApplyUpdate(t *domain.Ticket, u store.Update) (map[string]any, error) {
 		d["meta"] = m
 	}
 	return d, nil
-}
-
-// Columns are the fields keys queries filter and sort on, copied to plain
-// columns so SQL needs no JSON functions (#405). A key that is absent, or
-// not the expected JSON type, is nil (NULL).
-type Columns struct {
-	Key, To, State, Workflow *string
-	Index                    *int64
-	Waiting                  bool
-}
-
-// FieldColumns derives Columns from a ticket's fields JSON.
-func FieldColumns(fields json.RawMessage) Columns {
-	var c Columns
-	var m map[string]json.RawMessage
-	if json.Unmarshal(fields, &m) != nil {
-		return c
-	}
-	str := func(k string) *string {
-		var s string
-		if v, ok := m[k]; ok && json.Unmarshal(v, &s) == nil && bytes.HasPrefix(bytes.TrimSpace(v), []byte(`"`)) {
-			return &s
-		}
-		return nil
-	}
-	c.Key, c.To, c.State, c.Workflow = str("key"), str("to"), str("state"), str("workflow")
-	var f float64
-	if v, ok := m["index"]; ok && json.Unmarshal(v, &f) == nil {
-		i := int64(f)
-		c.Index = &i
-	}
-	if v, ok := m["wait"]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-		c.Waiting = true
-	}
-	return c
 }

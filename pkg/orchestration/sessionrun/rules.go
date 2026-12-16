@@ -4,7 +4,6 @@ package sessionrun
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -97,7 +96,7 @@ func (rules Rules) ruleSubject(ctx context.Context, ts Turn) (config.RuleSubject
 	t := *ts.Ticket
 	s.Ticket, s.Labels = true, t.Labels
 	ev.Ticket = t.ID
-	s.Repo = metaRepo(t)
+	s.Repo = domain.MetaString(t.Meta, "github", "repo")
 	ev.Repo = s.Repo
 	if t.Kind == domain.KindStep {
 		if f, err := domain.DecodeFields[domain.StepFields](t); err == nil {
@@ -110,19 +109,6 @@ func (rules Rules) ruleSubject(ctx context.Context, ts Turn) (config.RuleSubject
 		}
 	}
 	return s, ev
-}
-
-// metaRepo is meta.github.repo ("owner/name"), or "".
-func metaRepo(t domain.Ticket) string {
-	var m struct {
-		GitHub struct {
-			Repo string `json:"repo"`
-		} `json:"github"`
-	}
-	if len(t.Meta) == 0 || json.Unmarshal(t.Meta, &m) != nil {
-		return ""
-	}
-	return m.GitHub.Repo
 }
 
 // Assemble builds the labeled parts of a turn's prompt. body is the

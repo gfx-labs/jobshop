@@ -2,7 +2,6 @@ package linearsvc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -96,7 +95,7 @@ func (s *Service) HasOpenRun(ctx context.Context, key string) (bool, error) {
 	if key == "" {
 		return false, nil
 	}
-	runs, err := s.host.List(ctx, store.Filter{Kind: domain.KindRun, Statuses: store.OpenStatuses, LinearIssue: key, Limit: 1})
+	runs, err := s.host.List(ctx, store.Filter{Kind: domain.KindRun, Statuses: domain.OpenStatuses, LinearIssue: key, Limit: 1})
 	return len(runs) > 0, err
 }
 
@@ -258,13 +257,8 @@ func (s *Service) issuesWithOpenRun(ctx context.Context) (map[string]bool, error
 			return nil, err
 		}
 		for _, r := range runs {
-			var m struct {
-				Linear struct {
-					Issue string `json:"issue"`
-				} `json:"linear"`
-			}
-			if json.Unmarshal(r.Meta, &m) == nil && m.Linear.Issue != "" {
-				out[strings.ToUpper(m.Linear.Issue)] = true
+			if issue := domain.MetaString(r.Meta, "linear", "issue"); issue != "" {
+				out[strings.ToUpper(issue)] = true
 			}
 		}
 	}

@@ -1,7 +1,6 @@
 package attention
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -34,23 +33,18 @@ func (r Proposal) String() string {
 }
 
 func proposalOf(t domain.Ticket, issueNumber func(any) int) (Proposal, bool) {
-	var m struct {
-		GitHub struct {
-			Repo  string `json:"repo"`
-			Issue any    `json:"issue"`
-		} `json:"github"`
-		Linear struct {
-			Issue string `json:"issue"`
-		} `json:"linear"`
+	if issue := domain.MetaString(t.Meta, "linear", "issue"); issue != "" {
+		return Proposal{Linear: issue}, true
 	}
-	if len(t.Meta) == 0 || json.Unmarshal(t.Meta, &m) != nil {
+	gh, ok := domain.DecodeMeta[struct {
+		Repo  string `json:"repo"`
+		Issue any    `json:"issue"`
+	}](t.Meta, "github")
+	if !ok {
 		return Proposal{}, false
 	}
-	if m.Linear.Issue != "" {
-		return Proposal{Linear: m.Linear.Issue}, true
-	}
-	n := issueNumber(m.GitHub.Issue)
-	return Proposal{Repo: m.GitHub.Repo, Issue: n}, m.GitHub.Repo != "" && n > 0
+	n := issueNumber(gh.Issue)
+	return Proposal{Repo: gh.Repo, Issue: n}, gh.Repo != "" && n > 0
 }
 
 // Decision describes the issue and ticket changes for a planner proposal.

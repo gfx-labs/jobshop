@@ -2,7 +2,6 @@
 package artifacts
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -125,11 +124,10 @@ func copyFile(src, dst string, limit int64) (int64, error) {
 
 // Meta parses meta.artifact; ok is false for other tickets.
 func Meta(t domain.Ticket) (rpc.ArtifactMeta, bool) {
-	var am rpc.ArtifactMeta
 	if !slices.Contains(t.Labels, Label) || t.Kind != domain.KindMessage {
-		return am, false
+		return rpc.ArtifactMeta{}, false
 	}
-	_ = json.Unmarshal(domain.MetaMap(t.Meta)[Label], &am)
+	am, _ := domain.DecodeMeta[rpc.ArtifactMeta](t.Meta, Label)
 	return am, true
 }
 

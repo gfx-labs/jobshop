@@ -329,14 +329,11 @@ func (e *Engine) issuesWithOpenRun(ctx context.Context, repo string) (map[string
 			return nil, err
 		}
 		for _, r := range runs {
-			var m struct {
-				GitHub struct {
-					Repo  string `json:"repo"`
-					Issue any    `json:"issue"`
-				} `json:"github"`
-			}
-			if json.Unmarshal(r.Meta, &m) == nil && m.GitHub.Issue != nil && strings.EqualFold(m.GitHub.Repo, repo) {
-				out[fmt.Sprint(m.GitHub.Issue)] = true
+			if gh, ok := domain.DecodeMeta[struct {
+				Repo  string `json:"repo"`
+				Issue any    `json:"issue"`
+			}](r.Meta, "github"); ok && gh.Issue != nil && strings.EqualFold(gh.Repo, repo) {
+				out[fmt.Sprint(gh.Issue)] = true
 			}
 		}
 	}

@@ -257,19 +257,17 @@ func (p AttentionPrompt) Text() string {
 		fmt.Fprintf(&b, "Why: %s\n", p.Why)
 	}
 	if t.ID != "" {
-		var m struct {
-			GitHub struct {
-				Repo  string `json:"repo"`
-				Issue any    `json:"issue"`
-				PR    any    `json:"pr"`
-			} `json:"github"`
-		}
-		_ = json.Unmarshal(t.Meta, &m)
-		if m.GitHub.Repo != "" && m.GitHub.Issue != nil {
-			fmt.Fprintf(&b, "Issue: https://github.com/%s/issues/%v\n", m.GitHub.Repo, m.GitHub.Issue)
-		}
-		if m.GitHub.Repo != "" && m.GitHub.PR != nil {
-			fmt.Fprintf(&b, "PR: https://github.com/%s/pull/%v\n", m.GitHub.Repo, m.GitHub.PR)
+		if gh, ok := domain.DecodeMeta[struct {
+			Repo  string `json:"repo"`
+			Issue any    `json:"issue"`
+			PR    any    `json:"pr"`
+		}](t.Meta, "github"); ok && gh.Repo != "" {
+			if gh.Issue != nil {
+				fmt.Fprintf(&b, "Issue: https://github.com/%s/issues/%v\n", gh.Repo, gh.Issue)
+			}
+			if gh.PR != nil {
+				fmt.Fprintf(&b, "PR: https://github.com/%s/pull/%v\n", gh.Repo, gh.PR)
+			}
 		}
 	}
 	if it.Kind == rpc.AttentionRun && t.Kind == domain.KindRun && p.Run != nil {

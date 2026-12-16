@@ -176,17 +176,14 @@ func (s *Server) keyPool(r *http.Request, key string) (string, error) {
 		if err := s.ctl.Call(r.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &res); err != nil {
 			return "", err
 		}
-		var m struct {
-			Escalation struct {
-				Key  string `json:"key"`
-				Pool string `json:"pool"`
-			} `json:"escalation"`
-		}
-		_ = json.Unmarshal(res.Ticket.Meta, &m)
-		if m.Escalation.Key != key || m.Escalation.Pool == "" {
+		esc, ok := domain.DecodeMeta[struct {
+			Key  string `json:"key"`
+			Pool string `json:"pool"`
+		}](res.Ticket.Meta, domain.MetaEscalation)
+		if !ok || esc.Key != key || esc.Pool == "" {
 			return "", fmt.Errorf("%w: %s has no escalation chat", errBadRequest, id)
 		}
-		return m.Escalation.Pool, nil
+		return esc.Pool, nil
 	}
 	if s.cfg.ChatPool == "" {
 		return "", fmt.Errorf("%w: no chat pool configured (--chat-pool)", errBadRequest)

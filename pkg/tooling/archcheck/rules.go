@@ -79,7 +79,7 @@ func rules() []Rule {
 			Why:   "Stores, knowledge, config, integrations, packs and support must be usable without the process host and the ACP SDK. A consumer of one of them must not link a session runtime.",
 			Scope: Closure,
 			From: []string{
-				"./pkg/storage/store", "./pkg/storage/store/sqlite", "./pkg/storage/store/postgres", "./pkg/storage/store/storerules",
+				"./pkg/storage/store", "./pkg/storage/store/sqlite", "./pkg/storage/store/postgres",
 				"./pkg/storage/store/writekey", "./pkg/knowledge", "./pkg/knowledge/memory",
 				"./pkg/config", "./pkg/ids", "./pkg/pack", "./pkg/pack/cue", "./pkg/pack/tmpl",
 				"./pkg/integrations/apicall", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/identity",
@@ -134,16 +134,16 @@ func rules() []Rule {
 		},
 		{
 			Name:  "store-backends-are-siblings",
-			Why:   "The SQLite and Postgres backends share only store types and storerules. Importing each other would couple their SQL.",
+			Why:   "The SQLite and Postgres backends share only store types and internal/ticketstore. Importing each other would couple their SQL.",
 			Scope: ProdAndTest,
 			From:  []string{"./pkg/storage/store/sqlite", "./pkg/storage/store/sqlite/..."},
-			To:    []string{"./pkg/storage/store/postgres", "./pkg/storage/store/postgres/..."},
+			To:    []string{"./pkg/storage/store/postgres"},
 		},
 		{
 			Name:  "store-backends-are-siblings-reverse",
-			Why:   "The SQLite and Postgres backends share only store types and storerules. Importing each other would couple their SQL.",
+			Why:   "The SQLite and Postgres backends share only store types and internal/ticketstore. Importing each other would couple their SQL.",
 			Scope: ProdAndTest,
-			From:  []string{"./pkg/storage/store/postgres", "./pkg/storage/store/postgres/..."},
+			From:  []string{"./pkg/storage/store/postgres"},
 			To:    []string{"./pkg/storage/store/sqlite", "./pkg/storage/store/sqlite/..."},
 		},
 		{

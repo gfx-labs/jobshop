@@ -8,6 +8,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/internal/ticketstore"
 )
 
 // ListSQL returns the List statement of spec on s, for plan tests.
@@ -16,11 +17,7 @@ func ListSQL(ctx context.Context, s *Store, spec store.CollectionSpec, f store.R
 	if err != nil {
 		return "", nil, err
 	}
-	q, err := col.(*collection).listQuery(f)
-	if err != nil {
-		return "", nil, err
-	}
-	return q.ToSql()
+	return ticketstore.CollectionListSQL(col, f)
 }
 
 // CountSQL returns the Count statement of spec on s, for plan tests.
@@ -29,14 +26,14 @@ func CountSQL(ctx context.Context, s *Store, spec store.CollectionSpec, f store.
 	if err != nil {
 		return "", nil, err
 	}
-	return col.(*collection).countQuery(f)
+	return ticketstore.CollectionCountSQL(col, f)
 }
 
 // RegisterDDL is registerDDL, for tests.
 var RegisterDDL = registerDDL
 
-// QuoteLit is quoteLit, for tests.
-var QuoteLit = quoteLit
+// QuoteLit is ticketstore.QuoteLit, for tests.
+var QuoteLit = ticketstore.QuoteLit
 
 // MigrateDownTo rolls db back to version with the migrations' Down
 // sections, for migration tests.
@@ -56,30 +53,21 @@ func ClaimSQL(ctx context.Context, s *Store, spec store.CollectionSpec, f store.
 	if err != nil {
 		return nil, nil, err
 	}
-	var texts []string
-	var args [][]any
-	for _, g := range claimFilters(f) {
-		q, a, err := col.(*collection).claimQuery(g, s.Now())
-		if err != nil {
-			return nil, nil, err
-		}
-		texts, args = append(texts, q), append(args, a)
-	}
-	return texts, args, nil
+	return ticketstore.CollectionClaimSQL(col, f, s.Now())
 }
 
 // ClaimNextSQL returns the ClaimNext candidate statement, for plan tests.
 func ClaimNextSQL(s *Store, req store.ClaimNext) (string, []any, error) {
-	return s.render(candidateQuery(req, ns(s.Now())))
+	return candidateQuery(req, ticketstore.NS(s.Now())).ToSql()
 }
 
 // TicketListSQL returns the List statement for f, for plan tests.
 func TicketListSQL(s *Store, f store.Filter) (string, []any, error) {
-	q, err := listQuery(f, ns(s.Now()))
+	q, err := listQuery(f, ticketstore.NS(s.Now()))
 	if err != nil {
 		return "", nil, err
 	}
-	return s.render(q)
+	return q.ToSql()
 }
 
 // SetWriterClock replaces the clock of the writer log, so a test controls
