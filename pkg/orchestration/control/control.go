@@ -24,8 +24,6 @@ import (
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
-	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
@@ -33,7 +31,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -102,9 +99,6 @@ type Controller struct {
 	// linearURL is the Linear GraphQL endpoint for identity check; "" is
 	// linear.DefaultAPIURL (tests set a fake).
 	linearURL string
-	// ghIssueOpen, when set, replaces the GitHub issue state read of the
-	// intake dependency check (JOB-68; tests).
-	ghIssueOpen func(context.Context, linear.GitHubDep) (bool, error)
 	// tickMu serializes supervisor passes: the tick and the event paths
 	// that run part of one (trigger events, a Linear issue webhook). A
 	// pass reads the config once at its start (JOB-104), so reload does
@@ -115,13 +109,8 @@ type Controller struct {
 	auto  stepexec.Reservations
 	// events fans store changes out to events.subscribe.
 	events *eventstream.Hub
-	// subSource reads GitHub threads; nil means gh (tests set a fake).
-	subSource threads.Source
-	waits     workflow.WaitPump
-	// activitySrc reads GitHub and Linear activity; nil means live APIs
-	// (tests set a fake).
-	activitySrc activity.Source
-	wg          sync.WaitGroup
+	waits  workflow.WaitPump
+	wg     sync.WaitGroup
 	// Run enables background trigger checks and off-pass calls (JOB-103).
 	backgroundChecks bool
 	// offWake asks the serve loop for a pass before the next tick.

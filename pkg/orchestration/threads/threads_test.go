@@ -1,7 +1,12 @@
 package threads
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,11 +16,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
+	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
 
 func lc(id, handle string) Comment {
@@ -112,3 +123,93 @@ type followerStore struct {
 }
 
 func (h followerStore) Store() store.Store { return h.st }
+
+type linearThreadHost struct {
+	Host
+	cfg    *config.Config
+	clk    *clock.Fake
+	st     store.Store
+	client *linear.Client
+}
+
+func (h *linearThreadHost) Config() *config.Config { return h.cfg }
+func (h *linearThreadHost) Now() time.Time         { return h.clk.Now() }
+func (h *linearThreadHost) Log() *slog.Logger      { return testutil.DiscardLog() }
+func (h *linearThreadHost) Store() store.Store     { return h.st }
+func (h *linearThreadHost) LinearDo(ctx context.Context, _ string, fn func(context.Context, *linear.Client) error) error {
+	return fn(ctx, h.client)
+}
+
+// TestLinearCommentContext (#595) reads testdata/linear_comments.json: two
+// users named "Ann Lee", a reply, an edit of an older comment and a bot.
+// The allowlist matches by id and displayName, so the other Ann is not
+// delivered; the mixed batch is authored "linear:several"; the reply
+// quotes its parent; the header has title and state; the edit arrives
+// once.
+func TestLinearCommentContext(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	data, err := os.ReadFile(filepath.Join("testdata", "linear_comments.json"))
+	require.NoError(t, err)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	t.Cleanup(srv.Close)
+
+	st, clk := sqlitetest.Open(t)
+	clk.Set(time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC))
+	storetest.CreateTicket(t, st, store.NewTicket{
+		Title: "work", Pool: "dev", Meta: json.RawMessage(`{"linear":{"issue":"ENG-5"}}`),
+	})
+	cfg := &config.Config{
+		Identities: map[string]config.Identity{
+			"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}},
+		},
+		Subscriptions: &config.Subscriptions{
+			Authors: []string{"u-ann", "bob"},
+			Bots:    []string{"b-ci"},
+		},
+	}
+	e := New(&linearThreadHost{cfg: cfg, clk: clk, st: st, client: linear.New(srv.URL, apicall.Static("lin_api_x"))})
+	src := e.LinearSource()
+
+	var (
+		gotTh  Thread
+		polled []Comment
+	)
+	put := func(_ context.Context, th Thread, cm Comment) error {
+		gotTh = th
+		polled = append(polled, cm)
+		return nil
+	}
+	assert.True(t, e.Poll(ctx, src, "", put))
+	require.Len(t, polled, 5)
+
+	clk.Advance(10 * time.Minute)
+	assert.False(t, e.Poll(ctx, src, "", put), "nothing new: the edit is not sent again")
+	assert.Len(t, polled, 5)
+
+	var kept []Comment
+	var bot Comment
+	for _, cm := range polled {
+		if !e.Ignored(cm) {
+			kept = append(kept, cm)
+			if cm.Bot {
+				bot = cm
+			}
+		}
+	}
+	require.Len(t, kept, 4)
+	assert.Equal(t, "linear:several", DeliveryAuthor(gotTh, kept))
+	body := Text(gotTh, kept)
+	assert.True(t, strings.HasPrefix(body, `New on Linear issue ENG-5 "Fix login" (In Progress):`), body)
+	assert.Contains(t, body, "ann (Ann Lee) comment https://linear.app/acme/issue/ENG-5/fix-login#comment-c4\n"+`in reply to bob (Bob Ray): "Should the old login page stay?"`+"\nYes, keep")
+	assert.Contains(t, body, "bob (Bob Ray) comment ")
+	assert.Contains(t, body, "Deploy Bot comment ")
+	assert.NotContains(t, body, "same name", "the other Ann Lee is not on authors")
+	assert.Equal(t, 1, strings.Count(body, "ann (Ann Lee) comment (edited) "), body)
+	assert.Contains(t, body, "also Firefox")
+
+	// Without b-ci on subscriptions.bots, Deploy Bot is filtered out.
+	require.True(t, bot.Bot)
+	cfg.Subscriptions.Bots = nil
+	assert.True(t, e.Ignored(bot), "unlisted bot is ignored")
+}

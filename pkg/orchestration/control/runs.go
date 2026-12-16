@@ -75,10 +75,6 @@ func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumePar
 	return c.liveRuns().ResumeSteps(ctx, c.runCaller(sc), p)
 }
 
-func (c *Controller) completeRun(ctx context.Context, runID string) {
-	c.runService().CompleteRun(ctx, runID)
-}
-
 func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
 	runs := c.runService()
 	if c.metricsServing {
@@ -179,14 +175,8 @@ func (c *Controller) batchList(ctx context.Context, sc scope, p rpc.BatchListPar
 	return c.runService().BatchList(ctx, sc.runScope(), p)
 }
 
-const resolutionWithdrawn = runservice.ResolutionWithdrawn
-
 func (c *Controller) settleEscalations(ctx context.Context, runID string) {
 	c.runService().SettleEscalations(ctx, runID)
-}
-
-func (c *Controller) closeDerived(ctx context.Context, t domain.Ticket, resolution, why string, final bool) {
-	c.runService().CloseDerived(ctx, t, resolution, why, final)
 }
 
 func (c *Controller) commentOnce(ctx context.Context, id, text string) {

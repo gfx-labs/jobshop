@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"maps"
 	"slices"
@@ -24,9 +23,6 @@ import (
 
 // triggerPack is the meta pack on tickets a trigger created.
 const triggerPack = triggers.Pack
-
-// findingMetaKey is meta.trigger.finding on the runs a scan trigger starts.
-const findingMetaKey = triggers.FindingMetaKey
 
 const (
 	// needsHumanLabel marks tickets waiting on the operator.
@@ -96,7 +92,7 @@ func (h triggerHost) Fire(ctx context.Context, cfg *config.Config, name string, 
 }
 
 func (h triggerHost) FireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (domain.Ticket, bool, error) {
-	return h.c.fireFinding(ctx, cfg, name, tr, s)
+	return h.c.tracker().FireFinding(ctx, cfg, name, tr, s)
 }
 
 func (h triggerHost) QuarantinedPools(cfg *config.Config) []triggers.Finding {
@@ -162,11 +158,6 @@ func (c *Controller) waitsOnQuestion(ctx context.Context, t domain.Ticket) bool 
 	return err == nil && q.Status != domain.StatusClosed
 }
 
-// metaString is meta[pack][key] when it is a string.
-func metaString(raw json.RawMessage, pack, key string) string {
-	return domain.MetaString(raw, pack, key)
-}
-
 func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, key string, ev triggers.Event) (domain.Ticket, error) {
 	return c.tracker().FireTriggerEvent(ctx, cfg, name, tr, key, ev)
 }
@@ -179,10 +170,6 @@ func (c *Controller) startTriggerRun(ctx context.Context, cfg *config.Config, p 
 	}
 	rr := res.(rpc.RunResult)
 	return rr.Run, rr.Existing, nil
-}
-
-func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (domain.Ticket, bool, error) {
-	return c.tracker().FireFinding(ctx, cfg, name, tr, s)
 }
 
 func (c *Controller) triggerList(ctx context.Context, sc scope, _ struct{}) (any, error) {

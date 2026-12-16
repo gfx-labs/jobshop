@@ -98,11 +98,7 @@ func newConversationService(c *Controller) *service.Service {
 	return s
 }
 
-const (
-	targetLabel        = attention.TargetLabel
-	resolutionAnswered = question.Resolution
-	questionTo         = question.To
-)
+const resolutionAnswered = question.Resolution
 
 func reportOf(t domain.Ticket) (conversation.Report, bool) { return conversation.ReportOf(t) }
 

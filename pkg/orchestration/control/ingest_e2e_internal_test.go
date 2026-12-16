@@ -425,3 +425,26 @@ func TestIngestE2EWebhookSignature(t *testing.T) {
 	assert.Zero(t, res.Moved)
 	assert.Empty(t, inboxStates(t, e.c))
 }
+
+func inboxStates(t *testing.T, c *Controller) []string {
+	t.Helper()
+	its, err := ingest.InboxList(t.Context(), c.store, store.InboxFilter{})
+	require.NoError(t, err)
+	var out []string
+	for _, it := range its {
+		out = append(out, it.State)
+	}
+	return out
+}
+
+func hookSignature(secret, body []byte) string {
+	return "sha256=" + sign(string(secret), body)
+}
+
+func mut(name, cmd string) config.AdmissionHook {
+	return config.AdmissionHook{Name: name, Type: config.AdmissionMutating, Command: cmd}
+}
+
+func val(name, cmd string) config.AdmissionHook {
+	return config.AdmissionHook{Name: name, Type: config.AdmissionValidating, Command: cmd}
+}

@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
@@ -18,8 +21,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -27,14 +28,12 @@ const (
 	recChecks = `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pending"}]`
 )
 
-// fakePRs serves recorded responses per PR, replaced as a test goes on.
+// fakePRs serves recorded PR and check responses for live wait pump tests.
 type fakePRs struct {
 	mu      sync.Mutex
 	pr      map[string]string
 	reviews map[string]string
 	checks  map[string]string
-	issues  map[string]string
-	runs    map[string]string
 }
 
 func (f *fakePRs) set(pr, reviews, checks string) {
@@ -61,56 +60,26 @@ func (f *fakePRs) Checks(_ context.Context, repo string, n int, _ string, _ bool
 	return github.ParsePRChecks([]byte(f.checks[workflow.PRKey(repo, n)]))
 }
 
-func (f *fakePRs) Issue(_ context.Context, repo string, n int) (github.IssueInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return github.ParseIssue([]byte(f.issues[workflow.PRKey(repo, n)]))
+func (f *fakePRs) Issue(context.Context, string, int) (github.IssueInfo, error) {
+	return github.IssueInfo{}, nil
 }
 
-func (f *fakePRs) Tag(_ context.Context, repo, tag string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	_, ok := f.issues["tag:"+repo+"@"+tag]
-	return ok, nil
-}
+func (f *fakePRs) Tag(context.Context, string, string) (bool, error) { return false, nil }
 
-func (f *fakePRs) Contains(_ context.Context, _ string, sha, head string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return github.CompareContains(f.issues["compare:"+sha+"..."+head]), nil
-}
+func (f *fakePRs) Contains(context.Context, string, string, string) (bool, error) { return false, nil }
 
-func (f *fakePRs) WorkflowRuns(_ context.Context, _, sha string) ([]github.WorkflowRun, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.runs[sha] == "" {
-		return nil, nil
-	}
-	return github.ParseRunList([]byte(f.runs[sha]))
-}
-
-func (c *Controller) pollWaits(ctx context.Context, prs *fakePRs, ths *fakeThreads) {
-	c.waits.Reconcile(ctx, c.waitHost(prs, ths), workflow.Pending{All: true})
+func (f *fakePRs) WorkflowRuns(context.Context, string, string) ([]github.WorkflowRun, error) {
+	return nil, nil
 }
 
 func waitController(t *testing.T) (*Controller, *scanClock, *fakePRs, *fakeThreads) {
 	t.Helper()
 	c, clk, threads := subController(t)
-	return c, clk, &fakePRs{pr: map[string]string{}, reviews: map[string]string{}, checks: map[string]string{}, issues: map[string]string{}, runs: map[string]string{}}, threads
+	return c, clk, &fakePRs{pr: map[string]string{}, reviews: map[string]string{}, checks: map[string]string{}}, threads
 }
 
 func sessScope(s domain.Ticket) scope {
 	return scope{actor: s.ID, session: s.ID, project: s.Project, pool: s.Pool}
-}
-
-func readyIDs(t *testing.T, c *Controller) []string {
-	t.Helper()
-	r := mustList(t, c, store.Filter{Project: "js", Ready: true})
-	var ids []string
-	for _, x := range r {
-		ids = append(ids, x.ID)
-	}
-	return ids
 }
 
 // TestWaitWebhookResume (#679): a CI completion webhook resumes a
@@ -207,245 +176,28 @@ func untilCommit(t *testing.T, c *Controller, cond func() bool, msg string) {
 	}
 }
 
-// TestWaitWakeTargeted (#679): a wake for one PR evaluates only the
-// waits on it; a run state change wakes the waits on that run.
-func TestWaitWakeTargeted(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	admin := scope{admin: true, actor: "admin"}
-	green := `[{"name":"build","bucket":"pass"}]`
-	prs.set(recPR, `[[]]`, green)
-	prs.mu.Lock()
-	prs.pr["acme/widget#6"], prs.checks["acme/widget#6"] = recPR, green
-	prs.mu.Unlock()
-	park := func(n int) domain.Ticket {
-		tk := devTask(t, c, "t")
-		_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{ID: tk.ID, Reason: "ci", Conds: []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: n, State: "success"}}})
-		require.NoError(t, err)
-		return tk
-	}
-	five, six := park(5), park(6)
-	c.waits.Take()
-
-	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "github", RepoOrTeam: "Acme/Widget", Number: 5}})
-	w := c.waits.Take()
-	assert.False(t, w.All)
-	c.waits.Reconcile(ctx, c.waitHost(prs, threads), w)
-	assert.Nil(t, waitOf(mustGet(t, c, five.ID)), "PR 5's wait evaluated and cleared")
-	assert.NotNil(t, waitOf(mustGet(t, c, six.ID)), "PR 6's wait not evaluated")
-
-	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
-	f, err := domain.DecodeFields[domain.RunFields](run)
-	require.NoError(t, err)
-	_, err = c.setRunState(ctx, "controller", run, f, domain.RunDone, "")
-	require.NoError(t, err)
-	assert.True(t, c.waits.Take().Subjects[workflow.RunSubject(run.ID)], "run state change wakes its waits")
-
-	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "github", RepoOrTeam: "acme/widget"}})
-	assert.True(t, c.waits.Take().Subjects[workflow.RepoSubject("acme/widget")], "an event with no number names the repo")
-
-	queueHost{c}.WakeWaits([]domain.InboxItem{{Source: "generic"}})
-	assert.True(t, c.waits.Take().All, "an item with no subject wakes a full pass")
-}
-
-// TestReleaseGuard (JOB-11): release --until for CI, a PR, a deploy, a
-// tag or a merge is refused with the wait add line; --time-wait and a
-// reason that is a real timer pass.
-func TestReleaseGuard(t *testing.T) {
-	t.Parallel()
-	c, clk, _ := scanController(t)
-	ctx := t.Context()
-	until := clk.now().Add(30 * time.Minute)
-	_, _, sc := startWork(t, c, "r1")
-	for _, reason := range []string{"CI on PR #672", "waiting for checks", "Deploy pending", "tag v1 not pushed", "merge queue"} {
-		_, err := c.release(ctx, sc, rpc.ReleaseParams{Reason: reason, Until: &until})
-		require.ErrorIs(t, err, domain.ErrInvalid, reason)
-		assert.ErrorContains(t, err, "jobshop wait add", reason)
-	}
-	_, err := c.release(ctx, sc, rpc.ReleaseParams{Reason: "precise: the deploy window opens at 18:00", Until: &until, TimeWait: true})
-	require.NoError(t, err)
-
-	_, _, sc = startWork(t, c, "r2")
-	_, err = c.release(ctx, sc, rpc.ReleaseParams{Reason: "rate limit backoff", Until: &until})
-	require.NoError(t, err, "not an event")
-}
-
-// questionStep claims a step for a new session and has it report waiting
-// with a question. wait parks it on the question in the same call.
-func questionStep(t *testing.T, c *Controller, wait bool) (step, sess domain.Ticket, q domain.Ticket) {
-	t.Helper()
-	ctx := t.Context()
-	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
-	step = mkTicket(t, c, store.NewTicket{
-		Kind: domain.KindStep, Title: "await", Pool: "dev", ParentID: run.ID,
-		Fields: json.RawMessage(`{"run":"` + run.ID + `","step":"await","index":0,"retries":3,"failures":0}`),
-	})
-	sess = mkSession(t, c)
-	mustClaim(t, c, step.ID, sess.ID)
-	out, err := c.report(ctx, sessScope(sess), rpc.ReportParams{
-		State: rpc.ReportWaiting, Note: "sign-off", Question: "Approve the funds-risk change?",
-		Context: "Reviewing the change.\nIt moves funds.", Wait: wait,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, out.(rpc.ReportResult).Question)
-	return step, sess, *out.(rpc.ReportResult).Question
-}
-
-func parkOnQuestion(t *testing.T, c *Controller, step, sess domain.Ticket, q domain.Ticket, conds ...domain.WaitCond) {
-	t.Helper()
-	_, err := c.waitAdd(t.Context(), sessScope(sess), rpc.WaitAddParams{
-		ID: step.ID, Conds: append([]domain.WaitCond{{Type: domain.WaitQuestion, Question: q.ID}}, conds...),
-		Any: len(conds) > 0, Resume: true, Reason: "sign-off " + q.ID,
-	})
-	require.NoError(t, err)
-}
-
-// pumpQuestionWake runs what the wait pump does after a targeted wake.
-func pumpQuestionWake(t *testing.T, c *Controller, prs *fakePRs, ths *fakeThreads) {
-	t.Helper()
-	w := c.waits.Take()
-	require.False(t, w.All)
-	c.waits.Reconcile(t.Context(), c.waitHost(prs, ths), w)
-}
-
-// TestWaitQuestionAnswered (JOB-202): a step parks on its question with
-// resume; the answer wakes the wait at once, clears it and hands the step
-// back to the parking session. Nothing else changes first.
-func TestWaitQuestionAnswered(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	step, sess, q := questionStep(t, c, false)
-	parkOnQuestion(t, c, step, sess, q)
-	got := mustGet(t, c, step.ID)
-	require.NotNil(t, waitOf(got))
-	assert.Equal(t, domain.StatusOpen, got.Status)
-	assert.Empty(t, readyIDs(t, c), "parked")
-	c.waits.Take()
-
-	// A full pass with the question open changes nothing.
-	c.pollWaits(ctx, prs, threads)
-	require.NotNil(t, waitOf(mustGet(t, c, step.ID)))
-
-	_, err := c.answerQuestion(ctx, scope{admin: true, actor: "admin"}, rpc.AnswerParams{ID: q.ID, Text: "approved, go ahead"})
-	require.NoError(t, err)
-	w := c.waits.Take()
-	assert.True(t, w.Subjects[workflow.QuestionSubject(q.ID)], "closing the question wakes its waits")
-	c.waits.Reconcile(ctx, c.waitHost(prs, threads), w)
-	got = mustGet(t, c, step.ID)
-	assert.Nil(t, waitOf(got))
-	assert.Equal(t, sess.ID, got.Holder, "resume hands the step to the parking session")
-	assert.Equal(t, []string{step.ID}, readyIDs(t, c))
-	cs := mustComments(t, c, step.ID)
-	var bodies []string
-	for _, cm := range cs {
-		bodies = append(bodies, cm.Body)
-	}
-	assert.Contains(t, bodies[len(bodies)-1], "question "+q.ID+" closed (answered)")
-	assert.Contains(t, bodies, "answer to question "+q.ID+" from admin: approved, go ahead", "the answer stays a comment on the step")
-	sf, err := domain.DecodeFields[domain.StepFields](got)
-	require.NoError(t, err)
-	assert.Equal(t, 0, sf.Failures)
-}
-
-// TestWaitQuestionAny (JOB-202): with --any and a PR head change, the
-// answer alone clears the wait.
-func TestWaitQuestionAny(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	prs.set(recPR, `[[]]`, `[]`)
-	step, sess, q := questionStep(t, c, false)
-	parkOnQuestion(t, c, step, sess, q, domain.WaitCond{Type: domain.WaitPR, Repo: "acme/widget", PR: 5, State: "head_changed"})
-	c.waits.Take()
-	c.pollWaits(ctx, prs, threads)
-	w := waitOf(mustGet(t, c, step.ID))
-	require.NotNil(t, w, "neither holds")
-	assert.Equal(t, domain.WaitAny, w.Mode)
-
-	_, err := c.answerQuestion(ctx, scope{admin: true, actor: "admin"}, rpc.AnswerParams{ID: q.ID, Text: "ok"})
-	require.NoError(t, err)
-	pumpQuestionWake(t, c, prs, threads)
-	got := mustGet(t, c, step.ID)
-	assert.Nil(t, waitOf(got))
-	assert.Equal(t, sess.ID, got.Holder)
-}
-
-// TestWaitQuestionDismissed (JOB-202): a question closed without an
-// answer (dismissed or cancelled through close, withdrawn by the sweep)
-// also clears the wait.
-func TestWaitQuestionDismissed(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	c.metrics = testMetrics(t)
-	admin := scope{admin: true, actor: "admin"}
-	for _, resolution := range []string{"dismissed", "cancelled", "withdrawn"} {
-		step, sess, q := questionStep(t, c, false)
-		parkOnQuestion(t, c, step, sess, q)
-		c.waits.Take()
-		if resolution == "withdrawn" {
-			// The asked ticket going away withdraws the question.
-			c.closeDerived(ctx, q, resolutionWithdrawn, "asked ticket closed", true)
-		} else {
-			_, err := c.closeTicket(ctx, admin, rpc.CloseParams{ID: q.ID, Resolution: resolution})
-			require.NoError(t, err)
-		}
-		pumpQuestionWake(t, c, prs, threads)
-		got := mustGet(t, c, step.ID)
-		assert.Nil(t, waitOf(got), resolution)
-		cs := mustComments(t, c, step.ID)
-		assert.Contains(t, cs[len(cs)-1].Body, "question "+q.ID+" closed ("+resolution+")")
-	}
-}
-
-// TestWaitQuestionValidate (JOB-202): the id must be a question ticket in
-// the caller's project; a question that is already closed is accepted and
-// the wait clears on its first evaluation.
-func TestWaitQuestionValidate(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	admin := scope{admin: true, actor: "admin"}
-	step, sess, q := questionStep(t, c, false)
-	add := func(sc scope, id string) error {
-		_, err := c.waitAdd(ctx, sc, rpc.WaitAddParams{ID: step.ID, Reason: "q", Conds: []domain.WaitCond{{Type: domain.WaitQuestion, Question: id}}})
-		return err
-	}
-
-	require.ErrorIs(t, add(admin, ""), domain.ErrInvalid, "no id")
-	require.ErrorIs(t, add(admin, "js-nope"), domain.ErrInvalid, "not a ticket")
-	require.ErrorIs(t, add(admin, step.ID), domain.ErrInvalid, "a ticket, not a question")
-	assert.ErrorContains(t, add(admin, step.ID), "is not a question")
-	assert.Nil(t, waitOf(mustGet(t, c, step.ID)), "refused waits park nothing")
-
-	other := mkTicket(t, c, store.NewTicket{
-		Project: "other", Kind: domain.KindMessage, Title: "Question: x",
-		Fields: json.RawMessage(`{"to":"` + questionTo + `"}`),
-		Meta:   json.RawMessage(`{"question":{"ticket":"` + step.ID + `"}}`),
-	})
-	require.ErrorIs(t, add(sessScope(sess), other.ID), rpc.ErrForbidden, "another project's question")
-	require.ErrorIs(t, add(admin, other.ID), rpc.ErrForbidden, "even for admin, the wait is for this ticket's project")
-	assert.Nil(t, waitOf(mustGet(t, c, step.ID)))
-
-	_, err := c.answerQuestion(ctx, admin, rpc.AnswerParams{ID: q.ID, Text: "done"})
-	require.NoError(t, err)
-	c.waits.Take()
-	require.NoError(t, add(sessScope(sess), q.ID))
-	require.NotNil(t, waitOf(mustGet(t, c, step.ID)))
-	c.pollWaits(ctx, prs, threads)
-	assert.Nil(t, waitOf(mustGet(t, c, step.ID)), "already closed: clears on the first evaluation")
-}
-
 // TestReportWaitingWait (JOB-202): report waiting -q --wait files the
-// question and parks the step on it in one call, released without a failed
-// attempt; the answer resumes it.
+// question and parks the step on it in one call across conversation/service
+// and runservice; answering the question wakes the wait and resumes the step.
 func TestReportWaitingWait(t *testing.T) {
 	t.Parallel()
 	c, _, prs, threads := waitController(t)
 	ctx := t.Context()
-	step, sess, q := questionStep(t, c, true)
+	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
+	step := mkTicket(t, c, store.NewTicket{
+		Kind: domain.KindStep, Title: "await", Pool: "dev", ParentID: run.ID,
+		Fields: json.RawMessage(`{"run":"` + run.ID + `","step":"await","index":0,"retries":3,"failures":0}`),
+	})
+	sess := mkSession(t, c)
+	mustClaim(t, c, step.ID, sess.ID)
+	out, err := c.report(ctx, sessScope(sess), rpc.ReportParams{
+		State: rpc.ReportWaiting, Note: "sign-off", Question: "Approve the funds-risk change?",
+		Context: "Reviewing the change.\nIt moves funds.", Wait: true,
+	})
+	require.NoError(t, err)
+	q := out.(rpc.ReportResult).Question
+	require.NotNil(t, q)
+
 	got := mustGet(t, c, step.ID)
 	w := waitOf(got)
 	require.NotNil(t, w)
@@ -456,132 +208,12 @@ func TestReportWaitingWait(t *testing.T) {
 	assert.Equal(t, domain.StatusOpen, got.Status)
 	c.waits.Take() // the park queued a full pass
 
-	_, err := c.answerQuestion(ctx, scope{admin: true, actor: "admin"}, rpc.AnswerParams{ID: q.ID, Text: "yes"})
+	_, err = c.answerQuestion(ctx, scope{admin: true, actor: "admin"}, rpc.AnswerParams{ID: q.ID, Text: "yes"})
 	require.NoError(t, err)
-	pumpQuestionWake(t, c, prs, threads)
+	wake := c.waits.Take()
+	require.False(t, wake.All)
+	c.waits.Reconcile(ctx, c.waitHost(prs, threads), wake)
 	got = mustGet(t, c, step.ID)
 	assert.Nil(t, waitOf(got))
 	assert.Equal(t, sess.ID, got.Holder)
-
-	// Refusals leave no question behind.
-	before := mustList(t, c, store.Filter{Kind: domain.KindMessage})
-	sc := sessScope(sess)
-	for _, p := range []rpc.ReportParams{
-		{State: rpc.ReportProgress, Note: "x", Wait: true},
-		{State: rpc.ReportWaiting, Note: "x", Wait: true},
-		{State: rpc.ReportWaiting, Note: "x", Wait: true, Question: "q?", Context: "a\nb", Until: ptr(time.Now().Add(time.Hour))},
-	} {
-		_, err := c.report(ctx, sc, p)
-		require.ErrorIs(t, err, domain.ErrInvalid, "%+v", p)
-	}
-	after := mustList(t, c, store.Filter{Kind: domain.KindMessage})
-	assert.Len(t, after, len(before))
-}
-
-func ptr[T any](v T) *T { return &v }
-
-func graphOf(t *testing.T, c *Controller, id string) rpc.GraphResult {
-	t.Helper()
-	out, err := c.ticketGraph(t.Context(), scope{admin: true, actor: "admin"}, rpc.GraphParams{ID: id})
-	require.NoError(t, err)
-	return out.(rpc.GraphResult)
-}
-
-func waitRelations(g rpc.GraphResult) []rpc.GraphRelation {
-	var out []rpc.GraphRelation
-	for _, r := range g.Relations {
-		if r.Kind == "wait" {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// TestGraphWaitEdges (#1091): a parked ticket has a wait edge to its
-// target. A run wait points at the run's node, an external wait at an
-// external node with its canonical URL. The edge says live or why it
-// ended, and survives the wait being gone.
-func TestGraphWaitEdges(t *testing.T) {
-	t.Parallel()
-	c, _, prs, threads := waitController(t)
-	ctx := t.Context()
-	admin := scope{admin: true, actor: "admin"}
-	run := mkTicket(t, c, store.NewTicket{Kind: domain.KindRun, Title: "r", Fields: []byte(`{"workflow":"w","state":"running"}`)})
-	a := devTask(t, c, "a")
-	prs.set(recPR, `[[]]`, recChecks)
-	_, err := c.waitAdd(ctx, admin, rpc.WaitAddParams{
-		ID: a.ID, Reason: "CI and run", Any: true,
-		Conds: []domain.WaitCond{
-			{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success", Workflow: "ci"},
-			{Type: domain.WaitRun, Run: run.ID, State: "done"},
-			{Type: domain.WaitLinearState, Thread: "JOB-150", State: "completed"},
-			{Type: domain.WaitTime, At: c.now().Add(1)},
-		},
-	})
-	require.NoError(t, err)
-
-	g := graphOf(t, c, a.ID)
-	got := map[string]rpc.GraphRelation{}
-	for _, r := range waitRelations(g) {
-		got[r.To] = r
-	}
-	require.Len(t, got, 3, "a time condition has nothing to point at")
-	runRel := got[run.ID]
-	assert.Equal(t, rpc.GraphRelation{From: a.ID, To: run.ID, Kind: "wait", Type: domain.WaitRun, Reason: "CI and run", State: "waiting", Since: runRel.Since}, runRel)
-	assert.False(t, runRel.Since.IsZero())
-	ext := map[string]rpc.GraphExternal{}
-	for _, e := range g.External {
-		ext[e.ID] = e
-	}
-	checks := ext["ext:github.checks:acme/widget PR #5 checks: success (ci)"]
-	assert.Equal(t, "https://github.com/acme/widget/pull/5", checks.URL)
-	assert.Equal(t, runRel.Since, checks.At)
-	linear := ext["ext:linear.state:Linear JOB-150: completed"]
-	assert.Equal(t, "Linear JOB-150: completed", linear.Label)
-	assert.Empty(t, linear.URL, "no configured workspace covers JOB")
-	var nodes []string
-	for _, n := range g.Nodes {
-		nodes = append(nodes, n.ID)
-	}
-	assert.ElementsMatch(t, []string{a.ID, run.ID}, nodes, "the run is a node, externals are not")
-
-	// A hand clear leaves the edges, marked cleared.
-	_, err = c.waitClear(ctx, admin, rpc.WaitClearParams{ID: a.ID, Reason: "not needed"})
-	require.NoError(t, err)
-	assert.Nil(t, waitOf(mustGet(t, c, a.ID)))
-	for _, r := range waitRelations(graphOf(t, c, a.ID)) {
-		assert.Equal(t, "cleared", r.State, r.To)
-	}
-
-	// A new wait on the same target replaces the cleared edge. The head
-	// moving invalidates it.
-	_, err = c.waitAdd(ctx, admin, rpc.WaitAddParams{
-		ID: a.ID, Reason: "approval",
-		Conds: []domain.WaitCond{{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob", Head: "aaaa1111bbbb"}},
-	})
-	require.NoError(t, err)
-	prs.set(`{"state":"open","merged":false,"head":{"sha":"cccc2222"}}`, `[[]]`, `[]`)
-	c.pollWaits(ctx, prs, threads)
-	require.Nil(t, waitOf(mustGet(t, c, a.ID)))
-	states := map[string]string{}
-	for _, r := range waitRelations(graphOf(t, c, a.ID)) {
-		states[r.Type+" "+r.Reason] = r.State
-	}
-	assert.Equal(t, "invalidated", states["github.review approval"])
-	assert.Equal(t, "cleared", states["run CI and run"])
-
-	// A wait that is met says so.
-	b := devTask(t, c, "b")
-	_, err = c.waitAdd(ctx, admin, rpc.WaitAddParams{
-		ID: b.ID, Reason: "merge",
-		Conds: []domain.WaitCond{{Type: domain.WaitPR, Repo: "acme/widget", PR: 5, State: "merged"}},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "waiting", waitRelations(graphOf(t, c, b.ID))[0].State)
-	prs.set(`{"state":"closed","merged":true,"head":{"sha":"cccc2222"}}`, `[[]]`, `[]`)
-	c.pollWaits(ctx, prs, threads)
-	require.Nil(t, waitOf(mustGet(t, c, b.ID)))
-	rels := waitRelations(graphOf(t, c, b.ID))
-	require.Len(t, rels, 1)
-	assert.Equal(t, "met", rels[0].State)
 }

@@ -192,7 +192,11 @@ func TestNextDue(t *testing.T) {
 
 func TestTimerHint(t *testing.T) {
 	t.Parallel()
-	require.ErrorIs(t, workflow.TimerHint("CI on PR #672"), domain.ErrInvalid)
+	for _, reason := range []string{"CI on PR #672", "waiting for checks", "Deploy pending", "tag v1 not pushed", "merge queue", "pull request #5"} {
+		err := workflow.TimerHint(reason)
+		require.ErrorIs(t, err, domain.ErrInvalid, reason)
+		assert.ErrorContains(t, err, "jobshop wait add", reason)
+	}
 	assert.NoError(t, workflow.TimerHint("rate limit backoff"))
 }
 

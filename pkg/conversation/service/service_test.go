@@ -263,12 +263,14 @@ func TestReportQuestionAnswer(t *testing.T) {
 	_, err = h.svc.AnswerQuestion(ctx, admin, rpc.AnswerParams{ID: q.ID, Text: "again"})
 	require.ErrorIs(t, err, domain.ErrInvalid)
 
-	// Invalid question/options/until combinations fail validation.
+	// Invalid question/options/until/wait combinations fail validation and leave no question behind.
 	six := make([]domain.QuestionOption, 6)
 	for i := range six {
 		six[i].Title = "o"
 	}
 	until := h.clk.Now().Add(2 * time.Hour)
+	beforeMsgs, err := h.st.List(ctx, store.Filter{Kind: domain.KindMessage})
+	require.NoError(t, err)
 	for _, bad := range []rpc.ReportParams{
 		{State: rpc.ReportWaiting, Context: "a\nb"},
 		{State: rpc.ReportWaiting, Options: []domain.QuestionOption{{Title: "a"}}},
@@ -276,10 +278,16 @@ func TestReportQuestionAnswer(t *testing.T) {
 		{State: rpc.ReportWaiting, Question: "q", Options: []domain.QuestionOption{{Title: " "}}},
 		{State: rpc.ReportWaiting, Question: "q", Options: []domain.QuestionOption{{Title: "two\nlines"}}},
 		{State: rpc.ReportReady, Until: &until},
+		{State: rpc.ReportProgress, Note: "x", Wait: true},
+		{State: rpc.ReportWaiting, Note: "x", Wait: true},
+		{State: rpc.ReportWaiting, Note: "x", Wait: true, Question: "q?", Context: "a\nb", Until: &until},
 	} {
 		_, err = h.svc.Report(ctx, sc, bad)
 		require.ErrorIs(t, err, domain.ErrInvalid, "%+v", bad)
 	}
+	afterMsgs, err := h.st.List(ctx, store.Filter{Kind: domain.KindMessage})
+	require.NoError(t, err)
+	assert.Len(t, afterMsgs, len(beforeMsgs), "refused reports leave no question behind")
 
 	// waiting --until releases the ticket deferred.
 	_, err = h.svc.Report(ctx, sc, rpc.ReportParams{State: rpc.ReportWaiting, Note: "CI", Until: &until})

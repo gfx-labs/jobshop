@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
+	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
 
 func TestKeyHeldUntilTakenOrExpired(t *testing.T) {
@@ -48,22 +51,55 @@ func TestDeadlineNotShutdown(t *testing.T) {
 	t.Parallel()
 	var wg sync.WaitGroup
 	var log bytes.Buffer
+	metrics, err := telemetry.NewMetrics()
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c := offpass.Calls{
 		Start:   wg.Go,
 		Context: func() context.Context { return ctx },
 		Log:     slog.New(slog.NewTextHandler(&log, nil)),
+		Metrics: metrics,
 		Wake:    func() { t.Error("discarded results must not wake the pass") },
 	}
 	call := func(ctx context.Context) any { return ctx.Err() }
 	const key = "rundir\x00run1"
 	require.True(t, c.Go(key, "run_dir", 0, false, call))
 	wg.Wait()
+	assert.Contains(t, log.String(), "off-pass call exceeded its timeout")
+	assert.Contains(t, log.String(), "poller=run_dir")
 	assert.Contains(t, log.String(), `key="rundir run1"`)
+
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Body.String()
+	}
+	assert.Regexp(t, `jobshop_poller_timeouts_total\{[^}]*jobshop_poller="run_dir"[^}]*\} 1`, scrape())
+
 	log.Reset()
 	cancel()
 	require.True(t, c.Go(key, "run_dir", time.Minute, false, call))
 	wg.Wait()
 	assert.Empty(t, log.String())
+	assert.Regexp(t, `jobshop_poller_timeouts_total\{[^}]*jobshop_poller="run_dir"[^}]*\} 1`, scrape())
+}
+
+func TestTimedOutLogsAndCounts(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	metrics, err := telemetry.NewMetrics()
+	require.NoError(t, err)
+	c := offpass.Calls{
+		Context: t.Context,
+		Log:     slog.New(slog.NewTextHandler(&log, nil)),
+		Metrics: metrics,
+	}
+	c.TimedOut("check", 100*time.Millisecond, "check", "slow")
+	assert.Contains(t, log.String(), "off-pass call exceeded its timeout")
+	assert.Contains(t, log.String(), "poller=check")
+
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	assert.Regexp(t, `jobshop_poller_timeouts_total\{[^}]*jobshop_poller="check"[^}]*\} 1`, rec.Body.String())
 }
