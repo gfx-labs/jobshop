@@ -73,16 +73,25 @@ type actionValue struct {
 	action Action
 }
 
+func cloneMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	return cloneData(m).(map[string]any)
+}
+
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func cloneAction(a Action) Action {
-	if a.Inputs != nil {
-		a.Inputs = cloneData(a.Inputs).(map[string]any)
-	}
-	if a.Output != nil {
-		a.Output = cloneData(a.Output).(map[string]any)
-	}
-	if a.OutputSchema != nil {
-		a.OutputSchema = cloneData(a.OutputSchema).(map[string]any)
-	}
+	a.Inputs = cloneMap(a.Inputs)
+	a.Output = cloneMap(a.Output)
+	a.OutputSchema = cloneMap(a.OutputSchema)
 	if run, ok := a.Run.([]string); ok {
 		a.Run = slices.Clone(run)
 	}
@@ -90,14 +99,8 @@ func cloneAction(a Action) Action {
 	a.Labels = slices.Clone(a.Labels)
 	a.NeedsResources = slices.Clone(a.NeedsResources)
 	a.Placement = clonePlacement(a.Placement)
-	if a.MaxReviewRounds != nil {
-		n := *a.MaxReviewRounds
-		a.MaxReviewRounds = &n
-	}
-	if a.Priority != nil {
-		p := *a.Priority
-		a.Priority = &p
-	}
+	a.MaxReviewRounds = clonePtr(a.MaxReviewRounds)
+	a.Priority = clonePtr(a.Priority)
 	return a
 }
 
@@ -151,22 +154,13 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 	if err != nil {
 		return nil, err
 	}
-	if a.Kind == "start_step" {
-		for _, pair := range kwargs {
-			if name, _ := starlark.AsString(pair[0]); name == "retries" {
-				a.RetriesSet = true
-			}
-		}
-	}
 	required := map[string]string{}
-	limit := 1 << 20
-	if inv, _ := t.Local("invocation").(*invocation); inv != nil {
-		limit = inv.engine.options.Limits.DataBytes
-	}
+	limit := dataLimit(t)
 	switch a.Kind {
 	case "start_run":
 		required["workflow"], required["key"] = a.Workflow, a.Key
 	case "start_step":
+		a.RetriesSet = Argument(nil, kwargs, "retries", 0) != starlark.None
 		required["id"] = a.ID
 		if placement == nil {
 			required["pool"] = a.Pool
@@ -187,14 +181,9 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 		if a.Priority != nil && (*a.Priority < 0 || *a.Priority > 4) {
 			return nil, errors.New("create_ticket: priority must be 0 to 4")
 		}
-		if labels != nil {
-			for i := 0; i < labels.Len(); i++ {
-				label, ok := starlark.AsString(labels.Index(i))
-				if !ok || strings.TrimSpace(label) == "" {
-					return nil, errors.New("create_ticket: labels must be nonempty strings")
-				}
-				a.Labels = append(a.Labels, label)
-			}
+		var ok bool
+		if a.Labels, ok = nonemptyStrings(labels); !ok {
+			return nil, errors.New("create_ticket: labels must be nonempty strings")
 		}
 	case "comment":
 		required["ticket"], required["body"] = a.Ticket, a.Body
@@ -217,13 +206,9 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 		}
 		*pair.target = value.(map[string]any)
 	}
-	if needs != nil {
-		for i := 0; i < needs.Len(); i++ {
-			dependency, ok := starlark.AsString(needs.Index(i))
-			if !ok || strings.TrimSpace(dependency) == "" || dependency == a.ID {
-				return nil, errors.New("start_step: needs must contain nonempty other step ids")
-			}
-			a.Needs = append(a.Needs, dependency)
+	if ok := false; needs != nil {
+		if a.Needs, ok = nonemptyStrings(needs); !ok || slices.Contains(a.Needs, a.ID) {
+			return nil, errors.New("start_step: needs must contain nonempty other step ids")
 		}
 	}
 	if a.OnRequestChanges != "" && !slices.Contains(a.Needs, a.OnRequestChanges) {
@@ -246,10 +231,17 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 	return result, nil
 }
 
+func dataLimit(t *starlark.Thread) int {
+	if inv, _ := t.Local("invocation").(*invocation); inv != nil {
+		return inv.engine.options.Limits.DataBytes
+	}
+	return 1 << 20
+}
+
 func (e *Engine) result(value starlark.Value) (Result, error) {
 	var result Result
 	if v, ok := value.(*resultValue); ok {
-		result.Output = cloneData(v.output).(map[string]any)
+		result.Output = cloneMap(v.output)
 		result.Outcome = v.outcome
 		result.NotYet = v.notYet
 		value = v.actions
@@ -284,30 +276,23 @@ func (e *Engine) result(value starlark.Value) (Result, error) {
 }
 
 func actionBatch(value starlark.Value) ([]Action, bool, error) {
-	actions := []Action{}
 	switch v := value.(type) {
 	case *actionValue:
-		actions = []Action{cloneAction(v.action)}
-	case *starlark.List:
-		for i := 0; i < v.Len(); i++ {
-			a, ok := v.Index(i).(*actionValue)
+		return []Action{cloneAction(v.action)}, true, nil
+	case *starlark.List, starlark.Tuple:
+		items := v.(starlark.Indexable)
+		actions := make([]Action, 0, items.Len())
+		for i := 0; i < items.Len(); i++ {
+			a, ok := items.Index(i).(*actionValue)
 			if !ok {
 				return nil, false, errors.New("action batch may contain only action constructors")
 			}
 			actions = append(actions, cloneAction(a.action))
 		}
-	case starlark.Tuple:
-		for _, item := range v {
-			a, ok := item.(*actionValue)
-			if !ok {
-				return nil, false, errors.New("action batch may contain only action constructors")
-			}
-			actions = append(actions, cloneAction(a.action))
-		}
+		return actions, true, nil
 	default:
 		return nil, false, nil
 	}
-	return actions, true, nil
 }
 
 // checkStartStep validates the start_step fields that depend on its type and
@@ -393,10 +378,8 @@ func commandRun(v starlark.Value) (any, error) {
 	}
 	var items starlark.Indexable
 	switch v := v.(type) {
-	case *starlark.List:
-		items = v
-	case starlark.Tuple:
-		items = v
+	case *starlark.List, starlark.Tuple:
+		items = v.(starlark.Indexable)
 	default:
 		return nil, errors.New("run must be a string or a list of strings")
 	}

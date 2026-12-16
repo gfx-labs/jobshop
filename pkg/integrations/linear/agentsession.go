@@ -54,11 +54,6 @@ func (c *Client) OpenAgentSessions(ctx context.Context) ([]AgentSession, error) 
 
 // EndAgentSession posts body as the session's response, which completes it.
 func (c *Client) EndAgentSession(ctx context.Context, id, body string) error {
-	var r struct {
-		AgentActivityCreate struct {
-			Success bool `json:"success"`
-		} `json:"agentActivityCreate"`
-	}
 	const m = `mutation($s: String!, $content: JSONObject!) { agentActivityCreate(input: {agentSessionId: $s, content: $content}) { success } }`
-	return c.GraphQL(ctx, m, map[string]any{"s": id, "content": map[string]any{"type": "response", "body": body}}, &r)
+	return c.mutate(ctx, m, map[string]any{"s": id, "content": map[string]any{"type": "response", "body": body}}, "")
 }

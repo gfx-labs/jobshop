@@ -13,7 +13,7 @@ import (
 )
 
 // Source reads a thread's comments newer than since. Tests replace it;
-// the controller uses gh and Linear. It is also what the thread.reply
+// the controller uses GitHub and Linear API clients. It is also what the thread.reply
 // wait reads through, so both apply the same filters (waitengine.ReplySource).
 type Source interface {
 	Comments(ctx context.Context, th Thread, since time.Time) ([]Comment, error)
@@ -30,13 +30,14 @@ func (m Mux) Comments(ctx context.Context, th Thread, since time.Time) ([]Commen
 	return m.GH.Comments(ctx, th, since)
 }
 
-// GHSource reads GitHub threads with the gh CLI (pkg/integrations/github), which has
-// the host's token.
-type GHSource struct{}
+// GHSource reads GitHub threads through the repo's GitHub API client.
+type GHSource struct {
+	h Host
+}
 
 // Comments implements Source.
-func (GHSource) Comments(ctx context.Context, th Thread, since time.Time) ([]Comment, error) {
-	cs, err := github.CLI{}.Comments(ctx, th.GitHub(), since)
+func (s GHSource) Comments(ctx context.Context, th Thread, since time.Time) ([]Comment, error) {
+	cs, err := s.h.GitHub(th.Repo).Comments(ctx, th.GitHub(), since)
 	if err != nil {
 		return nil, err
 	}

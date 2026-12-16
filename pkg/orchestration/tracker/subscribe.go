@@ -8,6 +8,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -15,6 +16,10 @@ import (
 )
 
 type threadsHost struct{ engineHost }
+
+func (h threadsHost) GitHub(repo string) *github.Client {
+	return h.s.GitHubOrHost(h.Config(), "", repo)
+}
 
 func (h threadsHost) LinearDo(ctx context.Context, name string, fn func(context.Context, *linear.Client) error) error {
 	return h.s.Linear.Do(ctx, name, fn)

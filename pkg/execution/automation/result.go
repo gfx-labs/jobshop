@@ -34,11 +34,7 @@ func constructResult(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 	if notYet && outcome != "" {
 		return nil, errors.New("result: not_yet excludes outcome")
 	}
-	limit := 1 << 20
-	if inv, _ := t.Local("invocation").(*invocation); inv != nil {
-		limit = inv.engine.options.Limits.DataBytes
-	}
-	data, err := FromValue(output, limit)
+	data, err := FromValue(output, dataLimit(t))
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -27,6 +28,8 @@ type Host interface {
 	// Store is read for tickets and their comments; the engine writes
 	// only meta.subscribe, the read positions (Save).
 	Store() store.Store
+	// GitHub is the GitHub client for repo (its configured identity, else the host token).
+	GitHub(repo string) *github.Client
 	// LinearDo runs fn as Linear identity name through the Linear
 	// service (outage backoff, request bounds).
 	LinearDo(ctx context.Context, name string, fn func(context.Context, *linear.Client) error) error
@@ -53,9 +56,9 @@ func New(h Host) *Engine { return &Engine{h: h} }
 // LinearSource is the Linear comment source on this engine's host.
 func (e *Engine) LinearSource() LinearSource { return LinearSource{h: e.h} }
 
-// DefaultSource reads GitHub with gh and Linear through the host.
+// DefaultSource reads GitHub and Linear through the host's API clients.
 func (e *Engine) DefaultSource() Source {
-	return Mux{GH: GHSource{}, Linear: e.LinearSource()}
+	return Mux{GH: GHSource{h: e.h}, Linear: e.LinearSource()}
 }
 
 // Put records one new comment of th for delivery (the inbox, #442).

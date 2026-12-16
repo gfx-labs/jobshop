@@ -37,6 +37,8 @@ func (h stubThreadHost) Now() time.Time         { return h.clk.Now() }
 func (h stubThreadHost) Log() *slog.Logger      { return testutil.DiscardLog() }
 func (h stubThreadHost) Store() store.Store     { return h.st }
 
+func (h stubThreadHost) GitHub(string) *github.Client { return nil }
+
 func (h stubThreadHost) LinearDo(context.Context, string, func(context.Context, *linear.Client) error) error {
 	return nil
 }

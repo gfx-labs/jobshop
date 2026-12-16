@@ -29,6 +29,39 @@ import (
 // DefaultAPIURL is the GitHub REST API base.
 const DefaultAPIURL = "https://api.github.com"
 
+const githubAPIVersion = "2022-11-28"
+
+func setGitHubHeaders(h http.Header) {
+	h.Set("Accept", "application/vnd.github+json")
+	h.Set("X-GitHub-Api-Version", githubAPIVersion)
+}
+
+// githubGet sends a GitHub REST GET authenticated with bearer and requires 200 OK.
+func (m *Minter) githubGet(ctx context.Context, name, apiURL, path, bearer string) ([]byte, error) {
+	base := apiURL
+	if base == "" {
+		base = DefaultAPIURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	setGitHubHeaders(req.Header)
+	resp, err := m.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("identity %s: GET %s: %w", name, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("identity %s: %w", name, &HTTPError{
+			Op: "GET " + path, Code: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body)),
+		})
+	}
+	return body, nil
+}
+
 // refreshBefore is how long before expiry a cached token is replaced.
 // GitHub tokens live an hour; a session gets at least this much use.
 const refreshBefore = 10 * time.Minute
@@ -195,25 +228,9 @@ func (m *Minter) Login(ctx context.Context, name string, id config.Identity) (st
 		}
 		auth = tok.Token
 	}
-	base := id.APIURL
-	if base == "" {
-		base = DefaultAPIURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
+	body, err := m.githubGet(ctx, name, id.APIURL, path, auth)
 	if err != nil {
 		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+auth)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	resp, err := m.HTTP.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("identity %s: %w", name, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("identity %s: %w", name, &HTTPError{Op: "GET " + path, Code: resp.StatusCode, Status: resp.Status, Body: strings.TrimSpace(string(body))})
 	}
 	var u struct {
 		Login string `json:"login"`
@@ -267,8 +284,7 @@ func (m *Minter) mint(ctx context.Context, id config.Identity, inst int64) (Toke
 type tokenTransport struct{ client *http.Client }
 
 func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	setGitHubHeaders(req.Header)
 	resp, err := t.client.Do(req)
 	if err != nil {
 		return nil, err

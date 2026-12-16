@@ -11,6 +11,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooksvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
@@ -201,6 +202,42 @@ func (c *Controller) reconcileParents(ctx context.Context, cfg *config.Config, r
 
 func (c *Controller) runChanged(ctx context.Context, runID string) {
 	c.runService().RunChanged(ctx, runID)
+}
+
+// liveGitHubWait reads through the GitHub identity covering each repo,
+// falling back to the host token.
+type liveGitHubWait struct{ c *Controller }
+
+func (l liveGitHubWait) client(repo string) *github.Client {
+	return l.c.githubOrHost(l.c.config(), "", repo)
+}
+
+func (l liveGitHubWait) PR(ctx context.Context, repo string, n int) (github.PRInfo, error) {
+	return l.client(repo).PR(ctx, repo, n)
+}
+
+func (l liveGitHubWait) Reviews(ctx context.Context, repo string, n int) ([]github.Review, error) {
+	return l.client(repo).Reviews(ctx, repo, n)
+}
+
+func (l liveGitHubWait) Checks(ctx context.Context, repo string, n int, sha string, required bool) ([]github.Check, error) {
+	return l.client(repo).Checks(ctx, repo, n, sha, required)
+}
+
+func (l liveGitHubWait) WorkflowRuns(ctx context.Context, repo, sha string) ([]github.WorkflowRun, error) {
+	return l.client(repo).WorkflowRuns(ctx, repo, sha)
+}
+
+func (l liveGitHubWait) Issue(ctx context.Context, repo string, n int) (github.IssueInfo, error) {
+	return l.client(repo).Issue(ctx, repo, n)
+}
+
+func (l liveGitHubWait) Tag(ctx context.Context, repo, tag string) (bool, error) {
+	return l.client(repo).Tag(ctx, repo, tag)
+}
+
+func (l liveGitHubWait) Contains(ctx context.Context, repo, sha, head string) (bool, error) {
+	return l.client(repo).Contains(ctx, repo, sha, head)
 }
 
 // liveLinearWait reads through the identity covering the issue's team.

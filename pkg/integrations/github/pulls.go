@@ -9,14 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	gh "github.com/google/go-github/v88/github"
 )
 
-// REST reads of one PR and revert detection (JOB-159). Pull is the REST
-// view of GET /repos/{r}/pulls/{n}; PRInfo is the gh-CLI view the waits
-// read. The two readers stay apart on purpose: Client uses the identity
-// token of the repo, CLI uses the host gh token (JOB-143).
+// REST reads of PRs and revert detection (JOB-159). Pull is the view
+// revert detection and the rebase check read; PRInfo (observe.go) is the
+// view waits read.
 
 // Pull is the part of GET /repos/{r}/pulls/{n} that revert detection and
 // the rebase check read.
@@ -52,14 +49,11 @@ func (c *Client) PullRequest(ctx context.Context, repo string, n int) (Pull, err
 	if err != nil {
 		return Pull{}, err
 	}
-	var pr gh.PullRequest
+	var pr Pull
 	if err := json.Unmarshal(resp.Body, &pr); err != nil {
 		return Pull{}, err
 	}
-	return Pull{
-		Number: pr.GetNumber(), Title: pr.GetTitle(), Body: pr.GetBody(), HTMLURL: pr.GetHTMLURL(),
-		Merged: pr.GetMerged(), MergeCommitSHA: pr.GetMergeCommitSHA(), MergeableState: pr.GetMergeableState(),
-	}, nil
+	return pr, nil
 }
 
 // CommitPulls lists the PRs a commit of repo is associated with.
@@ -68,13 +62,15 @@ func (c *Client) CommitPulls(ctx context.Context, repo, sha string) ([]int, erro
 	if err != nil {
 		return nil, err
 	}
-	var prs []*gh.PullRequest
+	var prs []struct {
+		Number int `json:"number"`
+	}
 	if err := json.Unmarshal(resp.Body, &prs); err != nil {
 		return nil, err
 	}
 	out := make([]int, len(prs))
 	for i, p := range prs {
-		out[i] = p.GetNumber()
+		out[i] = p.Number
 	}
 	return out, nil
 }
@@ -156,33 +152,37 @@ const listPullPages = 3
 
 // ListPulls reads the most recently updated PRs of repo.
 func (c *Client) ListPulls(ctx context.Context, repo string) ([]PullSummary, error) {
-	var out []PullSummary
-	for page := 1; page <= listPullPages; page++ {
-		resp, err := c.Do(ctx, Request{
-			Path:  fmt.Sprintf("/repos/%s/pulls", repo),
-			Query: url.Values{"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"100"}, "page": {strconv.Itoa(page)}},
-			Route: pullRoute,
+	type pullRow struct {
+		Number    int        `json:"number"`
+		Title     string     `json:"title"`
+		Body      string     `json:"body"`
+		HTMLURL   string     `json:"html_url"`
+		State     string     `json:"state"`
+		MergedAt  *time.Time `json:"merged_at"`
+		UpdatedAt *time.Time `json:"updated_at"`
+		Head      struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+		User *ghUser `json:"user"`
+	}
+	rows, err := listItems[pullRow](ctx, c, Request{
+		Path:  fmt.Sprintf("/repos/%s/pulls", repo),
+		Query: url.Values{"state": {"all"}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"100"}},
+		Route: pullRoute,
+	}, listPullPages)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PullSummary, 0, len(rows))
+	for _, r := range rows {
+		var updated string
+		if r.UpdatedAt != nil {
+			updated = r.UpdatedAt.Format(time.RFC3339Nano)
+		}
+		out = append(out, PullSummary{
+			Number: r.Number, Title: r.Title, Body: r.Body, URL: r.HTMLURL, Head: r.Head.Ref,
+			Open: r.State == "open", Merged: r.MergedAt != nil, Author: r.User.login(), Updated: updated,
 		})
-		if err != nil {
-			return nil, err
-		}
-		var rows []gh.PullRequest
-		if err := json.Unmarshal(resp.Body, &rows); err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			var updated string
-			if r.UpdatedAt != nil {
-				updated = r.UpdatedAt.Format(time.RFC3339Nano)
-			}
-			out = append(out, PullSummary{
-				Number: r.GetNumber(), Title: r.GetTitle(), Body: r.GetBody(), URL: r.GetHTMLURL(), Head: r.GetHead().GetRef(),
-				Open: r.GetState() == "open", Merged: r.MergedAt != nil, Author: r.GetUser().GetLogin(), Updated: updated,
-			})
-		}
-		if len(rows) < 100 {
-			break
-		}
 	}
 	return out, nil
 }

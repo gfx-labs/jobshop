@@ -22,7 +22,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
-	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/controlapi"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
@@ -179,7 +178,7 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 		LoadScale: c.loadScale, StartGroups: c.cgroups.Start,
 		Background: []func(){
 			func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) }, c.pumpSubscriptions,
-			func() { c.waits.Run(c.ctx, c.waitHost(github.CLI{}, c.threadSrc())) },
+			func() { c.waits.Run(c.ctx, c.waitHost(liveGitHubWait{c}, c.threadSrc())) },
 			func() { c.activitySvc().Run(c.ctx, c.activitySource()) },
 			c.pumpDrain, func() { c.tickets().PumpReconcile(c.ctx) }, c.pumpPollers,
 			func() { c.queue().RunPass(c.ctx, c.tickets().IngestPass) }, func() { c.shipper().Run(c.ctx) },

@@ -2,10 +2,12 @@ package github_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -340,4 +342,151 @@ func TestParseRecordedResponses(t *testing.T) {
 		{ID: 42172458357, Name: "ci", Path: ".github/workflows/ci.yml", Status: "queued"},
 		{ID: 42172458351, Name: "release", Path: ".github/workflows/release.yml", Status: "completed", Conclusion: "success"},
 	}, runs)
+}
+
+func TestClientObserve(t *testing.T) {
+	t.Parallel()
+	const fullSHA = "aaaa1111bbbb2222cccc3333dddd4444eeee5555"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/repos/o/r/pulls/5":
+			_, _ = io.WriteString(w, `{"state":"open","merged":false,"mergeable":false,"head":{"sha":"`+fullSHA+`"}}`)
+		case "/repos/o/r/pulls/5/reviews":
+			if r.URL.Query().Get("page") == "2" {
+				_, _ = io.WriteString(w, `[{"id":2,"user":{"login":"carol"},"state":"COMMENTED","body":"","submitted_at":"2026-11-03T08:06:00Z"},{"id":3,"user":{"login":"dave"},"state":"PENDING","body":"draft"}]`)
+				return
+			}
+			w.Header().Set("Link", `<`+srv.URL+`/repos/o/r/pulls/5/reviews?page=2>; rel="next"`)
+			_, _ = io.WriteString(w, `[{"id":1,"user":{"login":"bob"},"state":"APPROVED","body":"lgtm","html_url":"u/r1","commit_id":"`+fullSHA+`","submitted_at":"2026-11-03T08:05:00Z"}]`)
+		case "/repos/o/r/issues/5":
+			_, _ = io.WriteString(w, `{"state":"open","labels":[{"name":"bug"},{"name":"ready"}]}`)
+		case "/repos/o/r/git/ref/tags/v1.0":
+			_, _ = io.WriteString(w, `{"ref":"refs/tags/v1.0"}`)
+		case "/repos/o/r/compare/aaa...bbb":
+			_, _ = io.WriteString(w, `{"status":"ahead"}`)
+		case "/repos/o/r/compare/aaa...ccc":
+			_, _ = io.WriteString(w, `{"status":"behind"}`)
+		case "/repos/o/r/commits/shortsha":
+			_, _ = io.WriteString(w, `{"sha":"`+fullSHA+`"}`)
+		case "/repos/o/r/actions/runs":
+			assert.Equal(t, fullSHA, r.URL.Query().Get("head_sha"))
+			_, _ = io.WriteString(w, `{"workflow_runs":[{"id":9,"name":"ci","path":".github/workflows/ci.yml","status":"completed","conclusion":"success"}]}`)
+		case "/repos/o/r/commits/shortsha/check-runs":
+			_, _ = io.WriteString(w, `{"check_runs":[{"name":"lint","status":"completed","conclusion":"failure"}]}`)
+		case "/repos/o/r/issues/5/comments":
+			_, _ = io.WriteString(w, `[{"id":10,"user":{"login":"alice"},"body":"hi","html_url":"u/c10","updated_at":"2026-11-03T08:01:00Z"}]`)
+		case "/repos/o/r/pulls/5/comments":
+			_, _ = io.WriteString(w, `[{"id":20,"user":{"login":"bot","type":"Bot"},"body":"nit","html_url":"u/p20","updated_at":"2026-11-03T08:07:00Z"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cl := github.New(srv.URL, apicall.Static("tok"))
+	ctx := t.Context()
+
+	pr, err := cl.PR(ctx, "o/r", 5)
+	require.NoError(t, err)
+	assert.Equal(t, github.PRInfo{Head: fullSHA, State: "open", Conflicting: true}, pr)
+
+	revs, err := cl.Reviews(ctx, "o/r", 5)
+	require.NoError(t, err)
+	require.Len(t, revs, 3)
+	assert.Equal(t, "bob", revs[0].Login)
+	assert.Equal(t, "APPROVED", revs[0].State)
+	assert.Equal(t, "dave", revs[2].Login)
+
+	is, err := cl.Issue(ctx, "o/r", 5)
+	require.NoError(t, err)
+	assert.Equal(t, github.IssueInfo{State: "open", Labels: []string{"bug", "ready"}}, is)
+
+	ok, err := cl.Tag(ctx, "o/r", "v1.0")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = cl.Tag(ctx, "o/r", "v9.9")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	ok, err = cl.Contains(ctx, "o/r", "aaa", "bbb")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = cl.Contains(ctx, "o/r", "aaa", "ccc")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	ok, err = cl.Contains(ctx, "o/r", "aaa", "missing")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	runs, err := cl.WorkflowRuns(ctx, "o/r", "shortsha")
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, int64(9), runs[0].ID)
+
+	checks, err := cl.Checks(ctx, "o/r", 0, "shortsha", false)
+	require.NoError(t, err)
+	assert.Equal(t, []github.Check{{Name: "lint", Bucket: "fail"}, {Name: "ci (workflow)", Bucket: "pass"}}, checks)
+
+	cms, err := cl.Comments(ctx, github.Thread{Repo: "o/r", Number: 5, PR: true}, time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	require.Len(t, cms, 3, "empty COMMENTED and PENDING reviews filtered out")
+	assert.Equal(t, []string{"c10", "r1", "p20"}, []string{cms[0].ID, cms[1].ID, cms[2].ID})
+	assert.True(t, cms[2].Bot)
+}
+
+func TestClientPRChecksGraphQL(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/graphql", r.URL.Path)
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.True(t, strings.Contains(req.Query, "statusCheckRollup"))
+		if req.Variables["number"] == float64(9) {
+			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}}}}`)
+			return
+		}
+		if req.Variables["after"] == "cur1" {
+			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
+				"pageInfo":{"hasNextPage":false,"endCursor":""},
+				"nodes":[
+					{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-03T08:05:00Z","isRequired":true,"checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}},
+					{"__typename":"StatusContext","context":"deploy/preview","state":"PENDING","createdAt":"2026-11-03T08:06:00Z","isRequired":false}
+				]
+			}}}}]}}}}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{
+			"pageInfo":{"hasNextPage":true,"endCursor":"cur1"},
+			"nodes":[
+				{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-03T08:01:00Z","isRequired":true,"checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}},
+				{"__typename":"StatusContext","context":"cla","state":"SUCCESS","createdAt":"2026-11-03T08:02:00Z","isRequired":true}
+			]
+		}}}}]}}}}}`)
+	}))
+	defer srv.Close()
+	cl := github.New(srv.URL, apicall.Static("tok"))
+	ctx := t.Context()
+
+	all, err := cl.Checks(ctx, "o/r", 5, "", false)
+	require.NoError(t, err)
+	assert.Equal(t, []github.Check{
+		{Name: "test", Bucket: "pass"},
+		{Name: "cla", Bucket: "pass"},
+		{Name: "deploy/preview", Bucket: "pending"},
+	}, all, "rerun supersedes earlier failure across pages")
+
+	reqOnly, err := cl.Checks(ctx, "o/r", 5, "", true)
+	require.NoError(t, err)
+	assert.Equal(t, []github.Check{
+		{Name: "test", Bucket: "pass"},
+		{Name: "cla", Bucket: "pass"},
+	}, reqOnly)
+
+	empty, err := cl.Checks(ctx, "o/r", 9, "", false)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
 }

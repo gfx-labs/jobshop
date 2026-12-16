@@ -36,17 +36,12 @@ func capability(name string, call Call) *starlark.Builtin {
 		if options.Observe == nil && options.Replay == nil {
 			return invoke()
 		}
-		inputs, err := FromValue(args, options.Limits.DataBytes)
+		budget := &dataBudget{remaining: options.Limits.DataBytes}
+		inputs, err := budget.decode(args, 0)
 		if err != nil {
 			return nil, err
 		}
-		named := starlark.NewDict(len(kwargs))
-		for _, pair := range kwargs {
-			if err := named.SetKey(pair[0], pair[1]); err != nil {
-				return nil, err
-			}
-		}
-		keywords, err := FromValue(named, options.Limits.DataBytes)
+		keywords, err := budget.pairs(kwargs, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -57,7 +52,8 @@ func capability(name string, call Call) *starlark.Builtin {
 		}
 		digest := sha256.Sum256(encoded)
 		started := time.Now()
-		observation := Observation{Index: inv.calls, Phase: "started", Capability: name, InputDigest: hex.EncodeToString(digest[:]), Inputs: inv.redact(raw).(map[string]any), StartedAt: started.UTC()}
+		redactedInputs, _ := inv.redact(raw)
+		observation := Observation{Index: inv.calls, Phase: "started", Capability: name, InputDigest: hex.EncodeToString(digest[:]), Inputs: redactedInputs.(map[string]any), StartedAt: started.UTC()}
 		if options.Replay != nil {
 			cached, found, err := options.Replay(inv.ctx, observation)
 			if err != nil {
@@ -83,16 +79,13 @@ func capability(name string, call Call) *starlark.Builtin {
 			if inv.externalStarted && !inv.externalCompleted {
 				observation.Phase = "unknown"
 			}
-			observation.Error = inv.redact(callErr.Error()).(string)
+			observation.Error = inv.redactString(callErr.Error())
 		} else {
 			data, err := observedResult(name, result, options.Limits)
 			if err != nil {
 				return nil, errors.New("capability result observation exceeded structured data limit: external outcome may be ambiguous")
 			}
-			observation.Result = inv.redact(data)
-			before, _ := json.Marshal(data)
-			after, _ := json.Marshal(observation.Result)
-			observation.Redacted = string(before) != string(after)
+			observation.Result, observation.Redacted = inv.redact(data)
 		}
 		if options.Observe != nil {
 			if err := options.Observe(inv.ctx, observation); err != nil {
@@ -188,7 +181,12 @@ func headerSecrets(name, value string) []string {
 	return out
 }
 
-func (inv *invocation) redact(value any) any {
+func (inv *invocation) redactString(s string) string {
+	out, _ := inv.redact(s)
+	return out.(string)
+}
+
+func (inv *invocation) redact(value any) (any, bool) {
 	secrets := append([]string{}, inv.callSecrets...)
 	if key := inv.engine.options.Jev.APIKey; key != "" {
 		secrets = append(secrets, key)
@@ -199,20 +197,28 @@ func (inv *invocation) redact(value any) any {
 			secrets = append(secrets, headerSecrets(name, secret)...)
 		}
 	}
+	changed := false
 	var walk func(any) any
 	walk = func(value any) any {
 		switch value := value.(type) {
 		case string:
+			orig := value
 			for _, secret := range secrets {
 				if secret != "" {
 					value = strings.ReplaceAll(value, secret, "[redacted]")
 				}
+			}
+			if value != orig {
+				changed = true
 			}
 			return value
 		case map[string]any:
 			out := make(map[string]any, len(value))
 			for key, item := range value {
 				if sensitiveHeader(key) {
+					if item != "[redacted]" {
+						changed = true
+					}
 					out[key] = "[redacted]"
 				} else {
 					out[walk(key).(string)] = walk(item)
@@ -229,15 +235,15 @@ func (inv *invocation) redact(value any) any {
 			return value
 		}
 	}
-	return walk(value)
+	return walk(value), changed
 }
 
 func (inv *invocation) safeError(err error) error {
 	var eval *starlark.EvalError
 	if errors.As(err, &eval) {
-		return diagnostic(&starlark.EvalError{Msg: inv.redact(eval.Msg).(string), CallStack: eval.CallStack})
+		return diagnostic(&starlark.EvalError{Msg: inv.redactString(eval.Msg), CallStack: eval.CallStack})
 	}
-	message := inv.redact(err.Error()).(string)
+	message := inv.redactString(err.Error())
 	if message == err.Error() {
 		return err
 	}

@@ -242,6 +242,26 @@ func RecordedInt(value any) (int, bool) {
 	return integer, err == nil
 }
 
+// recordedInt accepts an exact integer from JSON-decoded or in-memory recorded values.
+func recordedInt(value any) (int, bool) {
+	switch v := value.(type) {
+	case json.Number:
+		return RecordedInt(v)
+	case int:
+		return v, true
+	case int64:
+		return int(v), int64(int(v)) == v
+	case float64:
+		const maxExact = min(1<<53, math.MaxInt)
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < -maxExact || v > maxExact {
+			return 0, false
+		}
+		return int(v), true
+	default:
+		return 0, false
+	}
+}
+
 // Conversion budgets also reject cyclic input/output without walking indefinitely.
 type dataBudget struct{ remaining int }
 
@@ -380,20 +400,30 @@ func (b *dataBudget) encode(v reflect.Value, depth int) (starlark.Value, error) 
 	}
 }
 
-// FromValue decodes script data with structural and JSON byte ceilings.
-func FromValue(value starlark.Value, limit int) (any, error) {
+func fromValueJSON(value starlark.Value, limit int) (any, []byte, error) {
 	decoded, err := (&dataBudget{remaining: limit}).decode(value, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	encoded, err := json.Marshal(decoded)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(encoded) > limit {
-		return nil, errors.New("structured data byte limit exceeded")
+		return nil, nil, errors.New("structured data byte limit exceeded")
 	}
-	return decoded, nil
+	return decoded, encoded, nil
+}
+
+// FromValue decodes script data with structural and JSON byte ceilings.
+func FromValue(value starlark.Value, limit int) (any, error) {
+	decoded, _, err := fromValueJSON(value, limit)
+	return decoded, err
+}
+
+func encodeJSONBody(value starlark.Value, limit int) ([]byte, error) {
+	_, encoded, err := fromValueJSON(value, limit)
+	return encoded, err
 }
 
 func (b *dataBudget) decode(value starlark.Value, depth int) (any, error) {
@@ -425,22 +455,7 @@ func (b *dataBudget) decode(value starlark.Value, depth int) (any, error) {
 		}
 		return f, nil
 	case *starlark.Dict:
-		out := make(map[string]any, v.Len())
-		for _, pair := range v.Items() {
-			key, ok := starlark.AsString(pair[0])
-			if !ok {
-				return nil, errors.New("result map keys must be strings")
-			}
-			if err := b.take(len(key), depth); err != nil {
-				return nil, err
-			}
-			item, err := b.decode(pair[1], depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out[key] = item
-		}
-		return out, nil
+		return b.pairs(v.Items(), depth)
 	case *starlark.List:
 		return b.sequence(v, depth)
 	case starlark.Tuple:
@@ -465,6 +480,25 @@ func (b *dataBudget) decode(value starlark.Value, depth int) (any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported result type %s", value.Type())
 	}
+}
+
+func (b *dataBudget) pairs(items []starlark.Tuple, depth int) (map[string]any, error) {
+	out := make(map[string]any, len(items))
+	for _, pair := range items {
+		key, ok := starlark.AsString(pair[0])
+		if !ok {
+			return nil, errors.New("result map keys must be strings")
+		}
+		if err := b.take(len(key), depth); err != nil {
+			return nil, err
+		}
+		item, err := b.decode(pair[1], depth+1)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = item
+	}
+	return out, nil
 }
 
 func (b *dataBudget) sequence(v starlark.Indexable, depth int) (any, error) {

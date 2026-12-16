@@ -1,7 +1,6 @@
 package automation
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -103,15 +102,4 @@ func ticketsCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []
 		return nil, fmt.Errorf("%s: %w", fn.Name(), err)
 	}
 	return value, nil
-}
-
-// Restore rebuilds a recorded read.
-func restoreTickets(value any, options Options) (starlark.Value, error) {
-	if options.Tickets == nil {
-		return nil, errors.New("store reads are unavailable in this host")
-	}
-	if _, ok := value.([]any); !ok {
-		return nil, errors.New("recorded capability result does not match its capability contract")
-	}
-	return ToValue(value, options.Limits.DataBytes)
 }

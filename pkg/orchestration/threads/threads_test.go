@@ -213,3 +213,25 @@ func TestLinearCommentContext(t *testing.T) {
 	cfg.Subscriptions.Bots = nil
 	assert.True(t, e.Ignored(bot), "unlisted bot is ignored")
 }
+
+type ghThreadHost struct {
+	Host
+	cl *github.Client
+}
+
+func (h ghThreadHost) GitHub(string) *github.Client { return h.cl }
+
+func TestGHSourceUsesClient(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/repos/acme/widget/issues/7/comments", r.URL.Path)
+		_, _ = w.Write([]byte(`[{"id":1,"user":{"login":"alice"},"body":"hello","html_url":"u/1","updated_at":"2026-11-03T08:01:00Z"}]`))
+	}))
+	t.Cleanup(srv.Close)
+	e := New(ghThreadHost{cl: github.New(srv.URL, apicall.Static("tok"))})
+	cs, err := e.DefaultSource().Comments(t.Context(), Thread{Repo: "acme/widget", Number: 7}, time.Date(2026, 11, 3, 8, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	require.Len(t, cs, 1)
+	assert.Equal(t, "alice", cs[0].Author)
+	assert.Equal(t, "hello", cs[0].Body)
+}
