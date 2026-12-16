@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.5](https://github.com/gfx-labs/jobshop/compare/v0.12.4...v0.12.5) (2026-12-16)
+
+
+### Bug fixes
+
+* **store:** record WAL checkpoint in writer hold commit ([#1489](https://github.com/gfx-labs/jobshop/issues/1489)) ([#1490](https://github.com/gfx-labs/jobshop/issues/1490)) ([c7f4ce6](https://github.com/gfx-labs/jobshop/commit/c7f4ce6ad0516c1d94f7bd66e8a0e676f5ba3b24))
+
 ## [0.12.4](https://github.com/gfx-labs/jobshop/compare/v0.12.3...v0.12.4) (2026-12-15)
 
 
