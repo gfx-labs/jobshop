@@ -93,151 +93,147 @@ func mergeLayer(dst map[string]any, l layer, sources map[string][]string) {
 	}
 }
 
+func mapAt(v any, keys ...string) map[string]any {
+	m, ok := v.(map[string]any)
+	for _, k := range keys {
+		if !ok || m == nil {
+			return nil
+		}
+		m, ok = m[k].(map[string]any)
+	}
+	return m
+}
+
+func sliceAt(v any, keys ...string) []any {
+	if len(keys) == 0 {
+		s, _ := v.([]any)
+		return s
+	}
+	s, _ := mapAt(v, keys[:len(keys)-1]...)[keys[len(keys)-1]].([]any)
+	return s
+}
+
+func walkMap(m map[string]any, fn func(name string, entry map[string]any) error) error {
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		if entry := mapAt(m[name]); entry != nil {
+			if err := fn(name, entry); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func walkSlice(s []any, fn func(i int, item map[string]any) error) error {
+	for i, raw := range s {
+		if item := mapAt(raw); item != nil {
+			if err := fn(i, item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func appendSlice(dst map[string]any, key string, src any) []any {
+	add, _ := src.([]any)
+	old, _ := dst[key].([]any)
+	dst[key] = append(slices.Clone(old), add...)
+	return add
+}
+
 // mergeInto applies src over dst. In the merged sections each entry merges
 // recursively: maps merge per key, other values (lists, scalars) replace.
 // Other top-level keys replace. sources records which files set each
 // section entry, as "section.name".
 func mergeInto(dst, src map[string]any, file string, sources map[string][]string) {
 	for k, v := range src {
-		if k == "hooks" {
+		switch k {
+		case "hooks":
 			// Appended like prompt_rules: a pack adds guardrails and cannot
 			// drop the host's or another pack's (#249).
-			hooks, _ := v.([]any)
-			old, _ := dst[k].([]any)
-			dst[k] = append(slices.Clone(old), hooks...)
-			continue
-		}
-		if k == "learnings" {
+			appendSlice(dst, k, v)
+		case "learnings":
 			// learnings.kinds is appended like prompt_rules: a pack adds
 			// the kinds it records (#524). Other keys replace.
-			sm, _ := v.(map[string]any)
-			dm, _ := dst[k].(map[string]any)
-			out := maps.Clone(dm)
+			out := maps.Clone(mapAt(dst[k]))
 			if out == nil {
 				out = map[string]any{}
 			}
-			for sk, sv := range sm {
+			for sk, sv := range mapAt(v) {
 				if sk == "kinds" {
-					add, _ := sv.([]any)
-					old, _ := out[sk].([]any)
-					out[sk] = append(slices.Clone(old), add...)
+					appendSlice(out, sk, sv)
 					continue
 				}
 				out[sk] = sv
 			}
 			dst[k] = out
-			continue
-		}
-		if k == "prompt_rules" {
+		case "prompt_rules":
 			// Appended, not replaced: a later file adds rules and cannot
 			// drop earlier ones. Duplicate names fail validation.
-			rules, _ := v.([]any)
-			old, _ := dst[k].([]any)
-			dst[k] = append(slices.Clone(old), rules...)
-			for _, r := range rules {
-				if rm, ok := r.(map[string]any); ok {
-					if n, ok := rm["name"].(string); ok && n != "" {
-						key := "prompt_rules." + n
-						sources[key] = append(sources[key], file)
-					}
+			for _, r := range appendSlice(dst, k, v) {
+				if n, ok := mapAt(r)["name"].(string); ok && n != "" {
+					key := "prompt_rules." + n
+					sources[key] = append(sources[key], file)
 				}
 			}
-			continue
-		}
-		if !isMergedSection(k) {
-			dst[k] = v
-			if k == "default_project" {
-				sources[k+"."] = append(sources[k+"."], file)
+		default:
+			if !isMergedSection(k) {
+				dst[k] = v
+				if k == "default_project" {
+					sources[k+"."] = append(sources[k+"."], file)
+				}
+				continue
 			}
-			continue
-		}
-		sm, ok := v.(map[string]any)
-		if !ok {
-			dst[k] = v
-			continue
-		}
-		dm, _ := dst[k].(map[string]any)
-		if dm == nil {
-			dm = map[string]any{}
-			dst[k] = dm
-		}
-		for name, entry := range sm {
-			merged := MergeValue(dm[name], entry)
-			if k == "pools" || k == "agents" {
-				unionProfiles(merged, dm[name], entry)
+			sm := mapAt(v)
+			if sm == nil {
+				dst[k] = v
+				continue
 			}
-			if k == "pools" {
-				unionLabels(merged, dm[name], entry)
+			dm := mapAt(dst[k])
+			if dm == nil {
+				dm = map[string]any{}
+				dst[k] = dm
 			}
-			dm[name] = merged
-			key := k + "." + name
-			sources[key] = append(sources[key], file)
+			for name, entry := range sm {
+				merged := MergeValue(dm[name], entry)
+				if k == "pools" || k == "agents" {
+					unionListField(merged, dm[name], entry, "sandbox", "profiles")
+					unionListField(merged, dm[name], entry, "isolation", "profiles")
+				}
+				if k == "pools" {
+					unionListField(merged, dm[name], entry, "labels")
+				}
+				dm[name] = merged
+				key := k + "." + name
+				sources[key] = append(sources[key], file)
+			}
 		}
 	}
 }
 
-// unionLabels sets out's labels to the union of old's and v's, so a host
-// adds to a pack pool's labels instead of replacing them (JOB-81). The
-// other fields merge per field in mergeValue.
-func unionLabels(out, old, v any) {
-	om, ok := out.(map[string]any)
-	if !ok {
-		return
-	}
+// unionListField sets the list at path in out to the deduplicated union of
+// old's and v's lists at that path (JOB-81, JOB-83), keeping non-string
+// items for the typed decode to reject.
+func unionListField(out, old, v any, path ...string) {
 	var all []any
 	seen := map[string]bool{}
 	for _, e := range []any{old, v} {
-		em, _ := e.(map[string]any)
-		list, _ := em["labels"].([]any)
-		for _, l := range list {
-			// A non-string stays for the typed decode to reject.
-			if s, ok := l.(string); ok {
+		for _, item := range sliceAt(e, path...) {
+			if s, ok := item.(string); ok {
 				if seen[s] {
 					continue
 				}
 				seen[s] = true
 			}
-			all = append(all, l)
+			all = append(all, item)
 		}
 	}
-	if len(all) > 0 {
-		om["labels"] = all
-	}
-}
-
-// unionProfiles sets the sandbox and isolation profiles of out (a merged
-// pool or agent entry) to the union of old's and v's, so a host adds
-// profiles to a pack pool instead of replacing the pack's (JOB-83). The
-// other fields merge per field in mergeValue.
-func unionProfiles(out, old, v any) {
-	om, ok := out.(map[string]any)
-	if !ok {
+	if len(all) == 0 {
 		return
 	}
-	for _, key := range []string{"sandbox", "isolation"} {
-		var all []any
-		seen := map[string]bool{}
-		for _, e := range []any{old, v} {
-			em, _ := e.(map[string]any)
-			lm, _ := em[key].(map[string]any)
-			list, _ := lm["profiles"].([]any)
-			for _, p := range list {
-				// A non-string stays for the typed decode to reject.
-				if s, ok := p.(string); ok {
-					if seen[s] {
-						continue
-					}
-					seen[s] = true
-				}
-				all = append(all, p)
-			}
-		}
-		if len(all) == 0 {
-			continue
-		}
-		if sm, ok := om[key].(map[string]any); ok {
-			sm["profiles"] = all
-		}
+	if dst := mapAt(out, path[:len(path)-1]...); dst != nil {
+		dst[path[len(path)-1]] = all
 	}
 }
 

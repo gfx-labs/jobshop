@@ -31,10 +31,8 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 	if err := checkTriggerOn(tr); err != nil {
 		return err
 	}
-	if w.CheckTimeout != "" {
-		if Duration(w.CheckTimeout, 0) == 0 {
-			return fmt.Errorf("when: check_timeout %q must be a positive duration", w.CheckTimeout)
-		}
+	if err := checkDurations("when: check_timeout", w.CheckTimeout); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for i, s := range w.Scan {
@@ -66,10 +64,8 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 		case s.Script == "" && (s.Poll != "" || len(s.Args) > 0):
 			return fmt.Errorf("when.scan: %s: poll and args are for script signals and %s", s.Signal, SignalLinearIssueNoRun)
 		}
-		if s.Poll != "" {
-			if Duration(s.Poll, 0) == 0 {
-				return fmt.Errorf("when.scan: %s poll %q must be a positive duration", s.Signal, s.Poll)
-			}
+		if err := checkDurations("when.scan: "+s.Signal+" poll", s.Poll); err != nil {
+			return err
 		}
 		if len(tr.On) > 0 && s.Check != "" {
 			if err := checkSignalCheckTemplate(s); err != nil {
@@ -83,17 +79,15 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 			return fmt.Errorf("when.scan: repo is only for %s", SignalIssueNoRun)
 		}
 		if s.After != "" {
-			if !nonNegativeDuration(s.After) {
-				return fmt.Errorf("when.scan: %s after %q must be a non-negative duration", s.Signal, s.After)
+			if err := checkNonNegativeDuration("when.scan: "+s.Signal+" after", s.After); err != nil {
+				return err
 			}
 		} else if builtin && s.Signal != SignalPoolQuarantined {
 			return fmt.Errorf("when.scan: %s needs after", s.Signal)
 		}
 	}
-	if tr.Cooldown != "" {
-		if !nonNegativeDuration(tr.Cooldown) {
-			return fmt.Errorf("cooldown %q must be a non-negative duration", tr.Cooldown)
-		}
+	if err := checkNonNegativeDuration("cooldown", tr.Cooldown); err != nil {
+		return err
 	}
 	if tr.CooldownMax != "" {
 		return errors.New("cooldown_max is not for scan triggers")
@@ -176,17 +170,10 @@ func checkLinearSignal(s ScanSignal) error {
 	if s.Team != "" && !linearTeamPattern.MatchString(s.Team) {
 		return fmt.Errorf("when.scan: %s team %q is not a Linear team key like ENG", s.Signal, s.Team)
 	}
-	if s.Poll != "" {
-		if Duration(s.Poll, 0) == 0 {
-			return fmt.Errorf("when.scan: %s poll %q must be a positive duration", s.Signal, s.Poll)
-		}
+	if err := checkDurations("when.scan: "+s.Signal+" poll", s.Poll); err != nil {
+		return err
 	}
-	if s.Grace != "" {
-		if !nonNegativeDuration(s.Grace) {
-			return fmt.Errorf("when.scan: %s grace %q must be a non-negative duration", s.Signal, s.Grace)
-		}
-	}
-	return nil
+	return checkNonNegativeDuration("when.scan: "+s.Signal+" grace", s.Grace)
 }
 
 var linearTeamPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)

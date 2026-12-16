@@ -330,12 +330,7 @@ func checkTriggerOn(tr *Trigger) error {
 			return fmt.Errorf("on[%d]: event needs source", i)
 		}
 	}
-	if tr.Fallback != "" {
-		if Duration(tr.Fallback, 0) == 0 {
-			return fmt.Errorf("fallback %q must be a positive duration", tr.Fallback)
-		}
-	}
-	return nil
+	return checkDurations("fallback", tr.Fallback)
 }
 
 // checkStepPool checks a step's pool. A pool naming a run var is checked
@@ -683,13 +678,8 @@ func (c *Config) checkAutoStep(w *Workflow, s *Step) error {
 	if s.Prompt != "" {
 		return errors.New("prompt is for agent steps")
 	}
-	for _, f := range []struct{ key, v string }{{"timeout", s.Timeout}, {"retry_after", s.RetryAfter}} {
-		if f.v == "" {
-			continue
-		}
-		if Duration(f.v, 0) == 0 {
-			return fmt.Errorf("%s %q must be a positive duration", f.key, f.v)
-		}
+	if err := checkDurations("timeout", s.Timeout, "retry_after", s.RetryAfter); err != nil {
+		return err
 	}
 	if s.Concurrency < 0 {
 		return errors.New("concurrency must be >= 0")

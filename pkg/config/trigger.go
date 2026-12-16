@@ -297,20 +297,16 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if e.Runs < 0 {
 			return errors.New("when: edits.runs must be >= 0")
 		}
-		if e.Age != "" {
-			if Duration(e.Age, 0) == 0 {
-				return fmt.Errorf("when: edits.age %q must be a positive duration", e.Age)
-			}
+		if err := checkDurations("when: edits.age", e.Age); err != nil {
+			return err
 		}
 	}
 	if l := w.Learnings; l != nil {
 		if l.Min < 1 {
 			return errors.New("when: learnings.min must be >= 1")
 		}
-		if l.Every != "" {
-			if Duration(l.Every, 0) == 0 {
-				return fmt.Errorf("when: learnings.every %q must be a positive duration", l.Every)
-			}
+		if err := checkDurations("when: learnings.every", l.Every); err != nil {
+			return err
 		}
 		for _, k := range l.Kinds {
 			if err := domain.ValidKindPattern(k); err != nil {
@@ -330,8 +326,8 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if w.Check == "" {
 			return errors.New("when: check_timeout needs check")
 		}
-		if Duration(w.CheckTimeout, 0) == 0 {
-			return fmt.Errorf("when: check_timeout %q must be a positive duration", w.CheckTimeout)
+		if err := checkDurations("when: check_timeout", w.CheckTimeout); err != nil {
+			return err
 		}
 	}
 	if w.Pool != "" {
@@ -360,17 +356,14 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 			return fmt.Errorf("when: timezone: %w", err)
 		}
 	}
-	if tr.Cooldown != "" {
-		if !nonNegativeDuration(tr.Cooldown) {
-			return fmt.Errorf("cooldown %q must be a non-negative duration", tr.Cooldown)
-		}
+	if err := checkNonNegativeDuration("cooldown", tr.Cooldown); err != nil {
+		return err
 	}
 	if tr.CooldownMax != "" {
-		d, err := time.ParseDuration(tr.CooldownMax)
-		if err != nil || d <= 0 {
-			return fmt.Errorf("cooldown_max %q must be a positive duration", tr.CooldownMax)
+		if err := checkDurations("cooldown_max", tr.CooldownMax); err != nil {
+			return err
 		}
-		if base := Duration(tr.Cooldown, 0); base == 0 || d < base {
+		if base := Duration(tr.Cooldown, 0); base == 0 || Duration(tr.CooldownMax, 0) < base {
 			return errors.New("cooldown_max needs a cooldown and must be at least as long")
 		}
 	}
@@ -393,10 +386,8 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if strings.TrimSpace(cm.Run) == "" {
 			return errors.New("command: run is required")
 		}
-		if cm.Timeout != "" {
-			if Duration(cm.Timeout, 0) == 0 {
-				return fmt.Errorf("command: timeout %q must be a positive duration", cm.Timeout)
-			}
+		if err := checkDurations("command: timeout", cm.Timeout); err != nil {
+			return err
 		}
 		return checkTriggerTemplates(tr, map[string]string{"command.run": cm.Run})
 	}

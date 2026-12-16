@@ -59,10 +59,6 @@ func (s Sessions) PruneAfterDuration() time.Duration {
 	return d
 }
 
-func (s Sessions) check() error {
-	return checkDays("sessions.prune_after", s.PruneAfter, "30d")
-}
-
 // VictoriaLogs is one VictoriaLogs instance.
 type VictoriaLogs struct {
 	// URL is the base URL, e.g. http://127.0.0.1:9428.
@@ -89,10 +85,7 @@ func (j Journal) LagMaxDuration() time.Duration {
 }
 
 func (j Journal) check() error {
-	if err := checkDays("journal.lag_max", j.LagMax, "10m"); err != nil {
-		return err
-	}
-	if err := checkDays("journal.compress.after", j.Compress.After, "24h"); err != nil {
+	if err := checkDays("journal.lag_max", j.LagMax, "10m", "journal.compress.after", j.Compress.After, "24h"); err != nil {
 		return err
 	}
 	if l := j.Compress.Level; l < 0 || l > 22 {
@@ -107,6 +100,40 @@ func (j Journal) check() error {
 	return nil
 }
 
+// checkDurations validates optional positive Go durations passed as field, value pairs.
+func checkDurations(pairs ...string) error {
+	for i := 0; i < len(pairs); i += 2 {
+		if v := pairs[i+1]; v != "" && Duration(v, 0) == 0 {
+			return fmt.Errorf("%s %q must be a positive duration", pairs[i], v)
+		}
+	}
+	return nil
+}
+
+func checkNonNegativeDuration(field, value string) error {
+	if value == "" {
+		return nil
+	}
+	if d, err := time.ParseDuration(value); err != nil || d < 0 {
+		return fmt.Errorf("%s %q must be a non-negative duration", field, value)
+	}
+	return nil
+}
+
+func checkMinDuration(field, value string, minDur time.Duration, minLabel string, allowOff bool) error {
+	if value == "" || (allowOff && value == "off") {
+		return nil
+	}
+	if d, err := time.ParseDuration(value); err != nil || d < minDur {
+		suffix := ""
+		if allowOff {
+			suffix = ", or off"
+		}
+		return fmt.Errorf("%s %q must be a duration of at least %s%s", field, value, minLabel, suffix)
+	}
+	return nil
+}
+
 func daysOr(value string, fallback time.Duration) time.Duration {
 	if d, err := parseDays(value); err == nil && d > 0 {
 		return d
@@ -114,9 +141,12 @@ func daysOr(value string, fallback time.Duration) time.Duration {
 	return fallback
 }
 
-func checkDays(field, value, examples string) error {
-	if value != "" && daysOr(value, 0) == 0 {
-		return fmt.Errorf("%s %q must be a positive duration (e.g. %s)", field, value, examples)
+// checkDays validates optional positive Go-or-Nd durations passed as field, value, examples triples.
+func checkDays(triples ...string) error {
+	for i := 0; i < len(triples); i += 3 {
+		if v := triples[i+1]; v != "" && daysOr(v, 0) == 0 {
+			return fmt.Errorf("%s %q must be a positive duration (e.g. %s)", triples[i], v, triples[i+2])
+		}
 	}
 	return nil
 }
@@ -348,16 +378,6 @@ func (r ReloadConfig) DebounceDuration() time.Duration {
 	return Duration(r.Debounce, DefaultReloadDebounce)
 }
 
-func (r ReloadConfig) check() error {
-	if r.Debounce == "" {
-		return nil
-	}
-	if Duration(r.Debounce, 0) == 0 {
-		return fmt.Errorf("%s: reload.debounce %q must be a positive duration", FileName, r.Debounce)
-	}
-	return nil
-}
-
 // Store drivers (#493).
 const (
 	StoreSQLite   = "sqlite"
@@ -516,15 +536,7 @@ func (r HTTPRetry) check() error {
 	if r.Attempts < 0 || r.Attempts > 20 {
 		return fmt.Errorf("retry.attempts %d must be 0 to 20", r.Attempts)
 	}
-	for _, f := range []struct{ key, v string }{{"retry.backoff", r.Backoff}, {"retry.max_backoff", r.MaxBackoff}} {
-		if f.v == "" {
-			continue
-		}
-		if Duration(f.v, 0) == 0 {
-			return fmt.Errorf("%s %q must be a positive duration", f.key, f.v)
-		}
-	}
-	return nil
+	return checkDurations("retry.backoff", r.Backoff, "retry.max_backoff", r.MaxBackoff)
 }
 
 // checkHookURL checks a hook's url, secret_file and retry: exactly one of

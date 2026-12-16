@@ -132,10 +132,8 @@ func (c *Config) checkPlacement(w *Workflow, s *Step) error {
 	case len(p.Options) == 0:
 		return errors.New("placement: at least one option is required")
 	}
-	if p.PreferFor != "" {
-		if !nonNegativeDuration(p.PreferFor) {
-			return fmt.Errorf("placement prefer_for %q: want a Go duration >= 0", p.PreferFor)
-		}
+	if err := checkNonNegativeDuration("placement prefer_for", p.PreferFor); err != nil {
+		return err
 	}
 	if err := c.checkStepResources(w, p.Required); err != nil {
 		return fmt.Errorf("placement required: %w", err)

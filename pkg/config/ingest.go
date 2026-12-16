@@ -152,18 +152,14 @@ func (c *Config) validateIngest() error {
 	if i.Dispatch != "" && i.Dispatch != IngestWorkersInternal && i.Dispatch != IngestWorkersExternal {
 		return fmt.Errorf("%s: ingest.dispatch %q must be internal or external", FileName, i.Dispatch)
 	}
-	for k, v := range map[string]string{"worker_missing": i.WorkerMissing, "backlog_after": i.BacklogAfter} {
-		if v != "" && Duration(v, 0) == 0 {
-			return fmt.Errorf("%s: ingest.%s %q must be a positive duration", FileName, k, v)
-		}
+	if err := checkDurations("ingest.worker_missing", i.WorkerMissing, "ingest.backlog_after", i.BacklogAfter); err != nil {
+		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if i.BacklogMax < 0 {
 		return fmt.Errorf("%s: ingest.backlog_max must not be negative", FileName)
 	}
-	if r := i.GitHubReconcile; r != "" && r != "off" {
-		if d, err := time.ParseDuration(r); err != nil || d < time.Minute {
-			return fmt.Errorf("%s: ingest.github_reconcile %q must be a duration of at least 1m, or off", FileName, r)
-		}
+	if err := checkMinDuration("ingest.github_reconcile", i.GitHubReconcile, time.Minute, "1m", true); err != nil {
+		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	names, paths := map[string]bool{}, map[string]string{}
 	for _, e := range i.Endpoints {
@@ -288,10 +284,8 @@ func (c *Config) validatePollers(endpoints map[string]bool) error {
 				return fmt.Errorf("%s: event %q must be one of %s", where, e, strings.Join(PollerEvents, ", "))
 			}
 		}
-		if p.Interval != "" {
-			if d, err := time.ParseDuration(p.Interval); err != nil || d < 10*time.Second {
-				return fmt.Errorf("%s: interval %q must be a duration of at least 10s", where, p.Interval)
-			}
+		if err := checkMinDuration("interval", p.Interval, 10*time.Second, "10s", false); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		if p.Identity != "" {
 			id, ok := c.Identities[p.Identity]

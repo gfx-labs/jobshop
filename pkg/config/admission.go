@@ -119,10 +119,8 @@ func (c *Config) checkAdmission(h AdmissionHook, names map[string]bool) error {
 	if err := checkHookURL(h.Command, h.URL, h.SecretFile, h.Retry); err != nil {
 		return err
 	}
-	if h.Timeout != "" {
-		if Duration(h.Timeout, 0) == 0 {
-			return fmt.Errorf("timeout %q must be a positive duration", h.Timeout)
-		}
+	if err := checkDurations("timeout", h.Timeout); err != nil {
+		return err
 	}
 	if p := h.FailurePolicy; p != "" && p != FailurePolicyFail && p != FailurePolicyIgnore {
 		return fmt.Errorf("failure_policy %q must be fail or ignore", p)

@@ -197,20 +197,15 @@ func (ld loader) checkLayer(m map[string]any, root bool) error {
 // setPackVars records the declaring pack's vars on each workflow it
 // declares, and rejects a user-set pack_vars.
 func setPackVars(m map[string]any, vars map[string]any, file string) error {
-	wfs, _ := m["workflows"].(map[string]any)
-	for name, w := range wfs {
-		wm, _ := w.(map[string]any)
-		if wm == nil {
-			continue
-		}
+	return walkMap(mapAt(m, "workflows"), func(name string, wm map[string]any) error {
 		if _, ok := wm["pack_vars"]; ok {
 			return fmt.Errorf("%s: workflows.%s: pack_vars is set by the loader", file, name)
 		}
 		if vars != nil {
 			wm["pack_vars"] = vars
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // escalationPrompts are the inline prompt fields of an escalation block.
@@ -232,13 +227,11 @@ func escalationPassthrough(vars map[string]any, escalation []string) map[string]
 // escalation block and each workflow's escalate block.
 func escalationBlocks(m map[string]any) map[string]any {
 	out := map[string]any{}
-	if e, ok := m["escalation"].(map[string]any); ok {
+	if e := mapAt(m, "escalation"); e != nil {
 		out["escalation"] = e
 	}
-	wfs, _ := m["workflows"].(map[string]any)
-	for n, w := range wfs {
-		wm, _ := w.(map[string]any)
-		if e, ok := wm["escalate"].(map[string]any); ok {
+	for n, w := range mapAt(m, "workflows") {
+		if e := mapAt(w, "escalate"); e != nil {
 			out["workflows."+n+".escalate"] = e
 		}
 	}

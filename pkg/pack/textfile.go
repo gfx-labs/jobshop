@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -65,35 +64,26 @@ func (t textFiles) load(m map[string]any, field, fileField, key string, subst bo
 // resolveTextFiles loads pools.*.prompt_file, workflows.*.steps[].prompt_file,
 // triggers.*.ticket.body_file and prompt_rules[].file.
 func (ld loader) resolveTextFiles(m map[string]any, t textFiles) error {
-	pools, _ := m["pools"].(map[string]any)
-	for _, n := range sortedKeys(pools) {
-		if p, ok := pools[n].(map[string]any); ok {
-			if err := t.load(p, "prompt", "prompt_file", "pools."+n, true); err != nil {
-				return err
-			}
-		}
+	if err := walkMap(mapAt(m, "pools"), func(n string, p map[string]any) error {
+		return t.load(p, "prompt", "prompt_file", "pools."+n, true)
+	}); err != nil {
+		return err
 	}
-	wfs, _ := m["workflows"].(map[string]any)
-	for _, n := range sortedKeys(wfs) {
-		wm, _ := wfs[n].(map[string]any)
-		steps, _ := wm["steps"].([]any)
-		for i, s := range steps {
+	if err := walkMap(mapAt(m, "workflows"), func(n string, wm map[string]any) error {
+		return walkSlice(sliceAt(wm, "steps"), func(i int, sm map[string]any) error {
 			// Step prompts keep {{.run var}} references for run start.
-			if sm, ok := s.(map[string]any); ok {
-				if err := t.load(sm, "prompt", "prompt_file", fmt.Sprintf("workflows.%s.steps[%d]", n, i), false); err != nil {
-					return err
-				}
-			}
-		}
+			return t.load(sm, "prompt", "prompt_file", fmt.Sprintf("workflows.%s.steps[%d]", n, i), false)
+		})
+	}); err != nil {
+		return err
 	}
-	trs, _ := m["triggers"].(map[string]any)
-	for _, n := range sortedKeys(trs) {
-		tm, _ := trs[n].(map[string]any)
-		if tk, ok := tm["ticket"].(map[string]any); ok {
-			if err := t.load(tk, "body", "body_file", "triggers."+n+".ticket", true); err != nil {
-				return err
-			}
+	if err := walkMap(mapAt(m, "triggers"), func(n string, tm map[string]any) error {
+		if tk := mapAt(tm, "ticket"); tk != nil {
+			return t.load(tk, "body", "body_file", "triggers."+n+".ticket", true)
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	// Escalation chat prompts (#379): pack vars at load, the escalation
 	// vars ({{.ticket}}, ...) kept for the controller.
@@ -101,9 +91,7 @@ func (ld loader) resolveTextFiles(m map[string]any, t textFiles) error {
 	if t.vars != nil {
 		et.vars = escalationPassthrough(t.vars, ld.opts.EscalationVars)
 	}
-	blocks := escalationBlocks(m)
-	for _, n := range sortedKeys(blocks) {
-		e, _ := blocks[n].(map[string]any)
+	if err := walkMap(escalationBlocks(m), func(n string, e map[string]any) error {
 		for _, f := range escalationPrompts {
 			if s, ok := e[f].(string); ok && et.vars != nil {
 				v, err := substitute(s, et.vars, n+"."+f)
@@ -116,11 +104,13 @@ func (ld loader) resolveTextFiles(m map[string]any, t textFiles) error {
 				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
-	rules, _ := m["prompt_rules"].([]any)
-	for i, r := range rules {
-		rm, ok := r.(map[string]any)
-		if !ok {
+	for i, r := range sliceAt(m, "prompt_rules") {
+		rm := mapAt(r)
+		if rm == nil {
 			return fmt.Errorf("%s: prompt_rules[%d] must be a mapping", t.file, i)
 		}
 		key := fmt.Sprintf("prompt_rules[%d]", i)
@@ -146,14 +136,5 @@ func prefixSources(src map[string][]string, prefix string) map[string][]string {
 		}
 		out[k] = v
 	}
-	return out
-}
-
-func sortedKeys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
 	return out
 }

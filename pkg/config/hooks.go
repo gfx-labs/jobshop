@@ -99,31 +99,21 @@ func (c *Config) checkHook(h Hook) error {
 			return fmt.Errorf("unknown pool %q", p)
 		}
 	}
-	if h.Timeout != "" {
-		if Duration(h.Timeout, 0) == 0 {
-			return fmt.Errorf("timeout %q must be a positive duration", h.Timeout)
-		}
-	}
-	return nil
+	return checkDurations("timeout", h.Timeout)
 }
 
 // checkHookPrograms compiles callbacks without credentials or capability grants.
 func (c *Config) checkHookPrograms(watch *pack.WatchPaths) error {
 	groups := map[string][]string{}
 	arities := map[string][]int{}
-	add := func(entry string, positional int) error {
-		if err := addHookEntry(groups, entry); err != nil {
-			return err
-		}
-		if entry != "" {
-			arities[entry] = append(arities[entry], positional)
-		}
-		return nil
-	}
 	for _, e := range c.ScriptEntries() {
-		if err := add(e.Entry, e.Positional); err != nil {
+		if e.Entry == "" {
+			continue
+		}
+		if err := addHookEntry(groups, e.Entry); err != nil {
 			return err
 		}
+		arities[e.Entry] = append(arities[e.Entry], e.Positional)
 	}
 	options := automation.Options{}
 	options.Limits.Steps = c.Automation.MaxSteps
@@ -315,11 +305,8 @@ type Jev struct {
 }
 
 func (c *Config) checkAutomation() error {
-	if c.Automation.Timeout != "" {
-		d, err := time.ParseDuration(c.Automation.Timeout)
-		if err != nil || d <= 0 {
-			return errors.New("automation.timeout must be a positive Go duration")
-		}
+	if err := checkDurations("automation.timeout", c.Automation.Timeout); err != nil {
+		return err
 	}
 	if c.Automation.OutputBytes < 0 {
 		return errors.New("automation.output_bytes must not be negative")
