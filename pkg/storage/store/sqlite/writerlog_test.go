@@ -97,3 +97,38 @@ func TestExpireWithoutDueLeaseSkipsWriter(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+// TestWriterCallsCheckpoint (#1489): a commit that pushes the WAL past
+// the automatic checkpoint size copies pages into the database file; the
+// writer log marks that call and keeps it however short it was, so a slow
+// tick can tell commit cost from statement cost.
+func TestWriterCallsCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTest(t, sqlite.Options{})
+	require.NoError(t, s.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "CREATE TABLE blob_t (b BLOB)")
+		return err
+	}))
+	// A small write does not checkpoint.
+	require.NoError(t, s.WriteTx(store.WithStep(ctx, "small"), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO blob_t VALUES (zeroblob(100))")
+		return err
+	}))
+	// The default autocheckpoint is 1000 pages of the WAL.
+	require.NoError(t, s.WriteTx(store.WithStep(ctx, "big"), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO blob_t VALUES (zeroblob(8 * 1024 * 1024))")
+		return err
+	}))
+	byStep := map[string]sqlite.WriterCall{}
+	for _, c := range s.WriterCalls() {
+		byStep[c.Step] = c
+	}
+	require.Contains(t, byStep, "big")
+	assert.True(t, byStep["big"].Checkpoint)
+	assert.Positive(t, byStep["big"].Commit)
+	assert.LessOrEqual(t, byStep["big"].Commit, byStep["big"].Hold)
+	if c, ok := byStep["small"]; ok {
+		assert.False(t, c.Checkpoint)
+	}
+}

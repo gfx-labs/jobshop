@@ -215,3 +215,26 @@ func TestTickProbeStepWaits(t *testing.T) {
 	require.Len(t, r.StepWaits[0].Waits, stepWaitsKept)
 	assert.Equal(t, "supervise/Op6", r.StepWaits[0].Waits[0].Call)
 }
+
+// TestTickProbeCheckpoint (#1489): a write whose COMMIT ran a WAL
+// checkpoint in the tick sets the wal_checkpoint hint and is counted.
+func TestTickProbeCheckpoint(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	a := p.Snap()
+	b := a
+	b.at = a.at.Add(2 * time.Second)
+	p.writers = func() []sqlite.WriterCall {
+		return []sqlite.WriterCall{
+			{Step: "supervise", Op: "Put", Collection: "hook_calls", Start: a.at, Hold: 1250 * time.Millisecond, Commit: 1200 * time.Millisecond, Checkpoint: true},
+			{Step: "supervise", Op: "Put", Collection: "hook_calls", Start: a.at, Hold: 20 * time.Millisecond, Commit: 15 * time.Millisecond},
+		}
+	}
+	r := p.Report(a, b, map[string]float64{"supervise": 2})
+	assert.Equal(t, 1, r.Checkpoints)
+	assert.InDelta(t, 1.2, r.CheckpointSeconds, 1e-9)
+	assert.Contains(t, r.Hints, "wal_checkpoint")
+	assert.Equal(t, 1250*time.Millisecond, r.LongestHold.Hold)
+}

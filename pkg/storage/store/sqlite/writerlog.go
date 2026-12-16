@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -37,6 +38,15 @@ type WriterCall struct {
 	Start time.Time
 	// Wait is how long it queued, Hold how long it kept the writer.
 	Wait, Hold time.Duration
+	// Commit is the part of Hold spent in COMMIT. SQLite runs the automatic
+	// WAL checkpoint (a page copy into the database file and an fsync)
+	// inside the commit that pushes the WAL past wal_autocheckpoint, so a
+	// long Commit with Checkpoint set is that cost, not the statements
+	// (#1489).
+	Commit time.Duration
+	// Checkpoint is set when the database file changed during COMMIT: a WAL
+	// checkpoint ran in this hold.
+	Checkpoint bool
 	// BlockedBy names the holder ("step/op") when the call began to queue,
 	// or the last one to release when none held the writer then.
 	BlockedBy string
@@ -142,7 +152,7 @@ func (h *writerHold) release() {
 	delete(l.active, h)
 	h.call.Hold = end.Sub(h.got)
 	l.prev = h.label
-	if h.call.Wait < writerFloor && h.call.Hold < writerFloor {
+	if h.call.Wait < writerFloor && h.call.Hold < writerFloor && !h.call.Checkpoint {
 		return
 	}
 	l.done = append(l.done, h.call)
@@ -204,4 +214,33 @@ func callerOp() string {
 		op = op[:i]
 	}
 	return op
+}
+
+// dbStamp identifies the database file's content version. Only a WAL
+// checkpoint (or the close of the last connection) writes the file, so a
+// change across COMMIT means a checkpoint ran in it.
+type dbStamp struct {
+	mod  time.Time
+	size int64
+}
+
+func stampDB(path string) dbStamp {
+	if path == "" {
+		return dbStamp{}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return dbStamp{}
+	}
+	return dbStamp{fi.ModTime(), fi.Size()}
+}
+
+// committed records how long COMMIT took and whether the database file
+// changed in it.
+func (h *writerHold) committed(start time.Time, checkpoint bool) {
+	l := h.log
+	d := l.now().Sub(start)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h.call.Commit, h.call.Checkpoint = d, checkpoint
 }
