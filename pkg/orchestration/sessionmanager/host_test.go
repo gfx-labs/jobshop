@@ -87,12 +87,12 @@ func TestSessionDirArgExpands(t *testing.T) {
 	dir := t.TempDir()
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	testutil.WriteText(t, filepath.Join(pack, packpkg.CUEFileName), `packs: pk: {path: ".", prefix: "", vars: {n: 1}
+	testutil.WriteText(t, filepath.Join(pack, packpkg.FileName), `packs: pk: {path: ".", prefix: "", vars: {n: 1}
 agents: j: {command: "/bin/true", args: ["acp", "--socket", "${SESSION_DIR}/jcode.sock"]}
 pools: dev: {agent: "j", dir: "/tmp", prompt: "x 1"}
 }`)
 	root := config.Root{Dir: dir}
-	testutil.WriteText(t, root.Config(), "projects: {js: {}}\npack: "+filepath.Join(pack, packpkg.CUEFileName)+"\n")
+	testutil.WriteText(t, root.Config(), "projects: {js: {}}\npack: "+filepath.Join(pack, packpkg.FileName)+"\n")
 	cfg, err := config.Load(root)
 	require.NoError(t, err)
 

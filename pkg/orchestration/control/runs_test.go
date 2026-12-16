@@ -40,7 +40,7 @@ func runRootLease(t *testing.T, lease string, clk clock.Clock) *rpc.Client {
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o750))
 	testutil.WriteText(t, filepath.Join(pack, "prompts", "impl.md"), "Implement #{{.issue}} in {{.repo}}.\n")
-	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {repo: "/src", review_pool: "refinery", dev_pool: "refinery"}
@@ -624,7 +624,7 @@ func selfdevRoot(t *testing.T) *rpc.Client {
 	t.Parallel()
 	root := controltest.NewRoot(t, fmt.Sprintf("pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: %q}}\n", os.Args[0]))
 	require.NoError(t, os.MkdirAll(filepath.Join(root.Dir, "pack"), 0o700))
-	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pack: {
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pack: {
 	path: "pack", prefix: ""
 	let V = vars
 	vars: {checkout: "`+root.Dir+`", agent: "fake"}

@@ -46,7 +46,7 @@ func TestScriptStepSandboxWorktree(t *testing.T) {
 	t.Parallel()
 	root, repo := worktreeRoot(t, true)
 	testutil.WriteText(t, filepath.Join(root.Dir, "pk", "hooks.star"), scriptStepHooks)
-	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -219,7 +219,7 @@ func TestDynamicCommandSandboxWorktree(t *testing.T) {
 def completed(run, step):
     return finish_run(outcome=step.outcome)
 `)
-	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}

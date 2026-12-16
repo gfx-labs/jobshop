@@ -76,7 +76,7 @@ func TestStoredVocabularyIsUnchanged(t *testing.T) {
 		[]string{string(domain.StatusOpen), string(domain.StatusInProgress), string(domain.StatusClosed)})
 	assert.Equal(t, []string{"blocks", "waits_for", "tracks"},
 		[]string{string(domain.EdgeBlocks), string(domain.EdgeWaitsFor), string(domain.EdgeTracks)})
-	assert.Equal(t, []string{"pending", "admitted", "denied", "held", "dispatched", "failed"}, domain.InboxStates)
+	assert.Equal(t, []string{"pending", "admitted", "denied", "held", "dispatched"}, domain.InboxStates)
 	assert.Equal(t, []string{"allow", "deny", "ask_human"}, []string{domain.GuardAllow, domain.GuardDeny, domain.GuardAskHuman})
 	assert.Equal(t, "request_changes", domain.ResolutionRequestChanges)
 	assert.Equal(t, 5, domain.MaxQuestionOptions)

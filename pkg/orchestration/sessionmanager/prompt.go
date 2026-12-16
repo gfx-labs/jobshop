@@ -121,19 +121,6 @@ func (c *Manager) recordInjected(pool string, all []PromptPart) {
 
 const resolutionDelivered = "delivered"
 
-// QueueMessage stores the message before waking the recipient.
-func (c *Manager) QueueMessage(ctx context.Context, sess domain.Ticket, id, text string, f domain.MessageFields) (domain.Ticket, error) {
-	draft, err := conversation.Message(sess, id, text, f)
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	m, err := store.Create(ctx, c.Store, f.From, draft)
-	if err == nil {
-		c.Super.WakeRunner(sess.ID)
-	}
-	return m, err
-}
-
 // Inbox returns open messages addressed to this session by id or key, or
 // to its pool. interruptOnly limits it to interrupt messages.
 func (c *Manager) Inbox(ctx context.Context, id, pool string, interruptOnly bool) []domain.Ticket {

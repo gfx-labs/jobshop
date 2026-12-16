@@ -116,7 +116,7 @@ func TestAttentionSummaryFromChat(t *testing.T) {
 	got = storetest.Get(t, h.st, q.ID)
 	it = attention.TicketItem(rpc.AttentionQuestion, got)
 	assert.Equal(t, linked, it.Context)
-	assert.LessOrEqual(t, len(it.Summary), attention.MaxSummary+3)
+	assert.LessOrEqual(t, len(it.Summary), 240+3)
 
 	// Not an attention chat: nothing is written.
 	other := storetest.CreateTicket(t, h.st, store.NewTicket{Kind: domain.KindSession, Title: "s2", Fields: json.RawMessage(`{"agent":"fake","key":"desk:abc"}`)})

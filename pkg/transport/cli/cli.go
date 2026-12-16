@@ -16,7 +16,6 @@ import (
 	"github.com/goccy/go-yaml"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -133,7 +132,7 @@ type root struct {
 func Main(args []string, controller RunController) int {
 	// acphost's isolation helpers re-exec this binary (acphost#157), and
 	// so does the controller to start a detached session host (#904).
-	host.MaybeChild(session.HostOptions("")...)
+	host.MaybeChild()
 	if len(args) > 0 && args[0] == "gh" {
 		// Before kong: gh's own flags must reach gh unparsed (#349).
 		g := &Globals{Root: os.Getenv("JOBSHOP_ROOT"), Socket: os.Getenv("JOBSHOP_SOCKET")}

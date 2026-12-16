@@ -199,16 +199,7 @@ func hookManifestDigest(cfg *config.Config, root config.Root, entry, dir, module
 	return hookKey(string(data)), nil
 }
 
-// WorkflowDigest is the full manifest pin of runs started before RunPin.
-func WorkflowDigest(programs map[string]*Program, w config.Workflow) string {
-	a, b := programs[w.OnStart], programs[w.OnStepCompleted]
-	if a == nil || b == nil {
-		return ""
-	}
-	return a.digest + ":" + b.digest
-}
-
-// runPinPrefix marks a RunPin, so a pinned run cannot match the legacy form.
+// runPinPrefix marks a RunPin, whose run must carry its accepted reference scope.
 const runPinPrefix = "run2:"
 
 // ScopedRunPin reports whether pinned is a RunPin, whose run must carry
@@ -240,16 +231,12 @@ func RunPin(programs map[string]*Program, cfg *config.Config, name string) strin
 }
 
 // RunPinned reports whether the active configuration still runs pinned for
-// workflow name: the RunPin, or the full manifest of an older run.
+// workflow name.
 func RunPinned(programs map[string]*Program, cfg *config.Config, name, pinned string) bool {
-	w, ok := cfg.Workflows[name]
-	if !ok || pinned == "" {
+	if _, ok := cfg.Workflows[name]; !ok || pinned == "" {
 		return false
 	}
-	if ScopedRunPin(pinned) {
-		return RunPin(programs, cfg, name) == pinned
-	}
-	return WorkflowDigest(programs, w) == pinned
+	return RunPin(programs, cfg, name) == pinned
 }
 
 // FollowsLive reports whether runs of callback workflow name follow the

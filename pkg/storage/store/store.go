@@ -119,7 +119,6 @@ type NewTicket struct {
 	Holder     string // pre-assignment; the ticket stays open
 	ParentID   string
 	DeferUntil time.Time
-	Ephemeral  bool
 	Fields     json.RawMessage
 	Meta       json.RawMessage
 	Labels     []string

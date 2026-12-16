@@ -61,7 +61,6 @@ type Deps struct {
 	Outages        Outages
 	Sessions       Sessions
 	Cgroups        *sandbox.Cgroups
-	DNSChecks      *sandbox.DNSChecks
 	Preflight      func(host.Spec, ...host.PreflightOption) (host.PreflightReport, error)
 	Calls          func() *offpass.Calls
 	StepEvent      func(context.Context, *config.Config, domain.Ticket)

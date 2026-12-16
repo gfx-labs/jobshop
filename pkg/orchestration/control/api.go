@@ -11,14 +11,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketview"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// DefaultEventBuffer is the per-subscriber event buffer.
-const DefaultEventBuffer = eventstream.DefaultEventBuffer
 
 func scopeOf(w rpc.Whoami) scope {
 	return scope{admin: w.Admin, actor: w.Actor, session: w.Session, project: w.Project, pool: w.Pool}

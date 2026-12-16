@@ -251,7 +251,7 @@ func onlyRules() []Only {
 			From: []string{
 				"./pkg/support/clock", "./pkg/support/logctx", "./pkg/support/redact", "./pkg/pack/tmpl",
 				"./pkg/knowledge/memory", "./pkg/pack/cue", "./pkg/ids", "./pkg/integrations/apicall",
-				"./pkg/tooling/runbook", "./pkg/tooling/flaky", "./pkg/tooling/notes",
+				"./pkg/tooling/runbook", "./pkg/tooling/flaky",
 			},
 			Std:   true,
 			Third: true,

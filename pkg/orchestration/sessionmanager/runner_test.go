@@ -131,20 +131,3 @@ func testSession(t *testing.T) (*Manager, domain.Ticket) {
 	require.NoError(t, err)
 	return c, sess
 }
-
-// TestSendWakesRunner: a message for a session ends its runner's idle
-// wait at once instead of at the next poll (#603).
-func TestSendWakesRunner(t *testing.T) {
-	t.Parallel()
-	c, sess := testSession(t)
-
-	r := &runner{restartWake: make(chan struct{}, 1)}
-	c.Super.runners[sess.ID] = r
-	_, err := c.QueueMessage(t.Context(), sess, "", "hi", domain.MessageFields{From: "desk:alice"})
-	require.NoError(t, err)
-	select {
-	case <-r.restartWake:
-	default:
-		t.Fatal("runner not woken")
-	}
-}

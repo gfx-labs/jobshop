@@ -102,9 +102,6 @@ type Server struct {
 	attn attentionFile
 }
 
-// NeedsHuman is the escalation label.
-const NeedsHuman = "needs-human"
-
 // CSRFHeader must be set on every non-GET request. Browsers do not send a
 // custom header cross-origin without a CORS preflight, which Desk refuses.
 const CSRFHeader = "X-Jobshop-Desk"

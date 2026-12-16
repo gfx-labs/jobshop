@@ -63,7 +63,7 @@ const (
 )
 
 // terminal states are pruned.
-var terminal = []string{domain.InboxDispatched, domain.InboxDenied, domain.InboxFailed}
+var terminal = []string{domain.InboxDispatched, domain.InboxDenied}
 
 func inboxCol(ctx context.Context, st store.Store) (store.Collection, error) {
 	return st.Collection(ctx, InboxSpec)
@@ -232,19 +232,6 @@ func InboxClaim(ctx context.Context, st store.Store, states []string, holder str
 	r, err := col.Claim(ctx, store.RecordFilter{States: states}, holder, lease)
 	if err != nil {
 		return domain.InboxItem{}, err
-	}
-	return fromInbox(r)
-}
-
-// InboxRenew extends holder's live lease; ErrConflict if not held.
-func InboxRenew(ctx context.Context, st store.Store, id int64, holder string, lease time.Duration) (domain.InboxItem, error) {
-	col, err := inboxCol(ctx, st)
-	if err != nil {
-		return domain.InboxItem{}, err
-	}
-	r, err := col.Renew(ctx, inboxKey(id), holder, lease)
-	if err != nil {
-		return domain.InboxItem{}, conflict(err)
 	}
 	return fromInbox(r)
 }

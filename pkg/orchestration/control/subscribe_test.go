@@ -224,22 +224,6 @@ func TestSubscribeMethod(t *testing.T) {
 	assert.Len(t, messagesTo(t, c, sess.ID), 1)
 }
 
-func TestParseGHComments(t *testing.T) {
-	t.Parallel()
-	out, err := github.ParseReviewComments([]byte(`[[
-{"id":1,"state":"COMMENTED","body":"","submitted_at":"2026-11-03T00:00:00Z","user":{"login":"a"}},
-{"id":2,"state":"APPROVED","body":"","submitted_at":"2026-11-03T00:00:01Z","user":{"login":"a"}},
-{"id":3,"state":"PENDING","body":"x","user":{"login":"a"}}]]`))
-	require.NoError(t, err)
-	require.Len(t, out, 1, "empty COMMENTED and unsubmitted reviews dropped")
-	assert.Equal(t, "APPROVED", out[0].State)
-
-	out, err = github.ParseIssueComments([]byte(`[[{"id":4,"body":"x","updated_at":"2026-11-03T00:00:02Z","user":{"login":"b","type":"Bot"}}]]`))
-	require.NoError(t, err)
-	require.Len(t, out, 1)
-	assert.True(t, out[0].Bot)
-}
-
 // TestSubscriptionsLinear: a ticket with meta.linear follows the Linear
 // issue through the team's identity. Comments by the identity's own user
 // (isMe) and bots advance the read position; a human comment reaches the

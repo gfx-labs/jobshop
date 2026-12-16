@@ -96,7 +96,7 @@ func TestDNSChecksSkipsWithoutCheck(t *testing.T) {
 	cfg := &config.Config{Pools: map[string]config.Pool{"p": {}}}
 	var d DNSChecks
 	require.NoError(t, d.Check(cfg, "p", nil))
-	assert.Zero(t, d.Len())
+	assert.Empty(t, d.ok)
 }
 
 // skipNoACL skips where the temp filesystem has no POSIX ACLs, or the

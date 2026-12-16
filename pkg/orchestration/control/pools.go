@@ -123,7 +123,7 @@ func newPoolService(c *Controller) *poolservice.Service {
 		Root: c.root, Config: c.config, Context: func() context.Context { return c.ctx }, Go: c.wg.Go,
 		Now: c.now, Log: c.log, Metrics: c.metrics, Publish: c.events.Publish,
 		Store: c.store, Scheduler: &c.sched, Outages: &c.outages,
-		Cgroups: &c.cgroups, DNSChecks: &c.dnsChecks, Preflight: c.opt.Preflight,
+		Cgroups: &c.cgroups, Preflight: c.opt.Preflight,
 		Calls: c.offCalls, StepEvent: c.stepEvent, EscalationChat: c.ensureEscalationChat,
 		Sessions: poolservice.Sessions{
 			BackingOff: c.super.BackingOffPools, RunnerPool: c.super.Pool,

@@ -27,7 +27,6 @@ import (
 	"github.com/gfx-labs/acphost/pkg/proc"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
@@ -40,7 +39,7 @@ import (
 // the real process tree: controller -> host -> agent.
 func TestMain(m *testing.M) {
 	// The controller starts detached hosts as this binary (#904).
-	host.MaybeChild(session.HostOptions("")...)
+	host.MaybeChild()
 	if len(os.Args) >= 2 && os.Args[1] == "fake-daemon" {
 		// Record this process and the env it holds, then live on.
 		line := fmt.Sprintf("%d %s\n", os.Getpid(), os.Getenv("DEPLOY"))

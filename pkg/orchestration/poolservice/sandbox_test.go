@@ -38,20 +38,18 @@ func loadServiceConfig(t *testing.T, yamlBody string) (*config.Config, string) {
 	return cfg, dir
 }
 
-func newSandboxService(t *testing.T, yamlBody string) (*poolservice.Service, *config.Config, *isolation.Cgroups, *isolation.DNSChecks, string) {
+func newSandboxService(t *testing.T, yamlBody string) (*poolservice.Service, *config.Config, *isolation.Cgroups, string) {
 	t.Helper()
 	cfg, dir := loadServiceConfig(t, yamlBody)
 	log := testutil.DiscardLog()
 	cgroups := &isolation.Cgroups{Log: log}
-	dns := &isolation.DNSChecks{}
 	svc := poolservice.New(poolservice.Deps{
-		Root:      config.Root{Dir: dir},
-		Config:    func() *config.Config { return cfg },
-		Log:       log,
-		Cgroups:   cgroups,
-		DNSChecks: dns,
+		Root:    config.Root{Dir: dir},
+		Config:  func() *config.Config { return cfg },
+		Log:     log,
+		Cgroups: cgroups,
 	})
-	return svc, cfg, cgroups, dns, dir
+	return svc, cfg, cgroups, dir
 }
 
 func TestPoolSandboxOverlay(t *testing.T) {
@@ -61,7 +59,7 @@ func TestPoolSandboxOverlay(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(base, "f"), []byte("agent"), 0o644)
 	testutil.WriteFile(t, filepath.Join(base, "only-base"), []byte("b"), 0o644)
 	testutil.WriteFile(t, filepath.Join(top, "f"), []byte("pool"), 0o644)
-	svc, _, _, _, dir := newSandboxService(t, `projects:
+	svc, _, _, dir := newSandboxService(t, `projects:
   js: {}
 agents:
   a: {command: /bin/sh, sandbox: {backend: bubblewrap, overlay: {"~/.agents": {layers: [`+base+`], mode: ro}}}}
@@ -101,7 +99,7 @@ pools:
 }
 
 func TestPoolSandboxDNS(t *testing.T) {
-	svc, _, _, dns, dir := newSandboxService(t, `projects:
+	svc, cfg, _, dir := newSandboxService(t, `projects:
   js: {}
 agents:
   a: {command: /bin/true}
@@ -116,7 +114,6 @@ pools:
       dns: {forward: 169.254.1.1, host: 127.0.0.53}
       resolv_conf: /etc/hosts
   plain: {agent: a, dir: /tmp, sandbox: {backend: bubblewrap, network: pasta}}
-  host: {agent: a, dir: /tmp, sandbox: {backend: bubblewrap, dns_check: example.com}}
 `)
 	s, err := svc.PoolSandbox("dns", dir, "/bin/true", "/tmp", "")
 	require.NoError(t, err)
@@ -124,19 +121,12 @@ pools:
 	assert.Equal(t, "169.254.1.1", s.DNS.Forward)
 	assert.Equal(t, "127.0.0.53", s.DNS.Host)
 	assert.Equal(t, "/etc/hosts", s.ResolvConf)
-	assert.NotEqual(t, svc.SandboxKey("dns"), svc.SandboxKey("plain"))
+	assert.NotEqual(t, isolation.Key(cfg, "dns"), isolation.Key(cfg, "plain"))
 
 	p, err := svc.PoolSandbox("plain", dir, "/bin/true", "/tmp", "")
 	require.NoError(t, err)
 	assert.Nil(t, p.DNS)
 	assert.Empty(t, p.ResolvConf)
-
-	require.NoError(t, svc.CheckSandboxDNS("dns", s))
-	require.NoError(t, svc.CheckSandboxDNS("plain", p))
-	h, err := svc.PoolSandbox("host", dir, "/bin/true", "/tmp", "")
-	require.NoError(t, err)
-	require.NoError(t, svc.CheckSandboxDNS("host", h))
-	assert.Zero(t, dns.Len())
 }
 
 func TestPoolSandboxGuidance(t *testing.T) {
@@ -145,7 +135,7 @@ func TestPoolSandboxGuidance(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(h, ".agents"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(h, ".jcode"), 0o755))
 	testutil.WriteFile(t, filepath.Join(h, ".jcode", "prompt-overlay.md"), []byte("x"), 0o644)
-	svc, _, _, _, dir := newSandboxService(t, `projects:
+	svc, cfg, _, dir := newSandboxService(t, `projects:
   js: {}
 agents:
   a: {command: /bin/true, credentials: ["~/.jcode/auth.json"]}
@@ -168,7 +158,7 @@ pools:
 		assert.Contains(t, s.RO, sandbox.Mount{Src: filepath.Join(h, p), SkipMissing: true})
 	}
 	assert.Contains(t, s.RW, sandbox.Mount{Src: filepath.Join(home, ".jcode"), Dst: filepath.Join(h, ".jcode")})
-	assert.NotEqual(t, svc.SandboxKey("g"), svc.SandboxKey("plain"))
+	assert.NotEqual(t, isolation.Key(cfg, "g"), isolation.Key(cfg, "plain"))
 
 	_, err = svc.PoolSandbox("creds", dir, "/bin/true", "/tmp", home)
 	require.ErrorContains(t, err, "credentials")
@@ -192,7 +182,7 @@ pools:
 func TestApplyIsolationNoDelegation(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	svc, _, cgroups, _, _ := newSandboxService(t, fmt.Sprintf(`projects:
+	svc, _, cgroups, _ := newSandboxService(t, fmt.Sprintf(`projects:
   js: {}
 agents:
   fake: {command: /bin/false}
@@ -224,7 +214,7 @@ pools:
 func TestPoolCgroupSystemd(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	svc, cfg, cgroups, _, _ := newSandboxService(t, fmt.Sprintf(`projects:
+	svc, cfg, cgroups, _ := newSandboxService(t, fmt.Sprintf(`projects:
   js: {}
 agents:
   fake: {command: /bin/false}

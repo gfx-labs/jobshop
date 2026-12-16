@@ -55,7 +55,7 @@ func TestPushControllerEvents(t *testing.T) {
 	br := newBrowser(t, p.publicKey())
 	require.NoError(t, p.subscribe(br.sub()))
 	var ticket domain.Ticket
-	c.Call(rpc.MethodTicketCreate, rpc.CreateParams{Title: "operator decision", Labels: []string{NeedsHuman}}, &ticket)
+	c.Call(rpc.MethodTicketCreate, rpc.CreateParams{Title: "operator decision", Labels: []string{"needs-human"}}, &ticket)
 	c.PassUntil(func() bool {
 		br.mu.Lock()
 		defer br.mu.Unlock()

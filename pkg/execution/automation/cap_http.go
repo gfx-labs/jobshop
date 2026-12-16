@@ -71,9 +71,6 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 	if err != nil {
 		return nil, err
 	}
-	if len(options.HTTPOrigins) > 0 && !allowedOrigin(u, options.HTTPOrigins) {
-		return nil, errors.New("HTTP destination is not granted by host")
-	}
 	method := http.MethodGet
 	if fn.Name() == "http.post" {
 		method = http.MethodPost
@@ -126,27 +123,24 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 			req.Header.Set(key, value)
 		}
 	}
-	client := *options.HTTP
-	// A cookie jar could add host credentials outside our origin policy.
-	client.Jar = nil
-	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("HTTP redirect limit exceeded")
-		}
-		if _, err := httpRequestURL(next.URL.String()); err != nil {
-			return err
-		}
-		if len(options.HTTPOrigins) > 0 && !allowedOrigin(next.URL, options.HTTPOrigins) {
-			return errors.New("HTTP redirect destination is not granted by host")
-		}
-		if origin(next.URL) != origin(u) {
-			if credentialed {
-				return errors.New("cross-origin credential redirect refused")
+	// No cookie jar: cookies could add host credentials outside our origin policy.
+	client := http.Client{
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("HTTP redirect limit exceeded")
 			}
-			// Custom headers may be credentials too, so retain no caller headers.
-			next.Header = make(http.Header)
-		}
-		return nil
+			if _, err := httpRequestURL(next.URL.String()); err != nil {
+				return err
+			}
+			if origin(next.URL) != origin(u) {
+				if credentialed {
+					return errors.New("cross-origin credential redirect refused")
+				}
+				// Custom headers may be credentials too, so retain no caller headers.
+				next.Header = make(http.Header)
+			}
+			return nil
+		},
 	}
 	host.MarkStarted()
 	response, err := client.Do(req)

@@ -39,12 +39,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// DefaultLease is the claim lease when the config sets none.
-const DefaultLease = runtime.DefaultLease
-
-// HostRunner runs session hosts for Options.Hosts.
-type HostRunner = runtime.HostRunner
-
 // Options tune a controller. Zero values use defaults.
 type Options runtime.Options
 
@@ -83,8 +77,6 @@ type Controller struct {
 	// dnsChecks holds the pool and DNS settings whose sandbox DNS check
 	// passed (JOB-20); it has its own lock.
 	dnsChecks sandbox.DNSChecks
-	// hostAlive, if set, replaces session.HostAlive in the orphan walk.
-	hostAlive func(dir string) bool
 	// scanHook, if set, runs at the end of each scan_sessions substep
 	// with its name (tests move a fake clock there, JOB-221).
 	scanHook func(substep string)
@@ -132,7 +124,7 @@ func (h runtimeHost) Open(ctx context.Context, opt runtime.Options, cfg *config.
 	c.opt = Options(opt)
 	c.live = new(atomic.Pointer[liveConfig])
 	c.live.Store(liveSnapshot(snapshot))
-	c.events = eventstream.New(opt.EventBuffer)
+	c.events = eventstream.New(eventstream.DefaultEventBuffer)
 	st, err := runtime.OpenStore(ctx, c.root, cfg.Store, runtime.StoreOptions{Now: opt.Clock.Now, OnCommit: c.events.Kick, Prefix: func(p string) string {
 		// Follows reloads, so a project added later gets its prefix.
 		return c.config().Prefix(p)
@@ -147,7 +139,7 @@ func (h runtimeHost) Open(ctx context.Context, opt runtime.Options, cfg *config.
 	if ok {
 		dbPath = c.root.DB()
 	}
-	c.probe = tickprobe.New(opt.SlowTick, dbPath, ss)
+	c.probe = tickprobe.New(tickprobe.DefaultThreshold, dbPath, ss)
 	// Calls over store.SlowCall add a span under the step that made them
 	// (JOB-105).
 	c.store = store.Traced(st)

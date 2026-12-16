@@ -19,7 +19,6 @@ const (
 	AttrProject    = attribute.Key("jobshop.project")
 	AttrPool       = attribute.Key("jobshop.pool")
 	AttrSession    = attribute.Key("jobshop.session.id")
-	AttrTicket     = attribute.Key("jobshop.ticket.id")
 	AttrKind       = attribute.Key("jobshop.kind")
 	AttrState      = attribute.Key("jobshop.session.state")
 	AttrResolution = attribute.Key("jobshop.resolution")

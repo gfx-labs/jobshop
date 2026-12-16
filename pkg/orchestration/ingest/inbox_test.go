@@ -103,11 +103,6 @@ func TestInboxLeaseExpiry(t *testing.T) {
 	_, err = ingest.InboxClaim(ctx, s, []string{domain.InboxPending}, "w2", time.Minute)
 	require.ErrorIs(t, err, domain.ErrNotFound, "leased")
 
-	_, err = ingest.InboxRenew(ctx, s, a.ID, "w1", time.Minute)
-	require.NoError(t, err)
-	_, err = ingest.InboxRenew(ctx, s, a.ID, "w2", time.Minute)
-	require.ErrorIs(t, err, domain.ErrConflict)
-
 	clock.Add((2 * time.Minute).Milliseconds())
 	b, err := ingest.InboxClaim(ctx, s, []string{domain.InboxPending}, "w2", time.Minute)
 	require.NoError(t, err, "expired lease is reclaimable")
@@ -131,7 +126,7 @@ func TestInboxLeaseExpiry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, c.ID, d.ID)
 
-	_, err = ingest.InboxSetState(ctx, s, 999, "w2", store.InboxUpdate{State: domain.InboxFailed})
+	_, err = ingest.InboxSetState(ctx, s, 999, "w2", store.InboxUpdate{State: domain.InboxDenied})
 	require.ErrorIs(t, err, domain.ErrNotFound)
 }
 

@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -445,15 +444,6 @@ func (c *Client) Comments(ctx context.Context, th Thread, since time.Time) ([]Co
 	return out, nil
 }
 
-// pages flattens slurped pages of a list endpoint into one slice.
-func pages[T any](b []byte, what string) ([]T, error) {
-	var ps [][]T
-	if err := json.Unmarshal(b, &ps); err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return slices.Concat(ps...), nil
-}
-
 func toComments(cs []ghComment, prefix, kind string) []Comment {
 	out := make([]Comment, 0, len(cs))
 	for _, c := range cs {
@@ -489,21 +479,6 @@ func toReviews(rs []ghReview) []Review {
 		out = append(out, Review{Login: r.User.login(), State: r.State, Commit: r.CommitID, At: at})
 	}
 	return out
-}
-
-// ParseIssueComments reads slurped pages of GET .../issues/{n}/comments.
-func ParseIssueComments(b []byte) ([]Comment, error) {
-	cs, err := pages[ghComment](b, "issue comments")
-	return toComments(cs, "c", "comment"), err
-}
-
-// ParseReviewComments reads slurped pages of GET .../pulls/{n}/reviews
-// as comments. A pending review has no submit time and is left out, and so
-// is a COMMENTED review without a body: its line comments arrive on their
-// own.
-func ParseReviewComments(b []byte) ([]Comment, error) {
-	rs, err := pages[ghReview](b, "reviews")
-	return toReviewComments(rs), err
 }
 
 // CompareContains reads the compare API's status.
@@ -545,21 +520,6 @@ func ParsePR(b []byte) (PRInfo, error) {
 	}
 	// Mergeable is null while GitHub computes it.
 	return PRInfo{Head: r.Head.SHA, State: r.State, Merged: r.Merged, Conflicting: r.Mergeable != nil && !*r.Mergeable}, nil
-}
-
-// ParseReviews reads slurped pages of GET .../pulls/{n}/reviews.
-func ParseReviews(b []byte) ([]Review, error) {
-	rs, err := pages[ghReview](b, "reviews")
-	return toReviews(rs), err
-}
-
-// ParsePRChecks reads check entries shaped as [{"name":...,"bucket":...}].
-func ParsePRChecks(b []byte) ([]Check, error) {
-	var out []Check
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("pr checks: %w", err)
-	}
-	return out, nil
 }
 
 // ParseRunList reads GET .../actions/runs?head_sha=.

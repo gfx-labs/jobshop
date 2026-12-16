@@ -549,7 +549,6 @@ export interface GraphNode {
   fence: number;
   parent_id?: string;
   defer_until?: string;
-  ephemeral?: boolean;
   fields?: unknown;
   meta?: unknown;
   labels?: string[];
@@ -1647,7 +1646,6 @@ export interface Ticket {
   fence: number;
   parent_id?: string;
   defer_until?: string;
-  ephemeral?: boolean;
   fields?: unknown;
   meta?: unknown;
   labels?: string[];
@@ -1832,7 +1830,6 @@ export interface Wait {
   timed_out?: boolean;
   since: string;
   by?: string;
-  checked?: string;
 }
 
 export interface WaitAddParams {

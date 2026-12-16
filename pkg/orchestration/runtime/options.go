@@ -46,10 +46,6 @@ type Options struct {
 	// Backoff is the first wait after a provider rate limit, doubling to
 	// 15x. Default 1m; tests shorten it.
 	Backoff time.Duration
-	// OutageProbe is how often a host outage (an identity that cannot get
-	// credentials, JOB-194) is probed for recovery. Default 1m; tests
-	// shorten it.
-	OutageProbe time.Duration
 	// RestartDelay is the pause before restarting an interrupted session.
 	// Default 2s.
 	RestartDelay time.Duration
@@ -78,12 +74,6 @@ type Options struct {
 	// received channel when it is done. Tests use it instead of sleeping
 	// through ticks (#359).
 	Pass <-chan chan struct{}
-	// SlowTick is how long a pass must take to log a "slow tick" record
-	// with its evidence (JOB-212). Default 1s; tests shorten it.
-	SlowTick time.Duration
-	// EventBuffer is the per-subscriber events.subscribe buffer. Default
-	// DefaultEventBuffer; tests shrink it to force lagged.
-	EventBuffer int
 	// Version and Commit identify the running binary for the version
 	// method (#180).
 	Version, Commit string
@@ -102,7 +92,6 @@ func (opt *Options) defaults() {
 	}
 	defaultInterval(&opt.Tick, 30*time.Second)
 	defaultInterval(&opt.Backoff, time.Minute)
-	defaultInterval(&opt.OutageProbe, time.Minute)
 	defaultInterval(&opt.RestartDelay, 2*time.Second)
 	defaultInterval(&opt.MessagePoll, 2*time.Second)
 	defaultInterval(&opt.Poll, 30*time.Second)

@@ -182,13 +182,6 @@ func Read(dir string) (Spec, error) {
 	return s, nil
 }
 
-// HostOptions returns the acphost.Main options for the session in dir.
-// There are none since conversation export was removed; it stays so
-// detached hosts (acphost.MaybeChild in cli.Main, which passes "": its
-// options apply to every host) and in-process hosts have one place to
-// add them.
-func HostOptions(string) []host.Option { return nil }
-
 // Per-session isolation (#540): with isolation.user.per_session each live
 // session of a pool runs as its own host uid/gid, map_uid+slot and
 // map_gid+slot. The slot is chosen when the session is created (lowest

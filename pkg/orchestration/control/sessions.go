@@ -46,7 +46,7 @@ func newSessionManager(c *Controller) *sessionmanager.Manager {
 		},
 		GitMu: &c.gitMu, Cgroups: &c.cgroups, DNS: &c.dnsChecks,
 		IsolationKey: c.isolationKey, ApplyIsolation: c.applyIsolation, RunRuleCommand: c.runRuleCommand,
-		HostAlive: c.probeSessionHost, SocketPath: c.socketPath, OpenSession: c.openSession, CloseSession: c.closeSession,
+		HostAlive: session.HostAlive, SocketPath: c.socketPath, OpenSession: c.openSession, CloseSession: c.closeSession,
 		Scheduler: &c.sched, Outages: &c.outages, KeepWarm: c.keepWarm, SlotEnv: c.slotEnv,
 		PoolCrashed: c.poolCrashed, QuarantinePool: c.quarantinePool, CrashRelease: c.crashRelease,
 		CountClose: c.countClose, StepEvent: c.stepEvent, StepEvents: c.stepEvents, ScaleEvent: c.scaleEvent,
@@ -217,19 +217,6 @@ func (c *Controller) slowScan() time.Duration {
 	}
 	return tickprobe.DefaultThreshold
 }
-
-func (c *Controller) probeSessionHost(dir string) bool {
-	if c.hostAlive != nil {
-		return c.hostAlive(dir)
-	}
-	return session.HostAlive(dir)
-}
-
-// PromptPart preserves the public prompt format.
-type PromptPart = sessionrun.PromptPart
-
-// RuleEvent preserves the public command format.
-type RuleEvent = sessionrun.RuleEvent
 
 // Rule commands inherit the current pool isolation policy, just like the agent.
 func (c *Controller) runRuleCommand(ctx context.Context, pool, command string, in io.Reader, out, stderr io.Writer) error {

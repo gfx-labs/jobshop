@@ -30,15 +30,6 @@ func (c *Controller) startRun(ctx context.Context, cfg *config.Config, sc scope,
 	return c.runService().StartRun(ctx, cfg, sc.identity(), p, extra)
 }
 
-func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams) (workflow.RunPlan, error) {
-	return c.runService().PlanRun(ctx, cfg, sc.identity(), p)
-}
-
-func (c *Controller) buildRun(cfg *config.Config, plan workflow.RunPlan, p rpc.RunStartParams, extra map[string]any, parent string) (store.Graph, error) {
-	plan.Title = p.Title
-	return c.runService().BuildRun(cfg, plan, extra, parent)
-}
-
 func (c *Controller) runResult(ctx context.Context, run domain.Ticket) (rpc.RunResult, error) {
 	return c.runService().RunResult(ctx, run)
 }
@@ -69,10 +60,6 @@ func (c *Controller) runCancel(ctx context.Context, sc scope, p rpc.RunCancelPar
 
 func (c *Controller) runResume(ctx context.Context, sc scope, p rpc.RunResumeParams) (any, error) {
 	return c.liveRuns().Resume(ctx, c.runCaller(sc), p)
-}
-
-func (c *Controller) resumeRun(ctx context.Context, sc scope, p rpc.RunResumeParams) (any, error) {
-	return c.liveRuns().ResumeSteps(ctx, c.runCaller(sc), p)
 }
 
 func (c *Controller) sweepRuns(ctx context.Context, cfg *config.Config) {
@@ -250,10 +237,6 @@ func (c *Controller) waitHost(src workflow.Source, ths threads.Source) workflow.
 func (c *Controller) wakeQuestionClosed(t domain.Ticket) {
 	c.runService().WakeQuestionClosed(t)
 }
-
-// ExitNotYet is the command exit code for "not yet, retry after
-// retry_after" (EX_TEMPFAIL). It does not count as a failure.
-const ExitNotYet = stepexec.ExitNotYet
 
 func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
 	steps := runservice.AutoSteps{
