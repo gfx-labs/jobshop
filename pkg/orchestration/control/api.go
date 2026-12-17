@@ -7,6 +7,7 @@ import (
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 
+	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketview"
@@ -20,6 +21,13 @@ func scopeOf(w rpc.Whoami) scope {
 
 func (sc scope) identity() rpc.Whoami {
 	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Role: sc.role, Session: sc.session, Project: sc.project, Pool: sc.pool}
+}
+
+// isAdmin reports whether the caller has full admin authority, not only
+// admin-socket transport (a Desk viewer or operator uses the admin socket
+// with a narrower desk.access role).
+func (sc scope) isAdmin() bool {
+	return sc.admin && (sc.role == "" || sc.role == config.RoleAdmin)
 }
 
 func forbidden(format string, args ...any) error {

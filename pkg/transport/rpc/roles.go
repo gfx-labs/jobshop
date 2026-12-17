@@ -24,7 +24,7 @@ var viewerMethods = []string{
 	MethodAutomationList, MethodAutomationShow, MethodActivityList, MethodLearnList, MethodLearnEdits,
 	MethodMemoryShow, MethodReportIncidents, MethodArtifactList, MethodArtifactShow, MethodResourceList,
 	MethodWaitList, MethodStatusSummary, MethodSystemStatus, MethodLinearTeams, MethodLinearIntake,
-	MethodIdentityList,
+	MethodIdentityList, MethodIngestWorkers,
 }
 
 // operatorMethods add the day-to-day writes: tickets, runs, answers and

@@ -83,12 +83,14 @@ func (h hookHost) prepareHookRuns(ctx context.Context, cfg *config.Config, in ho
 	c := h.c
 	plans := map[int]hooks.PreparedRun{}
 	var auto *domain.RunAutomation
+	var parentRequester string
 	if in.Trigger == "" {
-		_, fields, err := c.loadRun(ctx, in.Run)
+		run, fields, err := c.loadRun(ctx, in.Run)
 		if err != nil {
 			return nil, err
 		}
 		auto = fields.Automation
+		parentRequester = domain.RequesterOf(run.Meta)
 	}
 	for i, action := range in.Actions {
 		if action.Kind != "start_run" {
@@ -102,7 +104,7 @@ func (h hookHost) prepareHookRuns(ctx context.Context, cfg *config.Config, in ho
 		if in.RunInput != nil {
 			sc.project = in.RunInput.Project
 		}
-		p := rpc.RunStartParams{Workflow: wf, Key: action.Key, Title: action.Title, Inputs: action.Inputs, Vars: vars}
+		p := rpc.RunStartParams{Workflow: wf, Key: action.Key, Title: action.Title, Inputs: action.Inputs, Vars: vars, RequestedBy: parentRequester}
 		plan, err := c.prepareRun(ctx, cfg, sc, p)
 		if err != nil {
 			return nil, err

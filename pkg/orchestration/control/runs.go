@@ -187,6 +187,11 @@ func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, 
 // callers (CLI, integrations) name one or none.
 func (c *Controller) requester(ctx context.Context, sc scope, asked string) (string, error) {
 	asked = strings.TrimSpace(asked)
+	if asked != "" {
+		if err := rpc.ValidActor(asked); err != nil {
+			return "", fmt.Errorf("requested_by: %w", err)
+		}
+	}
 	if u, ok := strings.CutPrefix(sc.actor, rpc.DeskActorPrefix); ok {
 		if asked != "" && asked != u {
 			return "", forbidden("%s cannot start a run for %s", sc.actor, asked)
@@ -462,8 +467,8 @@ func (c *Controller) resumeSteps(ctx context.Context, sc scope, p rpc.RunResumeP
 	}
 	if p.Repin {
 		// It swaps the code and authority the run executes under.
-		if !sc.admin {
-			return nil, forbidden("run resume --repin needs the admin socket")
+		if !sc.isAdmin() {
+			return nil, forbidden("run resume --repin needs admin")
 		}
 		if t, f, err = c.repinRun(ctx, sc.actor, t, f); err != nil {
 			return nil, err

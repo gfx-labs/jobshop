@@ -366,6 +366,9 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if !varName.MatchString(v) {
 			return fmt.Errorf("var %q is not a valid name", v)
 		}
+		if v == RequestedByVar || v == StepsVar {
+			return fmt.Errorf("var %q is reserved", v)
+		}
 	}
 	if w.Issue != "" && !slices.Contains(w.Vars, w.Issue) {
 		return fmt.Errorf("issue %q is not in vars", w.Issue)

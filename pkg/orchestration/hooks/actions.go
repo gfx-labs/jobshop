@@ -226,6 +226,7 @@ func (p Planner) Plan(ctx context.Context, runtime *Runtime, key string, in Invo
 				maps.Copy(vars, workflow.PackVars)
 				maps.Copy(vars, fields.Inputs)
 				maps.Copy(vars, action.Inputs)
+				vars[config.RequestedByVar] = domain.RequesterOf(run.Meta)
 				prompt, err = workflow.Render(prompt, vars)
 				if err != nil {
 					return g, err

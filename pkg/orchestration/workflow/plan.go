@@ -48,7 +48,7 @@ func PlanRun(cfg *config.Config, start Start, resolvePlacement Placement, author
 	if !ok {
 		return RunPlan{}, fmt.Errorf("%w: unknown workflow %q", domain.ErrInvalid, workflowName)
 	}
-	vars := map[string]any{config.RequestedByVar: start.RequestedBy}
+	vars := map[string]any{}
 	maps.Copy(vars, w.PackVars)
 	maps.Copy(vars, start.Inputs)
 	for k, v := range start.Supplied {
@@ -63,6 +63,7 @@ func PlanRun(cfg *config.Config, start Start, resolvePlacement Placement, author
 		}
 		vars[k] = v
 	}
+	vars[config.RequestedByVar] = start.RequestedBy
 	for _, k := range w.Vars {
 		if _, ok := vars[k]; !ok {
 			return RunPlan{}, fmt.Errorf("%w: workflow %s needs var %s (--var %s=...)", domain.ErrInvalid, workflowName, k, k)

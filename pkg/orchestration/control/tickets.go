@@ -56,7 +56,7 @@ func (c *Controller) ticketCreate(ctx context.Context, sc scope, p rpc.CreatePar
 				return nil, fmt.Errorf("%w: message fields: %w", domain.ErrInvalid, err)
 			}
 		}
-		if !sc.admin || f.From == "" {
+		if !sc.isAdmin() || f.From == "" {
 			f.From = sc.actor
 		}
 		if f.Interrupt {
@@ -119,7 +119,35 @@ func (c *Controller) checkTicketWrite(ctx context.Context, sc scope, holder *str
 			return err
 		}
 	}
-	return rpc.CheckMetaPacks(c.config(), meta)
+	if err := rpc.CheckMetaPacks(c.config(), meta); err != nil {
+		return err
+	}
+	return checkRequesterMeta(sc, meta)
+}
+
+func checkRequesterMeta(sc scope, meta json.RawMessage) error {
+	if len(meta) == 0 {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(meta, &m); err != nil {
+		return nil
+	}
+	if _, ok := m[domain.MetaRequester]; !ok {
+		return nil
+	}
+	if !sc.isAdmin() {
+		return forbidden("setting meta.%s needs admin", domain.MetaRequester)
+	}
+	if u, ok := strings.CutPrefix(sc.actor, rpc.DeskActorPrefix); ok && domain.RequesterOf(meta) != u {
+		return forbidden("%s cannot set meta.%s for another user", sc.actor, domain.MetaRequester)
+	}
+	if u := domain.RequesterOf(meta); u != "" {
+		if err := rpc.ValidActor(u); err != nil {
+			return fmt.Errorf("meta.%s.user: %w", domain.MetaRequester, err)
+		}
+	}
+	return nil
 }
 
 func (c *Controller) ticketUpdate(ctx context.Context, sc scope, p rpc.UpdateParams) (any, error) {
@@ -130,7 +158,7 @@ func (c *Controller) ticketUpdate(ctx context.Context, sc scope, p rpc.UpdatePar
 	if err != nil {
 		return nil, err
 	}
-	if !sc.admin && len(p.Fields) > 0 {
+	if !sc.isAdmin() && len(p.Fields) > 0 {
 		if p.IfRevision, err = c.checkCommandSpec(ctx, id, p); err != nil {
 			return nil, err
 		}

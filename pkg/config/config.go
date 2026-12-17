@@ -7,6 +7,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -271,6 +272,9 @@ func (d Desk) validate() error {
 			return fmt.Errorf("desk.access.default_role: %q is not one of %v", a.DefaultRole, Roles)
 		}
 		for _, u := range slices.Sorted(maps.Keys(a.Users)) {
+			if u == "" || strings.TrimSpace(u) != u {
+				return fmt.Errorf("desk.access.users: invalid user %q", u)
+			}
 			if !slices.Contains(Roles, a.Users[u]) {
 				return fmt.Errorf("desk.access.users.%s: %q is not one of %v", u, a.Users[u], Roles)
 			}

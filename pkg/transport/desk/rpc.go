@@ -80,14 +80,19 @@ func (s *Server) rpcList(r *http.Request) (any, error) {
 		return nil, err
 	}
 	out := RPCList{Methods: []string{}, Schemas: map[string]RPCSchema{}, Defs: map[string]any{}}
+	user := userFrom(r.Context())
 	for _, m := range rpc.Methods() {
-		if rpcAllowed(m, dc.RPC) {
-			out.Methods = append(out.Methods, m)
-			spec := rpc.Specs[m]
-			out.Schemas[m] = RPCSchema{
-				Params: rpcschema.Schema(spec.Params, out.Defs),
-				Result: rpcschema.Schema(spec.Result, out.Defs),
-			}
+		if !rpcAllowed(m, dc.RPC) {
+			continue
+		}
+		if user != "" && !rpc.RoleAllows(dc.RoleOf(user), m) {
+			continue
+		}
+		out.Methods = append(out.Methods, m)
+		spec := rpc.Specs[m]
+		out.Schemas[m] = RPCSchema{
+			Params: rpcschema.Schema(spec.Params, out.Defs),
+			Result: rpcschema.Schema(spec.Result, out.Defs),
 		}
 	}
 	return out, nil
