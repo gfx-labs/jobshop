@@ -32,7 +32,7 @@ jev:
   endpoint: https://example.com/decide
   api_key: missing-key
 `,
-		pack.CUEFileName: `package example
+		pack.FileName: `package example
 projects: js: {}
 workflows: example: {
     on_start: "hooks.star:begin"

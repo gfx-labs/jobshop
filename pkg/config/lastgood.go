@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -72,38 +71,26 @@ func parseLastGood(b []byte) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	var metadata *lastGoodMetadata
-	if mapping, ok := astUnwrap(docNode).(*ast.MappingNode); ok {
-		configNode := astField(mapping, "config")
-		metaNode := astField(mapping, "metadata")
-		if configNode != nil || metaNode != nil {
-			for _, kv := range mapping.Values {
-				if k := astKeyName(kv.Key); k != "config" && k != "metadata" {
-					return nil, fmt.Errorf("unknown field %q", k)
-				}
-			}
-			cm, ok := astUnwrap(configNode).(*ast.MappingNode)
-			if !ok || len(cm.Values) == 0 || metaNode == nil || astUnwrap(metaNode).Type() == ast.NullType {
-				return nil, errors.New("last-good snapshot requires config and metadata")
-			}
-			metadata = &lastGoodMetadata{}
-			if err := yaml.NodeToValue(metaNode, metadata, yaml.Strict()); err != nil {
-				return nil, err
-			}
-			docNode = cm
+	mapping, ok := astUnwrap(docNode).(*ast.MappingNode)
+	if !ok {
+		return nil, errors.New("last-good snapshot requires config and metadata")
+	}
+	configNode := astField(mapping, "config")
+	metaNode := astField(mapping, "metadata")
+	cm, ok := astUnwrap(configNode).(*ast.MappingNode)
+	if !ok || len(cm.Values) == 0 || metaNode == nil || astUnwrap(metaNode).Type() == ast.NullType {
+		return nil, errors.New("last-good snapshot requires config and metadata")
+	}
+	for _, kv := range mapping.Values {
+		if k := astKeyName(kv.Key); k != "config" && k != "metadata" {
+			return nil, fmt.Errorf("unknown field %q", k)
 		}
 	}
-	// Prior binaries saved an empty packs selector even after merging it.
-	if m, ok := astUnwrap(docNode).(*ast.MappingNode); ok {
-		m.Values = slices.DeleteFunc(m.Values, func(kv *ast.MappingValueNode) bool {
-			if astKeyName(kv.Key) != "packs" {
-				return false
-			}
-			seq, ok := astUnwrap(kv.Value).(*ast.SequenceNode)
-			return ok && len(seq.Values) == 0
-		})
+	metadata := &lastGoodMetadata{}
+	if err := yaml.NodeToValue(metaNode, metadata, yaml.Strict()); err != nil {
+		return nil, err
 	}
-	c, err := parseNode(docNode, nil)
+	c, err := parseNode(cm, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -113,31 +100,27 @@ func parseLastGood(b []byte) (*Config, error) {
 	if err := validateLastGoodMetadata(c, metadata); err != nil {
 		return nil, err
 	}
-	if metadata != nil {
-		c.Instances, c.HookDigests = metadata.Instances, metadata.HookDigests
-	}
+	c.Instances, c.HookDigests = metadata.Instances, metadata.HookDigests
 	return c, nil
 }
 
 func validateLastGoodMetadata(c *Config, metadata *lastGoodMetadata) error {
-	if metadata != nil {
-		if metadata.Version != 1 {
-			return fmt.Errorf("unsupported last-good metadata version %d", metadata.Version)
-		}
-		if metadata.Instances == nil {
-			return errors.New("last-good metadata requires authoritative instances")
-		}
-		for _, instance := range metadata.Instances {
-			if strings.TrimSpace(instance.Path) == "" || instance.Prefix != "" && !pack.ValidPrefix(instance.Prefix) {
-				return errors.New("last-good metadata contains an invalid pack instance")
-			}
+	if metadata.Version != 1 {
+		return fmt.Errorf("unsupported last-good metadata version %d", metadata.Version)
+	}
+	if metadata.Instances == nil {
+		return errors.New("last-good metadata requires authoritative instances")
+	}
+	for _, instance := range metadata.Instances {
+		if strings.TrimSpace(instance.Path) == "" || instance.Prefix != "" && !pack.ValidPrefix(instance.Prefix) {
+			return errors.New("last-good metadata contains an invalid pack instance")
 		}
 	}
 	for _, e := range c.ScriptEntries() {
 		if e.Entry == "" {
 			continue
 		}
-		if metadata == nil || strings.TrimSpace(metadata.HookDigests[e.Entry]) == "" {
+		if strings.TrimSpace(metadata.HookDigests[e.Entry]) == "" {
 			return fmt.Errorf("hook %q requires accepted last-good metadata and digest", e.Entry)
 		}
 	}

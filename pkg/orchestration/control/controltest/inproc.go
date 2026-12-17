@@ -8,8 +8,6 @@ import (
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
-
-	"github.com/gfx-labs/jobshop/pkg/execution/session"
 )
 
 // InProcHosts runs session hosts as goroutines of the test process
@@ -35,7 +33,7 @@ func NewInProcHosts() *InProcHosts {
 	return &InProcHosts{runs: map[string]chan struct{}{}}
 }
 
-// Start runs host.Main for dir in a goroutine (control.HostRunner).
+// Start runs host.Main for dir in a goroutine (runtime.HostRunner).
 func (h *InProcHosts) Start(dir string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -48,10 +46,9 @@ func (h *InProcHosts) Start(dir string) error {
 	}
 	done := make(chan struct{})
 	h.runs[dir] = done
-	opts := session.HostOptions(dir)
 	go func() {
 		defer close(done)
-		_ = host.Main(dir, opts...)
+		_ = host.Main(dir)
 	}()
 	return nil
 }

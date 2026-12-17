@@ -1,7 +1,6 @@
 package pack
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,13 +41,6 @@ func (t textFiles) load(m map[string]any, field, fileField, key string, subst bo
 	}
 	delete(m, fileField)
 	var text any = string(b)
-	if t.vars != nil && (subst || fileField == "prompt_file") {
-		// The removed ${name} syntax in a pack's file is an error (#566).
-		// Prompt rule files stay literal, so they are not checked.
-		if left := leftoverVars(map[string]any{key + "." + fileField: string(b)}, t.file); len(left) > 0 {
-			return errors.New(left[0])
-		}
-	}
 	if subst && t.vars != nil {
 		if text, err = substitute(text, t.vars, key+"."+fileField); err != nil {
 			return fmt.Errorf("%s: %w", t.file, err)

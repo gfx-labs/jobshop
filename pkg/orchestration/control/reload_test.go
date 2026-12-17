@@ -167,7 +167,7 @@ func TestConfigShow(t *testing.T) {
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(root.Dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {path: "pk", prefix: "", pools: dev: {prompt: "from-pack", max_sessions: 3}}`)
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {path: "pk", prefix: "", pools: dev: {prompt: "from-pack", max_sessions: 3}}`)
 	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 0\n    dir: %q\n",
 		os.Args[0], root.Dir)
 	controltest.WriteConfig(t, root, cfg)
@@ -189,11 +189,11 @@ func TestConfigShow(t *testing.T) {
 	dev := res.Config["pools"].(map[string]any)["dev"].(map[string]any)
 	assert.Equal(t, "from-pack", dev["prompt"])
 	assert.InDelta(t, 0, dev["max_sessions"], 0)
-	assert.Equal(t, []string{filepath.Join(root.Dir, packpkg.CUEFileName), root.Config()}, res.Sources["pools.dev"])
+	assert.Equal(t, []string{filepath.Join(root.Dir, packpkg.FileName), root.Config()}, res.Sources["pools.dev"])
 	assert.Equal(t, []string{root.Config()}, res.Sources["agents.fake"])
 
 	// A workflow added to the pack shows up, with its source, after reload.
-	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), `packs: pk: {path: "pk", prefix: ""
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {path: "pk", prefix: ""
 pools: dev: {prompt: "from-pack", max_sessions: 3}
 workflows: w: {vars: ["issue"], steps: [{id: "s", pool: "dev", title: "Do #{{.issue}}", prompt: "p"}]}
 }`)
@@ -204,7 +204,7 @@ workflows: w: {vars: ["issue"], steps: [{id: "s", pool: "dev", title: "Do #{{.is
 	steps := w["steps"].([]any)
 	require.Len(t, steps, 1)
 	assert.Equal(t, "Do #{{.issue}}", steps[0].(map[string]any)["title"])
-	assert.Equal(t, []string{filepath.Join(root.Dir, packpkg.CUEFileName)}, res.Sources["workflows.w"])
+	assert.Equal(t, []string{filepath.Join(root.Dir, packpkg.FileName)}, res.Sources["workflows.w"])
 }
 
 // TestEnvRefreshLive changes the agent env while a session is live (as a

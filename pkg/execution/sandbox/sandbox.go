@@ -262,10 +262,3 @@ func (d *DNSChecks) Check(cfg *config.Config, pool string, s *sandbox.Sandbox) e
 	d.mu.Unlock()
 	return nil
 }
-
-// Len is how many settings have passed.
-func (d *DNSChecks) Len() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.ok)
-}

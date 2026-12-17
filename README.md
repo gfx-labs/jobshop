@@ -133,5 +133,5 @@ i wonder if there is a way to compile a provable graph of agent handoff interact
 
 ## License
 
-AGPL-3.0 ([LICENSE](LICENSE)); `packs/` and `examples/` are Apache-2.0, so
+AGPL-3.0 ([LICENSE](LICENSE)); `packs/` is Apache-2.0, so
 packs and plugins built from them can use any license.

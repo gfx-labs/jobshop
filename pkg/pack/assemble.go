@@ -57,8 +57,6 @@ type Result struct {
 	Pack string
 	// Instances are the named instances exported by the root CUE pack.
 	Instances []Instance
-	// Warnings are compatibility diagnostics for the operator.
-	Warnings []string
 	// Watch is what a config watcher follows. The caller may add files it
 	// read later with Watch.AddFile.
 	Watch WatchPaths
@@ -110,9 +108,6 @@ func Assemble(in Input, opts Options) (*Result, error) {
 	// prompt files live with the config, which may be a link into a
 	// checkout (#532).
 	dir := FileDir(path)
-	if _, legacy := top["packs"]; legacy {
-		return nil, fmt.Errorf("%s: service packs lists are no longer supported; move instances to a named packs mapping in %s and set pack: %s (see docs/configuration/migration.md)", name, FileName, FileName)
-	}
 	var root string
 	if raw, exists := top["pack"]; exists {
 		var ok bool
@@ -120,24 +115,12 @@ func Assemble(in Input, opts Options) (*Result, error) {
 			return nil, fmt.Errorf("%s: pack: CUE file path is required", name)
 		}
 		if filepath.Ext(root) != ".cue" {
-			return nil, fmt.Errorf("%s: pack: %q is not a CUE file; migrate to pack: %s (see docs/configuration/migration.md)", name, root, FileName)
+			return nil, fmt.Errorf("%s: pack: %q must be a .cue file", name, root)
 		}
 	}
 	merged := map[string]any{}
 	sources := map[string][]string{}
 	var instances []Instance
-	var warnings []string
-	if root != "" {
-		var legacy []string
-		for _, key := range []string{"default_project", "projects", "agents", "resources", "pools", "triggers", "workflows", "prompt_rules", "hooks", "escalation", "learnings", "sandbox_profiles", "isolation_profiles", "meta_packs"} {
-			if _, ok := top[key]; ok {
-				legacy = append(legacy, key)
-			}
-		}
-		if len(legacy) > 0 {
-			warnings = append(warnings, fmt.Sprintf("%s: move work definitions (%s) to %s; service work definitions are deprecated", name, strings.Join(legacy, ", "), root))
-		}
-	}
 	rootLayers, err := ld.loadRoot(root, dir, in.Rewrite)
 	if err != nil {
 		return nil, err
@@ -182,7 +165,7 @@ func Assemble(in Input, opts Options) (*Result, error) {
 	}
 	return &Result{
 		Document: out, Sources: sources, Pack: root,
-		Instances: instances, Warnings: warnings, Watch: *watch,
+		Instances: instances, Watch: *watch,
 		rootLayers: rootLayers,
 	}, nil
 }

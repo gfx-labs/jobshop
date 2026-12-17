@@ -134,30 +134,3 @@ func join(prefix, tag, body string) string {
 	}
 	return prefix + "-" + body
 }
-
-// IsSession reports whether id has the session tag. False for ticket ids and
-// for session ids minted before #615: callers fall back to a store lookup.
-func IsSession(id string) bool {
-	// A project prefix may itself contain dashes: try every "-s-".
-	mark := "-" + SessionTag + "-"
-	for i := strings.Index(id, mark); i >= 0; {
-		if i > 0 && isBody(id[i+len(mark):]) {
-			return true
-		}
-		j := strings.Index(id[i+1:], mark)
-		if j < 0 {
-			break
-		}
-		i += 1 + j
-	}
-	return false
-}
-
-func isBody(b string) bool {
-	for _, g := range all {
-		if g.Match(b) {
-			return true
-		}
-	}
-	return false
-}

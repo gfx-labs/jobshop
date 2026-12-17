@@ -76,7 +76,7 @@ func autoRoot(t *testing.T, url string) config.Root {
 	root := config.Root{Dir: dir}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}
@@ -441,7 +441,7 @@ func worktreeRoot(t *testing.T, sandbox bool) (config.Root, string) {
 	}
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}

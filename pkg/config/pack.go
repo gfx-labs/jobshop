@@ -128,7 +128,6 @@ func parseFile(path string, b []byte, rewrite func(string) string) (*Config, err
 	}
 	slices.Sort(watch.Files)
 	c.Watch = watch
-	c.Warnings = append(res.Warnings, c.Warnings...)
 	return c, nil
 }
 

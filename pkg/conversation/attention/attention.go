@@ -290,9 +290,6 @@ func ClipTitle(s string) string {
 // maxSummary bounds an attention summary, about two lines of a row.
 const maxSummary = 240
 
-// MaxSummary is the byte bound of a summary, before its ellipsis.
-const MaxSummary = maxSummary
-
 // SummaryOf is s's first non-empty lines, at most maxSummary bytes, on one line.
 func SummaryOf(s string) string {
 	var parts []string

@@ -95,19 +95,6 @@ func addEdit(ctx context.Context, st Store, e domain.MemoryEdit) (domain.MemoryE
 	return editFromRecord(r)
 }
 
-// GetEdit returns one edit by id.
-func GetEdit(ctx context.Context, st Store, id int64) (domain.MemoryEdit, error) {
-	col, err := st.Collection(ctx, EditsSpec)
-	if err != nil {
-		return domain.MemoryEdit{}, err
-	}
-	r, err := col.Get(ctx, strconv.FormatInt(id, 10))
-	if err != nil {
-		return domain.MemoryEdit{}, err
-	}
-	return editFromRecord(r)
-}
-
 // ListEdits returns the n newest edits (0 means store.DefaultLimit),
 // newest merge first; empty state is all.
 func ListEdits(ctx context.Context, st Store, state string, n int) ([]domain.MemoryEdit, error) {

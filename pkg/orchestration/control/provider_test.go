@@ -40,7 +40,7 @@ exit 0
 `)
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}

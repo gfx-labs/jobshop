@@ -84,7 +84,6 @@ type ticketRow struct {
 	Fence      int64
 	ParentID   sql.NullString
 	DeferUntil int64
-	Ephemeral  int64
 	Fields     string
 	Meta       string
 	Revision   int64
@@ -134,9 +133,10 @@ func execRows(ctx context.Context, db DBTX, query string, args ...any) (int64, e
 
 func scanTicket(r RowScanner) (ticketRow, error) {
 	var i ticketRow
+	var ephemeral int64
 	err := r.Scan(
 		&i.ID, &i.Project, &i.Kind, &i.Title, &i.Body, &i.Status, &i.Resolution, &i.Priority,
-		&i.Pool, &i.Holder, &i.LeaseUntil, &i.Fence, &i.ParentID, &i.DeferUntil, &i.Ephemeral, &i.Fields,
+		&i.Pool, &i.Holder, &i.LeaseUntil, &i.Fence, &i.ParentID, &i.DeferUntil, &ephemeral, &i.Fields,
 		&i.Meta, &i.Revision, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt, &i.ClosedAt, &i.FKey, &i.FTo,
 		&i.FState, &i.FWorkflow, &i.FIndex, &i.FWaiting,
 	)
@@ -646,7 +646,7 @@ INSERT INTO tickets (
 func insertTicket(ctx context.Context, db DBTX, r ticketRow) error {
 	_, err := db.ExecContext(ctx, insertTicketSQL,
 		r.ID, r.Project, r.Kind, r.Title, r.Body, r.Status, r.Resolution, r.Priority, r.Pool, r.Holder,
-		r.LeaseUntil, r.Fence, r.ParentID, r.DeferUntil, r.Ephemeral, r.Fields, r.Meta,
+		r.LeaseUntil, r.Fence, r.ParentID, r.DeferUntil, 0, r.Fields, r.Meta,
 		r.Revision, r.CreatedBy, r.CreatedAt, r.UpdatedAt, r.ClosedAt,
 		r.FKey, r.FTo, r.FState, r.FWorkflow, r.FIndex, r.FWaiting,
 	)

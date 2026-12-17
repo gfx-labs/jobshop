@@ -221,7 +221,7 @@ func TestNewUserPath(t *testing.T) {
 	// 2. The guide's pack in <root>/packs/main.
 	pack := filepath.Join(root.Dir, "packs", "main")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o700))
-	testutil.WriteText(t, filepath.Join(pack, packpkg.CUEFileName), blocks[1])
+	testutil.WriteText(t, filepath.Join(pack, packpkg.FileName), blocks[1])
 	testutil.WriteText(t, filepath.Join(pack, "prompts", "work.md"), blocks[2])
 
 	// The guide's pool works a checkout at origin/main.
@@ -241,7 +241,7 @@ func TestNewUserPath(t *testing.T) {
 		`args: ["acp"]`, `args: ["fake-agent"]`,
 		`checkout: "/srv/widget"`, fmt.Sprintf("checkout: %q", repo),
 	).Replace(blocks[3])
-	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.CUEFileName), packConfig)
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), packConfig)
 	_, err := config.LoadFile(root.Config())
 	require.NoError(t, err, "the guide's config loads")
 

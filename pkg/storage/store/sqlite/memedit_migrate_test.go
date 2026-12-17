@@ -31,8 +31,11 @@ func TestMemoryEditsMigrate(t *testing.T) {
 	s := openAt(t, path, sqlite.Options{})
 	defer func() { _ = s.Close() }()
 
-	e, err := knowledge.GetEdit(ctx, s, 3)
+	all, err := knowledge.ListEdits(ctx, s, "", 0)
 	require.NoError(t, err)
+	require.Len(t, all, 2)
+	w, e := all[0], all[1]
+	assert.Equal(t, int64(3), e.ID)
 	assert.Equal(t, "https://x/pull/1", e.PR)
 	assert.Equal(t, []int64{7, 8}, e.Learnings)
 	assert.Equal(t, []string{"dev"}, e.Pools)
@@ -44,8 +47,7 @@ func TestMemoryEditsMigrate(t *testing.T) {
 	assert.Equal(t, time.UnixMilli(5000).UTC(), e.EvaluatedAt)
 	assert.Equal(t, time.UnixMilli(900).UTC(), e.CreatedAt)
 
-	w, err := knowledge.GetEdit(ctx, s, 5)
-	require.NoError(t, err)
+	assert.Equal(t, int64(5), w.ID)
 	assert.Equal(t, "memory/global.md", w.Path)
 	assert.Equal(t, "old text", w.Before)
 	assert.True(t, w.Existed)

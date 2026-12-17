@@ -175,7 +175,7 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 	require.NoError(t, os.Symlink(os.Args[0], exe))
 	pack := filepath.Join(dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
-	testutil.WriteText(t, filepath.Join(dir, packpkg.CUEFileName), `packs: pk: {
+	testutil.WriteText(t, filepath.Join(dir, packpkg.FileName), `packs: pk: {
 	path:   "pk"
 	prefix: ""
 	vars: {}

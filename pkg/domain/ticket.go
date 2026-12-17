@@ -53,7 +53,6 @@ type Ticket struct {
 	Fence      int64           `json:"fence"`
 	ParentID   string          `json:"parent_id,omitempty"`
 	DeferUntil time.Time       `json:"defer_until,omitzero"`
-	Ephemeral  bool            `json:"ephemeral,omitempty"`
 	Fields     json.RawMessage `json:"fields,omitempty"`
 	Meta       json.RawMessage `json:"meta,omitempty"`
 	Labels     []string        `json:"labels,omitempty"`

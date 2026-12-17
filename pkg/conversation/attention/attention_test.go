@@ -185,10 +185,10 @@ func TestSummaryOf(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "one two", attention.SummaryOf("\n one \n\n two \nthree"))
 	long := attention.SummaryOf(strings.Repeat("a", 400))
-	assert.Len(t, long, attention.MaxSummary+3)
+	assert.Len(t, long, 240+3)
 	utf := attention.SummaryOf(strings.Repeat("é", 300))
 	assert.True(t, strings.HasSuffix(utf, "..."))
-	assert.LessOrEqual(t, len(utf), attention.MaxSummary+3)
+	assert.LessOrEqual(t, len(utf), 240+3)
 	assert.True(t, utf8.ValidString(utf))
 	assert.Equal(t, "", attention.SummaryOf(" \n "))
 }

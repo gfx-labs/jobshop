@@ -266,13 +266,6 @@ SELECT id, endpoint, source, delivery_id, kind, received_at, headers, payload, ?
 	return tx.Commit()
 }
 
-// BadCount is the number of rows in spool_bad.
-func (s *Spool) BadCount(ctx context.Context) (int, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM spool_bad`).Scan(&n)
-	return n, err
-}
-
 // List returns up to limit deliveries, oldest first. limit <= 0 is 100.
 func (s *Spool) List(ctx context.Context, limit int) ([]Delivery, error) {
 	if limit <= 0 {

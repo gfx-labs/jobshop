@@ -27,23 +27,26 @@ import (
 )
 
 const (
-	recPR      = `{"number":5,"state":"open","merged":false,"head":{"sha":"aaaa1111bbbb","ref":"issue-5"}}`
-	recReviews = `[[{"id":1,"user":{"login":"bob"},"state":"APPROVED","commit_id":"0000old","submitted_at":"2026-11-03T08:01:00Z"},
-{"id":2,"user":{"login":"bob"},"state":"APPROVED","commit_id":"aaaa1111bbbb","submitted_at":"2026-11-03T08:05:00Z"}]]`
+	recPR     = `{"number":5,"state":"open","merged":false,"head":{"sha":"aaaa1111bbbb","ref":"issue-5"}}`
 	recChecks = `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pending"}]`
 )
+
+var recReviews = []github.Review{
+	{Login: "bob", State: "APPROVED", Commit: "0000old", At: time.Date(2026, 11, 3, 8, 1, 0, 0, time.UTC)},
+	{Login: "bob", State: "APPROVED", Commit: "aaaa1111bbbb", At: time.Date(2026, 11, 3, 8, 5, 0, 0, time.UTC)},
+}
 
 type fakePRs struct {
 	mu      sync.Mutex
 	pr      map[string]string
-	reviews map[string]string
+	reviews map[string][]github.Review
 	checks  map[string]string
 	issues  map[string]string
 	runs    map[string]string
 	calls   int
 }
 
-func (f *fakePRs) set(pr, reviews, checks string) {
+func (f *fakePRs) set(pr string, reviews []github.Review, checks string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pr["acme/widget#5"], f.reviews["acme/widget#5"], f.checks["acme/widget#5"] = pr, reviews, checks
@@ -59,13 +62,14 @@ func (f *fakePRs) PR(_ context.Context, repo string, n int) (github.PRInfo, erro
 func (f *fakePRs) Reviews(_ context.Context, repo string, n int) ([]github.Review, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return github.ParseReviews([]byte(f.reviews[workflow.PRKey(repo, n)]))
+	return f.reviews[workflow.PRKey(repo, n)], nil
 }
 
 func (f *fakePRs) Checks(_ context.Context, repo string, n int, _ string, _ bool) ([]github.Check, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return github.ParsePRChecks([]byte(f.checks[workflow.PRKey(repo, n)]))
+	var out []github.Check
+	return out, json.Unmarshal([]byte(f.checks[workflow.PRKey(repo, n)]), &out)
 }
 
 func (f *fakePRs) Issue(_ context.Context, repo string, n int) (github.IssueInfo, error) {
@@ -159,7 +163,7 @@ func newWaitHarness(t *testing.T) *waitHarness {
 		t:       t,
 		st:      st,
 		clk:     clk,
-		prs:     &fakePRs{pr: map[string]string{}, reviews: map[string]string{}, checks: map[string]string{}, issues: map[string]string{}, runs: map[string]string{}},
+		prs:     &fakePRs{pr: map[string]string{}, reviews: map[string][]github.Review{}, checks: map[string]string{}, issues: map[string]string{}, runs: map[string]string{}},
 		lin:     &fakeLinearWait{is: map[string]linear.Context{}},
 		replies: &fakeReplies{cs: map[string][]github.Comment{}},
 		claims:  map[string]store.Claim{},
@@ -266,17 +270,17 @@ func TestWaitChecksCancelledPR(t *testing.T) {
 	}
 
 	a := park()
-	h.prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pending"}]`)
+	h.prs.set(recPR, nil, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pending"}]`)
 	h.poll()
 	require.NotNil(t, domain.WaitOf(storetest.Get(t, h.st, a.ID)), "cancelled with another check pending: keep waiting")
 
-	h.prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pass"},{"name":"ui","bucket":"skipping"}]`)
+	h.prs.set(recPR, nil, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pass"},{"name":"ui","bucket":"skipping"}]`)
 	h.poll()
 	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, a.ID)))
 	assert.Contains(t, h.lastComment(a.ID), "invalidated: checks cancelled on aaaa111: go")
 
 	b := park()
-	h.prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"fail"},{"name":"nix","bucket":"cancel"}]`)
+	h.prs.set(recPR, nil, `[{"name":"go","bucket":"fail"},{"name":"nix","bucket":"cancel"}]`)
 	h.poll()
 	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, b.ID)))
 	assert.Contains(t, h.lastComment(b.ID), "condition met: checks failed on aaaa111: go")
@@ -332,7 +336,7 @@ func TestWaitChecksWorkflow(t *testing.T) {
 				if form == "pr" {
 					head = "aaaa1111bbbb"
 					cond.PR = 5
-					h.prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"pass"}]`)
+					h.prs.set(recPR, nil, `[{"name":"go","bucket":"pass"}]`)
 				} else {
 					cond.SHA = head
 				}
@@ -439,7 +443,7 @@ func TestWaitChecksCheckName(t *testing.T) {
 				cond := domain.WaitCond{Type: domain.WaitChecks, Repo: "acme/widget", State: tc.state, Check: tc.check}
 				if form == "pr" {
 					cond.PR = 5
-					h.prs.set(recPR, `[[]]`, tc.checks)
+					h.prs.set(recPR, nil, tc.checks)
 				} else {
 					cond.SHA = "aaaa1111"
 					h.prs.checks["acme/widget#0"] = tc.checks
@@ -465,7 +469,7 @@ func TestWaitChecksCheckName(t *testing.T) {
 func TestWaitChecksCheckCancelled(t *testing.T) {
 	t.Parallel()
 	h := newWaitHarness(t)
-	h.prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pending"}]`)
+	h.prs.set(recPR, nil, `[{"name":"go","bucket":"cancel"},{"name":"nix","bucket":"pending"}]`)
 	tk := h.task("ci")
 	_, err := h.svc.WaitAdd(t.Context(), h.admin(), rpc.WaitAddParams{
 		ID: tk.ID, Reason: "CI",
@@ -489,7 +493,7 @@ func TestWaitApprovalAndChecks(t *testing.T) {
 	})
 	_, h.claims[sess.ID] = storetest.Claim(t, h.st, step.ID, sess.ID)
 
-	h.prs.set(recPR, `[[]]`, recChecks)
+	h.prs.set(recPR, nil, recChecks)
 	_, err := h.svc.WaitAdd(ctx, h.sessionCaller(sess), rpc.WaitAddParams{
 		Conds: []domain.WaitCond{
 			{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob"},
@@ -535,7 +539,7 @@ func TestWaitHeadMoved(t *testing.T) {
 	ctx := t.Context()
 	a := h.task("a")
 	b := h.task("b")
-	h.prs.set(recPR, `[[]]`, `[]`)
+	h.prs.set(recPR, nil, `[]`)
 	_, err := h.svc.WaitAdd(ctx, h.admin(), rpc.WaitAddParams{
 		ID: a.ID, Reason: "approval",
 		Conds: []domain.WaitCond{{Type: domain.WaitReview, Repo: "acme/widget", PR: 5, Login: "bob", Head: "aaaa1111bbbb"}},
@@ -550,13 +554,13 @@ func TestWaitHeadMoved(t *testing.T) {
 	assert.Equal(t, 1, h.prs.calls, "one PR fetch per pass")
 	assert.Empty(t, h.readyIDs())
 
-	h.prs.set(`{"state":"open","merged":false,"head":{"sha":"cccc2222"}}`, `[[]]`, `[]`)
+	h.prs.set(`{"state":"open","merged":false,"head":{"sha":"cccc2222"}}`, nil, `[]`)
 	h.poll()
 	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, a.ID)))
 	assert.Contains(t, h.lastComment(a.ID), "invalidated: acme/widget#5 head moved aaaa111 -> cccc222")
 	assert.NotNil(t, domain.WaitOf(storetest.Get(t, h.st, b.ID)))
 
-	h.prs.set(`{"state":"closed","merged":true,"head":{"sha":"cccc2222"}}`, `[[]]`, `[]`)
+	h.prs.set(`{"state":"closed","merged":true,"head":{"sha":"cccc2222"}}`, nil, `[]`)
 	h.poll()
 	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, b.ID)))
 	assert.ElementsMatch(t, []string{a.ID, b.ID}, h.readyIDs())
@@ -566,7 +570,7 @@ func TestWaitChecksConflicting(t *testing.T) {
 	t.Parallel()
 	h := newWaitHarness(t)
 	a := h.task("a")
-	h.prs.set(`{"state":"open","merged":false,"mergeable":null,"head":{"sha":"aaaa1111bbbb"}}`, `[[]]`, `[]`)
+	h.prs.set(`{"state":"open","merged":false,"mergeable":null,"head":{"sha":"aaaa1111bbbb"}}`, nil, `[]`)
 	_, err := h.svc.WaitAdd(t.Context(), h.admin(), rpc.WaitAddParams{
 		ID: a.ID, Reason: "ci",
 		Conds: []domain.WaitCond{{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success"}},
@@ -575,7 +579,7 @@ func TestWaitChecksConflicting(t *testing.T) {
 	h.poll()
 	assert.NotNil(t, domain.WaitOf(storetest.Get(t, h.st, a.ID)))
 
-	h.prs.set(`{"state":"open","merged":false,"mergeable":false,"mergeable_state":"dirty","head":{"sha":"aaaa1111bbbb"}}`, `[[]]`, `[]`)
+	h.prs.set(`{"state":"open","merged":false,"mergeable":false,"mergeable_state":"dirty","head":{"sha":"aaaa1111bbbb"}}`, nil, `[]`)
 	h.poll()
 	assert.Nil(t, domain.WaitOf(storetest.Get(t, h.st, a.ID)))
 	assert.Contains(t, h.lastComment(a.ID), "invalidated: acme/widget#5 conflicts with its base")
@@ -666,7 +670,7 @@ func TestWaitStaleSnapshot(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	tk := h.task("ci")
-	h.prs.set(recPR, `[[]]`, `[{"name":"go","bucket":"pass"}]`)
+	h.prs.set(recPR, nil, `[{"name":"go","bucket":"pass"}]`)
 	park := func(reason string) {
 		_, err := h.svc.WaitAdd(ctx, h.admin(), rpc.WaitAddParams{
 			ID: tk.ID, Reason: reason,

@@ -20,15 +20,14 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Service is shared by all callers in one controller. Config and LeaseDur
-// read live settings, while sweeps use their caller's config snapshot.
+// Service is shared by all callers in one controller. Config reads live
+// settings, while sweeps use their caller's config snapshot.
 type Service struct {
 	Store        store.Store
 	Root         config.Root
 	Log          *slog.Logger
 	Config       func() *config.Config
 	Now          func() time.Time
-	LeaseDur     func() time.Duration
 	Source       func(*config.Config) attention.Source
 	RequireGrant func(rpc.Whoami, string, string) error
 	RedactWrite  func(rpc.Whoami, string, string, ...*string)

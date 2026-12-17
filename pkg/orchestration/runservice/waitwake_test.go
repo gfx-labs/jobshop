@@ -79,7 +79,7 @@ func TestWaitWakeTargeted(t *testing.T) {
 	ctx := t.Context()
 
 	green := `[{"name":"build","bucket":"pass"}]`
-	h.prs.set(recPR, `[[]]`, green)
+	h.prs.set(recPR, nil, green)
 	h.prs.mu.Lock()
 	h.prs.pr["acme/widget#6"], h.prs.checks["acme/widget#6"] = recPR, green
 	h.prs.mu.Unlock()
@@ -159,7 +159,7 @@ func TestWaitQuestionAny(t *testing.T) {
 	t.Parallel()
 	h := newWaitHarness(t)
 	ctx := t.Context()
-	h.prs.set(recPR, `[[]]`, `[]`)
+	h.prs.set(recPR, nil, `[]`)
 	step, sess, q := h.questionStep()
 	h.parkOnQuestion(step, sess, q, domain.WaitCond{Type: domain.WaitPR, Repo: "acme/widget", PR: 5, State: "head_changed"})
 	h.pump.Take()

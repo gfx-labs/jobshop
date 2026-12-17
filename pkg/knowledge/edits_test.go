@@ -67,10 +67,11 @@ func TestAddListResult(t *testing.T) {
 	pending, err := knowledge.ListEdits(ctx, s, domain.EditPending, 0)
 	require.NoError(t, err)
 	assert.Len(t, pending, 10)
-	got, err := knowledge.GetEdit(ctx, s, 1)
+	helped, err := knowledge.ListEdits(ctx, s, domain.EditHelped, 0)
 	require.NoError(t, err)
-	assert.Equal(t, "fewer retries", got.Reason)
-	assert.Equal(t, "https://x/pull/1", knowledge.EditRef(got))
+	require.Len(t, helped, 1)
+	assert.Equal(t, "fewer retries", helped[0].Reason)
+	assert.Equal(t, "https://x/pull/1", knowledge.EditRef(helped[0]))
 	assert.Equal(t, "memory edit 11, memory/global.md", knowledge.EditRef(last))
 }
 

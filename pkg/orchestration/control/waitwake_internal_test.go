@@ -32,11 +32,11 @@ const (
 type fakePRs struct {
 	mu      sync.Mutex
 	pr      map[string]string
-	reviews map[string]string
+	reviews map[string][]github.Review
 	checks  map[string]string
 }
 
-func (f *fakePRs) set(pr, reviews, checks string) {
+func (f *fakePRs) set(pr string, reviews []github.Review, checks string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pr["acme/widget#5"], f.reviews["acme/widget#5"], f.checks["acme/widget#5"] = pr, reviews, checks
@@ -51,13 +51,14 @@ func (f *fakePRs) PR(_ context.Context, repo string, n int) (github.PRInfo, erro
 func (f *fakePRs) Reviews(_ context.Context, repo string, n int) ([]github.Review, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return github.ParseReviews([]byte(f.reviews[workflow.PRKey(repo, n)]))
+	return f.reviews[workflow.PRKey(repo, n)], nil
 }
 
 func (f *fakePRs) Checks(_ context.Context, repo string, n int, _ string, _ bool) ([]github.Check, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return github.ParsePRChecks([]byte(f.checks[workflow.PRKey(repo, n)]))
+	var out []github.Check
+	return out, json.Unmarshal([]byte(f.checks[workflow.PRKey(repo, n)]), &out)
 }
 
 func (f *fakePRs) Issue(context.Context, string, int) (github.IssueInfo, error) {
@@ -75,7 +76,7 @@ func (f *fakePRs) WorkflowRuns(context.Context, string, string) ([]github.Workfl
 func waitController(t *testing.T) (*Controller, *scanClock, *fakePRs, *fakeThreads) {
 	t.Helper()
 	c, clk, threads := subController(t)
-	return c, clk, &fakePRs{pr: map[string]string{}, reviews: map[string]string{}, checks: map[string]string{}}, threads
+	return c, clk, &fakePRs{pr: map[string]string{}, reviews: map[string][]github.Review{}, checks: map[string]string{}}, threads
 }
 
 func sessScope(s domain.Ticket) scope {
@@ -93,7 +94,7 @@ func TestWaitWebhookResume(t *testing.T) {
 	sess := mkSession(t, c)
 	step := devTask(t, c, "implement")
 	mustClaim(t, c, step.ID, sess.ID)
-	prs.set(recPR, `[[]]`, recChecks)
+	prs.set(recPR, nil, recChecks)
 	_, err := c.waitAdd(ctx, sessScope(sess), rpc.WaitAddParams{
 		Conds: []domain.WaitCond{
 			{Type: domain.WaitChecks, Repo: "acme/widget", PR: 5, State: "success"},
@@ -115,7 +116,7 @@ func TestWaitWebhookResume(t *testing.T) {
 	require.True(t, clk.WaitFor(2, ctx.Done()))
 	require.NotNil(t, waitOf(mustGet(t, c, step.ID)), "checks still pending")
 
-	prs.set(recPR, `[[]]`, `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pass"}]`)
+	prs.set(recPR, nil, `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pass"}]`)
 	sp, err := c.queue().Spool(ctx)
 	require.NoError(t, err)
 	ep := config.IngestEndpoint{Name: "gh", Source: config.IngestGitHub}

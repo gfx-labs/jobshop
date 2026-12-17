@@ -60,8 +60,6 @@ type Wait struct {
 	TimedOut bool      `json:"timed_out,omitempty"`
 	Since    time.Time `json:"since"`
 	By       string    `json:"by,omitempty"`
-	// Checked is the last evaluation, for the poll interval.
-	Checked time.Time `json:"checked,omitzero"`
 }
 
 // WaitCond is one condition. Which fields apply depends on Type.

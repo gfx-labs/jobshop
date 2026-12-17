@@ -11,10 +11,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/pack/cue"
 )
 
-// CUEFileName is the native pack entry point. Its package, not only
-// this file, is evaluated so CUE imports and sibling files retain their meaning.
-const CUEFileName = FileName
-
 func (ld loader) loadCUE(file string) ([]layer, error) {
 	result, err := cue.Load(file, FileDir(file))
 	if err != nil {
@@ -26,7 +22,7 @@ func (ld loader) loadCUE(file string) ([]layer, error) {
 	if raw, exists := exported["packs"]; exists {
 		packs, ok := raw.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("%s: packs must be a mapping of named CUE instances; migrate legacy packs lists to CUE imports (see docs/configuration/migration.md)", file)
+			return nil, fmt.Errorf("%s: packs must be a mapping of named CUE instances", file)
 		}
 		// Every entry's prefix first: pools_from (JOB-207) names another
 		// entry and takes its prefix for the pools.

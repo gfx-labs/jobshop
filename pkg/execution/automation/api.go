@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/http"
 	"reflect"
 	"sort"
 	"strconv"
@@ -46,21 +45,18 @@ type JevOptions struct {
 	Enabled  bool
 	Endpoint string
 	APIKey   string
-	Model    string
 }
 
 // Options grants host capabilities. Shell runs as the controller OS user and is
-// not an agent sandbox. HTTP permits private networks unless HTTPOrigins limits it.
+// not an agent sandbox. HTTP permits private networks.
 type Options struct {
-	Limits      Limits
-	HTTP        *http.Client
-	AllowHTTP   bool
-	HTTPOrigins []string
-	Auth        map[string]Credential
-	AllowShell  bool
-	ShellDir    string
-	ShellEnv    []string
-	Jev         JevOptions
+	Limits     Limits
+	AllowHTTP  bool
+	Auth       map[string]Credential
+	AllowShell bool
+	ShellDir   string
+	ShellEnv   []string
+	Jev        JevOptions
 	// GitHub, when set, enables the github built-in: it returns the host's
 	// client for the identity covering repo.
 	GitHub GitHubClient

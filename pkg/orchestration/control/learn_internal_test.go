@@ -96,7 +96,7 @@ func TestLearnReviewFinding(t *testing.T) {
 	_, err = store.AddComment(ctx, c.store, rs.ID, rev.ID, "missing tests for the error path")
 	require.NoError(t, err)
 	rsc := scope{actor: rs.ID, session: rs.ID, project: "js", pool: "plan"}
-	_, err = c.resumeRun(ctx, rsc, rpc.RunResumeParams{ID: step.ParentID, Step: "a"})
+	_, err = c.liveRuns().ResumeSteps(ctx, c.runCaller(rsc), rpc.RunResumeParams{ID: step.ParentID, Step: "a"})
 	require.NoError(t, err)
 
 	ls := learnings(t, c, store.LearningFilter{Ticket: step.ID})

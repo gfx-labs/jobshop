@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,7 +63,7 @@ func TestIDGenerators(t *testing.T) {
 			assert.Regexp(t, shapes[name], mk(domain.KindTask), name)
 		}
 		sess := mk(domain.KindSession)
-		assert.True(t, ids.IsSession(sess), "%s session id %s", name, sess)
+		assert.Regexp(t, strings.Replace(shapes[name], "^js-", "^js-"+ids.SessionTag+"-", 1), sess, "%s session id %s", name, sess)
 	}
 	assert.True(t, seen["js-8"], "seq starts past js-7")
 	assert.False(t, seen["js-1"], "seq never goes below an existing number")

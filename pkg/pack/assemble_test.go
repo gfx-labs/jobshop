@@ -161,28 +161,13 @@ func (tc assemblyError) check(t *testing.T, assets map[string]string) string {
 	return err.Error()
 }
 
-func TestAssembleRejectsLegacyPackConfiguration(t *testing.T) {
-	for _, tc := range []assemblyError{
-		{"service list", "packs: [{path: old}]\n", "", "service packs lists are no longer supported", false},
-		{"empty service list", "packs: []\n", "", "service packs lists are no longer supported", false},
-		{"null service list", "packs: null\n", "", "service packs lists are no longer supported", false},
-		{"mixed roots", "pack: pack.cue\npacks: [{path: old}]\n", "", "service packs lists are no longer supported", false},
-		{"YAML root", "pack: pack.yaml\n", "", "not a CUE file", false},
-		{"YML root", "pack: work.yml\n", "", "not a CUE file", false},
-		{"directory root", "pack: old\n", "", "not a CUE file", false},
-		{"CUE list", "pack: pack.cue\n", "package root\npacks: [{path: \"old\"}]\n", "mapping of named CUE instances", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Contains(t, tc.check(t, nil), "migration.md")
-		})
-	}
-}
-
 func TestAssembleErrors(t *testing.T) {
 	for _, tc := range []assemblyError{
 		{"empty root", "pack: ''\n", "", "CUE file path is required", false},
 		{"non-string root", "pack: [pack.cue]\n", "", "CUE file path is required", false},
+		{"non-cue root", "pack: pack.yaml\n", "", "must be a .cue file", false},
 		{"missing root", "pack: missing.cue\n", "", "missing.cue", true},
+		{"CUE list", "pack: pack.cue\n", "package root\npacks: [{path: \"old\"}]\n", "mapping of named CUE instances", true},
 		{"incomplete CUE", "pack: pack.cue\n", "package root\npools: dev: repo: string\n", "incomplete value", true},
 		{"bad prefix", "pack: pack.cue\n", "package root\npacks: p: {path: \".\", prefix: \"BAD\"}\n", "must match", true},
 		{"missing var", "pack: pack.cue\n", "package root\npacks: p: {path: \".\", pools: dev: prompt_file: \"dev.md\"}\n", `var "nope" is not set`, true},

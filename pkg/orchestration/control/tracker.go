@@ -29,7 +29,7 @@ func (h triggerHost) newTracker() *tracker.Service {
 	return tracker.New(tracker.Dependencies{
 		Root: c.root, Host: h, After: c.after, OffCalls: c.offCalls, Queue: c.queue,
 		Credentials: trackerCredentials{c}, HostToken: &identity.HostToken{}, JWT: identity.JWTFor,
-		IsOutage: identity.Outage, Outages: &c.outages, OutageProbe: c.opt.OutageProbe, StepEvent: c.stepEvent,
+		IsOutage: identity.Outage, Outages: &c.outages, OutageProbe: time.Minute, StepEvent: c.stepEvent,
 		LinearURL:     func() string { return c.linearURL },
 		InboxActivity: c.tickets().InboxActivity, InboxComment: c.tickets().InboxComment, Ingest: c.tickets().IngestPass,
 		Changed: func(now time.Time) {

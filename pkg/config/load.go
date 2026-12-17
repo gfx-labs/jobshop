@@ -436,8 +436,8 @@ func (c *Config) checkGateway(g Gateway) error {
 const IncludeKey = "include"
 
 // appendedKeys are top-level lists an include adds to instead of
-// replacing: both files contribute packs and shared tool dirs.
-var appendedKeys = []string{"packs", "shared_tools", "prompt_rules", "hooks"}
+// replacing: both files contribute shared tool dirs, prompt rules and hooks.
+var appendedKeys = []string{"shared_tools", "prompt_rules", "hooks"}
 
 // applyIncludes merges the files named by top's include list (paths
 // relative to dir) and then top itself. Maps merge per key, the

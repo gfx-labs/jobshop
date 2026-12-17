@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,7 +114,6 @@ func defaults(o Options) (Options, error) {
 	if l.Calls < 0 || l.Duration < 0 || l.OutputBytes < 0 || l.SourceBytes < 0 || l.Modules < 0 || l.DataBytes < 0 || l.Actions < 0 {
 		return o, errors.New("automation limits must be positive")
 	}
-	o.HTTPOrigins = slices.Clone(o.HTTPOrigins)
 	o.ShellEnv = slices.Clone(o.ShellEnv)
 	auth := make(map[string]Credential, len(o.Auth))
 	for name, cred := range o.Auth {
@@ -132,23 +130,9 @@ func defaults(o Options) (Options, error) {
 		auth[name] = cred
 	}
 	o.Auth = auth
-	for _, origin := range o.HTTPOrigins {
-		if _, err := parseHTTPOrigin(origin); err != nil {
-			return o, errors.New("invalid HTTP origin")
-		}
-	}
-	if o.HTTP == nil {
-		o.HTTP = &http.Client{}
-	} else {
-		client := *o.HTTP
-		o.HTTP = &client
-	}
 	if o.Jev.Enabled {
 		if _, err := httpRequestURL(o.Jev.Endpoint); err != nil || strings.TrimSpace(o.Jev.APIKey) == "" {
 			return o, errors.New("enabled Jev requires a valid endpoint and API key")
-		}
-		if o.Jev.Model == "" {
-			o.Jev.Model = "typesafe/jev-1.13"
 		}
 	}
 	return o, nil

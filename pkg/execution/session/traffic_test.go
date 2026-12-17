@@ -82,9 +82,7 @@ func TestClientTurnEnd(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Len(t, ch, 1)
-	_, err := c.HandleExtensionMethod(context.Background(), host.MethodExportStats, nil)
-	require.NoError(t, err)
-	_, err = c.HandleExtensionMethod(context.Background(), "nope", nil)
+	_, err := c.HandleExtensionMethod(context.Background(), "nope", nil)
 	require.Error(t, err)
 	_, err = c.ReadTextFile(context.Background(), acp.ReadTextFileRequest{})
 	require.Error(t, err)

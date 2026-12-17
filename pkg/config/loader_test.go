@@ -89,7 +89,7 @@ func TestPackPrefix(t *testing.T) {
 	assert.Equal(t, "acme/gizmo", w.Repo)
 	assert.Equal(t, "gz-plan", w.EscalatePool)
 	assert.Equal(t, []string{"gz-dev", "gz-plan"}, []string{w.Steps[0].Pool, w.Steps[1].Pool})
-	assert.Equal(t, "gz-", w.PackVars[pack.PrefixVar])
+	assert.Equal(t, "gz-", w.PackVars["pack_prefix"])
 	assert.Equal(t, "gz-dev", c.Triggers["gz-replan"].When.Pool)
 	assert.Equal(t, "gz-plan", c.Triggers["gz-replan"].Ticket.Pool)
 	red := c.Triggers["gz-red"]
@@ -193,7 +193,7 @@ packs: gz: {
 			prompt, err := w.Render(w.Steps[0].Prompt, w.PackVars)
 			require.NoError(t, err)
 			assert.Equal(t, "pool "+dev, prompt)
-			assert.Equal(t, "gz-", w.PackVars[pack.PrefixVar])
+			assert.Equal(t, "gz-", w.PackVars["pack_prefix"])
 			assert.Equal(t, ownerPrefix, w.PackVars[pack.PoolPrefixVar])
 			require.Len(t, c.Instances, 2)
 			assert.Equal(t, "gh", c.Instances[1].PoolsFrom)

@@ -179,12 +179,8 @@ func (c *Client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 	return nil
 }
 
-// HandleExtensionMethod signals TurnEnd on the host's turn-end frame and ignores the retired stats export.
+// HandleExtensionMethod signals TurnEnd on the host's turn-end frame.
 func (c *Client) HandleExtensionMethod(_ context.Context, method string, _ json.RawMessage) (any, error) {
-	if method == host.MethodExportStats {
-		// Hosts no longer export (#530); an older host may still report.
-		return nil, nil
-	}
 	if method == host.MethodTurnEnd {
 		select {
 		case c.TurnEnd <- struct{}{}:

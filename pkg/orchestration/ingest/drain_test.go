@@ -163,8 +163,8 @@ func TestDrainBadRow(t *testing.T) {
 	res, err := Drain(ctx, sp, st, time.Now, quiet)
 	require.NoError(t, err)
 	assert.Equal(t, DrainResult{Moved: 1, Fresh: 1, Bad: 1}, counts(res))
-	n, err := sp.BadCount(ctx)
-	require.NoError(t, err)
+	var n int
+	require.NoError(t, sp.db.QueryRowContext(ctx, `SELECT count(*) FROM spool_bad`).Scan(&n))
 	assert.Equal(t, 1, n)
 	rows, err := sp.Rows(ctx, 0)
 	require.NoError(t, err)

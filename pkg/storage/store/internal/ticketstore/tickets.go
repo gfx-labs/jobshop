@@ -98,7 +98,6 @@ func toTicket(r ticketRow) domain.Ticket {
 		Fence:      r.Fence,
 		ParentID:   r.ParentID.String,
 		DeferUntil: FromNS(r.DeferUntil),
-		Ephemeral:  r.Ephemeral != 0,
 		Fields:     json.RawMessage(r.Fields),
 		Meta:       json.RawMessage(r.Meta),
 		Revision:   r.Revision,
@@ -287,7 +286,7 @@ func (s *Core) insert(ctx context.Context, db DBTX, actor string, nt store.NewTi
 	err = insertTicket(ctx, db, ticketRow{
 		ID: id, Project: nt.Project, Kind: string(nt.Kind), Title: nt.Title, Body: nt.Body,
 		Status: string(domain.StatusOpen), Priority: int64(prio), Pool: nt.Pool, Holder: nt.Holder,
-		ParentID: parent, DeferUntil: NS(nt.DeferUntil), Ephemeral: boolInt(nt.Ephemeral),
+		ParentID: parent, DeferUntil: NS(nt.DeferUntil),
 		Fields: string(fields), Meta: string(meta), Revision: 1, CreatedBy: actor,
 		CreatedAt: NS(now), UpdatedAt: NS(now),
 		FKey: cols.key, FTo: cols.to, FState: cols.state, FWorkflow: cols.workflow,
@@ -312,13 +311,6 @@ func (s *Core) insert(ctx context.Context, db DBTX, actor string, nt store.NewTi
 		return t, err
 	}
 	return t, history(ctx, db, t, now, actor, "create", createDiff(nt))
-}
-
-func boolInt(b bool) int64 {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // Classify maps the driver's constraint failures to store errors.

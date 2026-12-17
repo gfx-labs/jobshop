@@ -122,5 +122,4 @@ func TestReadOldFormat(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, acphost.SpecFile))
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "conv_export")
-	assert.Empty(t, HostOptions(dir))
 }

@@ -25,7 +25,6 @@ const (
 	A2ASubmitted     = "submitted"
 	A2AWorking       = "working"
 	A2AInputRequired = "input-required"
-	A2AAuthRequired  = "auth-required"
 	A2ACompleted     = "completed"
 	A2AFailed        = "failed"
 	A2ARejected      = "rejected"

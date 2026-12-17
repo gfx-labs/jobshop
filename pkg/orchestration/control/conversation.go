@@ -32,7 +32,7 @@ func (c *Controller) conversations() *service.Service {
 // Bind callbacks once. Passes supply their snapshot, while RPCs read the live config.
 func newConversationService(c *Controller) *service.Service {
 	s := &service.Service{
-		Store: c.store, Root: c.root, Log: c.log, Config: c.config, Now: c.now, LeaseDur: c.leaseDur,
+		Store: c.store, Root: c.root, Log: c.log, Config: c.config, Now: c.now,
 		Source:       func(cfg *config.Config) attention.Source { return attentionSource{c: c, cfg: cfg} },
 		EditMeta:     c.tickets().EditMeta,
 		SetPackMeta:  c.tickets().SetPackMeta,
@@ -114,10 +114,6 @@ func (c *Controller) escalateRun(ctx context.Context, cfg *config.Config, runID 
 
 func (c *Controller) attention(ctx context.Context, sc scope, p struct{}) (any, error) {
 	return c.conversations().Attention(ctx, sc.identity(), p)
-}
-
-func (c *Controller) attentionItems(ctx context.Context, cfg *config.Config) ([]rpc.AttentionItem, error) {
-	return c.conversations().AttentionItems(ctx, cfg)
 }
 
 func (c *Controller) attentionAnswer(ctx context.Context, sc scope, p rpc.AttentionAnswerParams) (any, error) {

@@ -43,9 +43,6 @@ var prefixPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
 // ValidPrefix reports whether s is acceptable as an instance prefix.
 func ValidPrefix(s string) bool { return prefixPattern.MatchString(s) }
 
-// PrefixVar names the conventional instance prefix var used by CUE packs.
-const PrefixVar = "pack_prefix"
-
 // PoolPrefixVar is the prefix the instance's pools carry, or the owner's
 // prefix with pools_from. Prompts name pools with it (--pool {{.pool_prefix}}dev).
 const PoolPrefixVar = "pool_prefix"

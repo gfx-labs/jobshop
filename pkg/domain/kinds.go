@@ -55,7 +55,6 @@ type SessionFields struct {
 	// repo, claiming tickets of every repo the pool does not key.
 	Repo       string `json:"repo,omitempty"`
 	ACPSession string `json:"acp_session,omitempty"`
-	Current    string `json:"current,omitempty"` // ticket id being worked
 	// TraceParent is the session trace's W3C traceparent, kept so lifecycle
 	// spans after a controller restart join the same trace.
 	TraceParent string `json:"traceparent,omitempty"`

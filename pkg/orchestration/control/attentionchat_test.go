@@ -143,7 +143,7 @@ func escChatRoot(t *testing.T, chat string) (config.Root, func() func()) {
 	testutil.WriteText(t, filepath.Join(pack, "prompts", "esc.md"), "ESC-RUN {{.ticket}} run {{.run}} wf {{.workflow}} step {{.step}} held {{.held}} ({{.held_title}}) cause {{.cause}}: {{.reason}} site {{.site}}; read {{.issue_ref}}.\n{{.body}}\n")
 	testutil.WriteText(t, filepath.Join(pack, "prompts", "hold.md"), "ESC-HOLD {{.ticket}} ({{.title}}) cause {{.cause}} held {{.held}} ({{.held_title}}) worker {{.worker}} site {{.site}}: {{.reason}}\n")
 	testutil.WriteText(t, filepath.Join(pack, "prompts", "pool.md"), "ESC-POOL {{.ticket}} pool {{.pool}} site {{.site}}: {{.quarantine}}\n")
-	testutil.WriteFile(t, filepath.Join(root.Dir, packpkg.CUEFileName), fmt.Appendf(nil, `packs: pk: {
+	testutil.WriteFile(t, filepath.Join(root.Dir, packpkg.FileName), fmt.Appendf(nil, `packs: pk: {
   path: "pk"
   prefix: ""
   vars: {site: "acme"}

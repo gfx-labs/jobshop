@@ -6,18 +6,17 @@ import (
 )
 
 // Inbox states (#321). pending is a stored, not yet admitted item;
-// dispatched, denied and failed are terminal and pruned after retention.
+// dispatched and denied are terminal and pruned after retention.
 const (
 	InboxPending    = "pending"
 	InboxAdmitted   = "admitted"
 	InboxDenied     = "denied"
 	InboxHeld       = "held"
 	InboxDispatched = "dispatched"
-	InboxFailed     = "failed"
 )
 
 // InboxStates lists every inbox state.
-var InboxStates = []string{InboxPending, InboxAdmitted, InboxDenied, InboxHeld, InboxDispatched, InboxFailed}
+var InboxStates = []string{InboxPending, InboxAdmitted, InboxDenied, InboxHeld, InboxDispatched}
 
 // InboxItem is one ingested webhook delivery or poller find (#318).
 type InboxItem struct {

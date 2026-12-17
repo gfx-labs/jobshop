@@ -115,18 +115,3 @@ func (c *Service) CloseRequestChanges(ctx context.Context, cfg *config.Config, s
 	c.Log.InfoContext(ctx, "changes requested", "step", id, "reopened", target.ID, "run", t.ParentID)
 	return t, nil
 }
-
-// ChangesPrompt is the ticket prompt section for an open change request.
-func ChangesPrompt(t domain.Ticket) string {
-	if t.Kind != domain.KindStep {
-		return ""
-	}
-	f, err := domain.DecodeFields[domain.StepFields](t)
-	if err != nil || f.Changes == nil {
-		return ""
-	}
-	ch := f.Changes
-	return fmt.Sprintf("# Changes requested\n\nStep %s (%s) reviewed your earlier result and requested changes (review round %d of %d). "+
-		"Address every finding below on the same branch or PR, then close this step as usual: %s reviews it again.\n\n%s\n\n",
-		ch.Step, ch.Ticket, ch.Round, ch.Max, ch.Step, ch.Findings)
-}

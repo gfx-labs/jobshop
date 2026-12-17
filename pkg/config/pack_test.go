@@ -305,12 +305,12 @@ func TestCUEPackErrors(t *testing.T) {
 			WriteFiles(t, dir, map[string]string{
 				FileName:             "pack: pack.cue\n",
 				"cue.mod/module.cue": "module: \"city.example/test@v0\"\nlanguage: version: \"v0.17.0\"\ndeps: \"remote.example/packs@v0\": {v: \"v0.1.0\", default: true}\n",
-				pack.CUEFileName:     "package city\n" + tc.pack + "\n",
+				pack.FileName:        "package city\n" + tc.pack + "\n",
 			})
 			_, err := LoadFile(filepath.Join(dir, FileName))
 			require.ErrorContains(t, err, tc.want)
 			assert.True(t, errors.Is(err, pack.ErrPack))
-			assert.Contains(t, err.Error(), pack.CUEFileName)
+			assert.Contains(t, err.Error(), pack.FileName)
 		})
 	}
 }

@@ -17,9 +17,8 @@ const LockSpanThreshold = 10 * time.Millisecond
 
 // Attribute keys for the spans below.
 const (
-	AttrTickStep = attribute.Key("jobshop.tick.step")
-	AttrOutKind  = attribute.Key("jobshop.outbound.kind")
-	AttrLock     = attribute.Key("jobshop.lock")
+	AttrOutKind = attribute.Key("jobshop.outbound.kind")
+	AttrLock    = attribute.Key("jobshop.lock")
 	// AttrLockHolder is who held the lock when a wait for it began (tick,
 	// webhook, event, check); AttrLockHolderTrigger names the trigger
 	// behind an event or check holder. AttrLockWaiter is who waited.
