@@ -147,10 +147,15 @@ func sensitiveHeader(name string) bool {
 }
 
 func (inv *invocation) captureHeaders(name string, args starlark.Tuple, kwargs []starlark.Tuple) {
-	if name != "http.get" && name != "http.post" {
+	index := 1
+	switch name {
+	case "http.get", "http.post":
+	case "http.request":
+		index = 2
+	default:
 		return
 	}
-	headers, ok := Argument(args, kwargs, "headers", 1).(*starlark.Dict)
+	headers, ok := Argument(args, kwargs, "headers", index).(*starlark.Dict)
 	if !ok {
 		return
 	}
@@ -254,7 +259,7 @@ func (inv *invocation) safeError(err error) error {
 // is observed once and whose json() method is rebuilt on replay.
 func responseCapability(name string) bool {
 	switch name {
-	case "http.get", "http.post", "github.get", "github.post", "github.patch", "github.put", "github.delete":
+	case "http.get", "http.post", "http.request", "github.get", "github.post", "github.patch", "github.put", "github.delete":
 		return true
 	}
 	return false

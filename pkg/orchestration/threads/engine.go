@@ -56,9 +56,15 @@ func New(h Host) *Engine { return &Engine{h: h} }
 // LinearSource is the Linear comment source on this engine's host.
 func (e *Engine) LinearSource() LinearSource { return LinearSource{h: e.h} }
 
-// DefaultSource reads GitHub and Linear through the host's API clients.
+// DefaultRegistry returns a provider registry wired with the built-in
+// GitHub and Linear comment sources.
+func (e *Engine) DefaultRegistry() Registry {
+	return Registry{"github": GHSource{h: e.h}, "linear": e.LinearSource()}
+}
+
+// DefaultSource returns the default comment source (GitHub and Linear).
 func (e *Engine) DefaultSource() Source {
-	return Mux{GH: GHSource{h: e.h}, Linear: e.LinearSource()}
+	return e.DefaultRegistry()
 }
 
 // Put records one new comment of th for delivery (the inbox, #442).
@@ -97,8 +103,8 @@ func (e *Engine) Poll(ctx context.Context, src Source, only string, put Put) (wr
 		}
 		last := seen
 		self := ""
-		if th.Linear == "" {
-			self = e.Self(ctx, th.Repo)
+		if th.ProviderName() == "github" {
+			self = e.Self(ctx, th.GitHub().Repo)
 		}
 		ok := true
 		for _, cm := range cs {
@@ -278,15 +284,16 @@ func (e *Engine) Ignored(cm Comment) bool {
 		return true
 	}
 	s := e.h.Config().Subscriptions
+	rich := cm.hasRichIdentity()
 	is := func(l string) bool { return strings.EqualFold(l, cm.Author) }
-	if cm.Linear {
+	if rich {
 		is = func(l string) bool { return e.LinearMatch(l, cm) }
 	}
 	if s != nil && slices.ContainsFunc(s.Ignore, is) {
 		return true
 	}
 	if cm.Bot || strings.HasSuffix(cm.Author, "[bot]") {
-		if cm.Linear {
+		if rich {
 			return s == nil || !slices.ContainsFunc(s.Bots, is)
 		}
 		return s == nil || !slices.Contains(s.Bots, cm.Author)

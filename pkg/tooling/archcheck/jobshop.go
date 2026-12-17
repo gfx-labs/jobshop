@@ -104,10 +104,12 @@ func owners() []Owner {
 		// config
 		{Pkg: "./pkg/config", Target: "stay (service configuration loading and composition)", Family: "config", Child: "-"},
 
-		// integrations (JOB-169): one client per provider, no shared tracker
-		// interface. apicall stays public because automation and cli sit outside
-		// the family and need the token source and the observer.
+		// integrations (JOB-169): one raw client per provider plus the shared
+		// issuetracker contract that orchestration engines program against.
+		// apicall stays public because automation and cli sit outside the
+		// family and need the token source and the observer.
 		{Pkg: "./pkg/integrations/apicall", Target: "stay", Family: "integrations", Child: "-"},
+		{Pkg: "./pkg/integrations/issuetracker", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/github", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/linear", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/identity", Target: "stay", Family: "integrations", Child: "-"},

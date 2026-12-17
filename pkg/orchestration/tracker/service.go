@@ -10,6 +10,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
@@ -62,6 +63,7 @@ type Dependencies struct {
 	RunTriggers    func(context.Context)
 	StartRun       func(context.Context, *config.Config, rpc.RunStartParams, map[string]string) (domain.Ticket, bool, error)
 	FindingTitle   func(context.Context, *config.Config, config.Trigger, triggers.Finding, string, string) (string, error)
+	ExtraTrackers  []issuetracker.Tracker
 }
 
 // Service owns the lifetime of the readers and their caches. Constructing
@@ -69,6 +71,7 @@ type Dependencies struct {
 type Service struct {
 	d        Dependencies
 	clients  apiClients
+	trackers *issuetracker.Registry
 	Activity *activity.Service
 	Linear   *linearsvc.Service
 	Threads  *threads.Engine
@@ -90,5 +93,18 @@ func New(d Dependencies) *Service {
 	s.Linear = linearsvc.New(linearHost{h})
 	s.Threads = threads.New(threadsHost{h})
 	s.Triggers = triggers.New(d.Host)
+	s.trackers = issuetracker.NewRegistry(
+		&linearTracker{s: s},
+		&githubIssueTracker{s: s},
+	)
+	for _, t := range d.ExtraTrackers {
+		s.trackers.Register(t)
+	}
 	return s
 }
+
+// Trackers returns the registry of configured external issue trackers.
+func (s *Service) Trackers() *issuetracker.Registry { return s.trackers }
+
+// RegisterTracker registers or replaces an external issue tracker adapter.
+func (s *Service) RegisterTracker(t issuetracker.Tracker) { s.trackers.Register(t) }

@@ -43,6 +43,9 @@ func LoadPrograms(ctx context.Context, cfg *config.Config, root config.Root) (ma
 	options.ShellEnv = os.Environ()
 	secrets := []string{}
 	options.Limits.Steps = cfg.Automation.MaxSteps
+	if cfg.Automation.HTTP {
+		options.ResolveAuth = hookResolveAuth
+	}
 	if cfg.Automation.GitHub {
 		options.GitHub = hookGitHubClient
 	}

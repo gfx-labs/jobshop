@@ -29,14 +29,24 @@ func (h threadsHost) Login(ctx context.Context, name string, id config.Identity)
 	return h.s.d.Credentials.Login(ctx, name, id)
 }
 
-// ThreadSource is the comment source: the test fake, else gh and Linear.
+// ThreadSource is the comment source: the test fake, else a provider
+// registry with GitHub, Linear, and any extra registered issue trackers.
 func (s *Service) ThreadSource() threads.Source {
 	if s.d.ThreadSource != nil {
 		if src := s.d.ThreadSource(); src != nil {
 			return src
 		}
 	}
-	return s.Threads.DefaultSource()
+	reg := s.Threads.DefaultRegistry()
+	for _, name := range s.trackers.Names() {
+		if _, exists := reg[name]; exists {
+			continue
+		}
+		if tr, ok := s.trackers.Get(name); ok {
+			reg[name] = threads.TrackerSource{Tracker: tr}
+		}
+	}
+	return reg
 }
 
 // PollSubscriptions runs one pass: register new threads, fetch new

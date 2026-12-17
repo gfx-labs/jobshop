@@ -12,6 +12,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
@@ -45,6 +46,7 @@ type Service struct {
 	Clock            clock.Clock
 	Wakes            *workflow.Wakes
 	Commit           string
+	Trackers         *issuetracker.Registry
 
 	Placement     workflow.Placement
 	Intake        func(context.Context, *config.Config, workflow.RunPlan) error

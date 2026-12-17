@@ -346,10 +346,39 @@ func TestReplayRunsUnfinishedRead(t *testing.T) {
 // it still needs reconciling, and the error says why.
 func TestReplayRefusesUnfinishedWrite(t *testing.T) {
 	t.Parallel()
-	for _, capability := range []string{"http.get", "github.post", "shell", "github.graphql"} {
+	for _, capability := range []string{"http.get", "http.request", "github.post", "shell", "github.graphql"} {
 		_, _, ctx, o := unknownCall(t, capability)
 		_, _, err := replayHookCall(ctx, o)
 		require.ErrorContains(t, err, "UNKNOWN", capability)
 		require.ErrorContains(t, observeHookCall(ctx, o), "already observed", capability)
 	}
+}
+
+type resolveAuthHost struct {
+	Host
+	resolve func(context.Context, string) (automation.Credential, error)
+}
+
+func (h resolveAuthHost) ResolveAuth(ctx context.Context, name string) (automation.Credential, error) {
+	return h.resolve(ctx, name)
+}
+
+func TestHookResolveAuth(t *testing.T) {
+	t.Parallel()
+	_, err := hookResolveAuth(t.Context(), "jira")
+	require.ErrorContains(t, err, "no durable invocation")
+
+	want := automation.Credential{
+		Origins: []string{"https://jira.example"},
+		Headers: map[string]string{"Authorization": "Bearer tok"},
+		Secrets: []string{"tok"},
+	}
+	e := New(nil, resolveAuthHost{resolve: func(_ context.Context, name string) (automation.Credential, error) {
+		assert.Equal(t, "jira", name)
+		return want, nil
+	}}, t.TempDir(), time.Now, slog.New(slog.DiscardHandler))
+	ctx := context.WithValue(t.Context(), hookCallContextKey{}, hookCallContext{engine: e, invocation: "inv", attempt: 1})
+	got, err := hookResolveAuth(ctx, "jira")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }

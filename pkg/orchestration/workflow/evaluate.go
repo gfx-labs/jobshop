@@ -128,7 +128,12 @@ func evalCond(ctx context.Context, pass *Pass, w *domain.Wait, cd *domain.WaitCo
 		}
 		return true, fmt.Sprintf("question %s closed (%s)", cd.Question, q.Resolution), nil
 	case domain.WaitLinearState, domain.WaitLinearLabel:
+		if _, ok := pass.src.Trackers.Get("linear"); ok {
+			return evalIssue(ctx, pass, cd)
+		}
 		return evalLinear(ctx, pass, cd)
+	case domain.WaitIssueState, domain.WaitIssueLabel:
+		return evalIssue(ctx, pass, cd)
 	case domain.WaitChecks:
 		if cd.PR == 0 {
 			return evalChecks(ctx, pass, cd, cd.SHA)
@@ -209,6 +214,34 @@ func evalRun(ctx context.Context, pass *Pass, cd *domain.WaitCond) (bool, string
 		return false, "", invalidated{"run " + cd.Run + " was cancelled"}
 	}
 	return r.State == domain.RunDone, "run " + cd.Run + " done", nil
+}
+
+// evalIssue evaluates issue.state, issue.label, and (when a "linear" tracker
+// is registered) linear.state and linear.label against pass.src.Trackers.
+func evalIssue(ctx context.Context, pass *Pass, cd *domain.WaitCond) (bool, string, error) {
+	ref, ok := cd.IssueRef()
+	if !ok {
+		return false, "", fmt.Errorf("%s has no issue ref", cd.Type)
+	}
+	is, err := pass.issue(ctx, ref)
+	if err != nil {
+		return false, "", err
+	}
+	name := ref.String()
+	if cd.Type == domain.WaitIssueState || cd.Type == domain.WaitLinearState {
+		return is.MatchesState(cd.State), fmt.Sprintf("%s is %s", name, is.State), nil
+	}
+	has := is.HasLabel(cd.Label)
+	if cd.Absent {
+		return !has, fmt.Sprintf("%s no longer labeled %s", name, cd.Label), nil
+	}
+	if !has && !is.Open() {
+		if is.State != "" && !strings.EqualFold(is.State, "closed") {
+			return true, fmt.Sprintf("%s closed (%s)", name, is.State), nil
+		}
+		return true, name + " closed", nil
+	}
+	return has, fmt.Sprintf("%s labeled %s", name, cd.Label), nil
 }
 
 // evalLinear: linear.state matches the state name or type

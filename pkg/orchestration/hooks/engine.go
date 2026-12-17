@@ -52,6 +52,10 @@ type Host interface {
 	// LinearClient returns the shared client of the Linear identity
 	// covering team, for the linear built-in.
 	LinearClient(ctx context.Context, team string) (*linear.Client, error)
+	// ResolveAuth resolves a configured identity name into an origin-locked
+	// HTTP credential for scripts that pass auth=<name> when no static
+	// automation credential matches.
+	ResolveAuth(ctx context.Context, name string) (automation.Credential, error)
 	// ReadTickets serves tickets(), runs() and sessions(). owner is the
 	// calling handler's configuration key ("triggers.x", "workflows.x"),
 	// empty for a guard hook, desk command or signal script.

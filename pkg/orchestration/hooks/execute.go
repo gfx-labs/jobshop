@@ -319,6 +319,15 @@ func hookLinearClient(ctx context.Context, team string) (*linear.Client, error) 
 	return trace.engine.host.LinearClient(ctx, team)
 }
 
+// hookResolveAuth resolves an identity-backed HTTP credential for auth= handles.
+func hookResolveAuth(ctx context.Context, name string) (automation.Credential, error) {
+	trace, ok := ctx.Value(hookCallContextKey{}).(hookCallContext)
+	if !ok {
+		return automation.Credential{}, errors.New("capability call has no durable invocation")
+	}
+	return trace.engine.host.ResolveAuth(ctx, name)
+}
+
 // hookNow is time.now() in a callback: when the invocation was accepted,
 // so a resumed attempt sees the same time and tests follow the controller
 // clock.

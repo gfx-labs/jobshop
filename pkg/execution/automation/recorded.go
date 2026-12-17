@@ -11,7 +11,7 @@ import (
 
 func checkCapabilityGrant(name string, options Options) error {
 	switch name {
-	case "http.get", "http.post":
+	case "http.get", "http.post", "http.request":
 		if !options.AllowHTTP {
 			return errors.New("HTTP capability is disabled by host")
 		}
