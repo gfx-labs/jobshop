@@ -50,7 +50,7 @@ func newSessionManager(c *Controller) *sessionmanager.Manager {
 		Scheduler: &c.sched, Outages: &c.outages, KeepWarm: c.keepWarm, SlotEnv: c.slotEnv,
 		PoolCrashed: c.poolCrashed, QuarantinePool: c.quarantinePool, CrashRelease: c.crashRelease,
 		CountClose: c.countClose, StepEvent: c.stepEvent, StepEvents: c.stepEvents, ScaleEvent: c.scaleEvent,
-		Publish: c.events.Publish, RecordCgroupMetrics: c.recordCgroupMetrics, RecordInboxGauges: func(ctx context.Context, cfg *config.Config) { c.tickets().RecordInboxGauges(ctx, cfg) },
+		Publish: c.events.Publish, RecordCgroupMetrics: c.recordCgroupMetrics, RecordInboxGauges: c.recordInboxGauges,
 		AnswerDelivered: c.answerDelivered, RecordAttentionSummary: c.recordAttentionSummary,
 	}
 }

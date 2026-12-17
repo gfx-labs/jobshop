@@ -23,6 +23,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
@@ -30,6 +31,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -89,10 +91,18 @@ type Controller struct {
 	probe   *tickprobe.Probe
 	cgroups sandbox.Cgroups
 	// minter caches identity tokens (#200).
-	minter *identity.Minter
+	minter  *identity.Minter
+	clients apiClients
 	// linearURL is the Linear GraphQL endpoint for identity check; "" is
 	// linear.DefaultAPIURL (tests set a fake).
 	linearURL string
+	// activitySrc and threadSrcOverride let internal tests inject fake sources.
+	activitySrc       activity.Source
+	threadSrcOverride threads.Source
+	upsertMu          sync.Mutex
+	orphanMu          sync.Mutex
+	orphanWarned      map[string]string
+	reconcileAt       time.Time
 	// tickMu serializes supervisor passes: the tick and the event paths
 	// that run part of one (trigger events, a Linear issue webhook). A
 	// pass reads the config once at its start (JOB-104), so reload does
@@ -173,8 +183,8 @@ func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime
 			func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) }, c.pumpSubscriptions,
 			func() { c.waits.Run(c.ctx, c.waitHost(liveGitHubWait{c}, c.threadSrc())) },
 			func() { c.activitySvc().Run(c.ctx, c.activitySource()) },
-			c.pumpDrain, func() { c.tickets().PumpReconcile(c.ctx) }, c.pumpPollers,
-			func() { c.queue().RunPass(c.ctx, c.tickets().IngestPass) }, func() { c.shipper().Run(c.ctx) },
+			c.pumpDrain, func() { c.pumpReconcile(c.ctx) }, c.pumpPollers,
+			func() { c.queue().RunPass(c.ctx, c.ingestPass) }, func() { c.shipper().Run(c.ctx) },
 			func() { c.probe.Monitor(c.ctx) },
 		},
 		StartAdmin:     func(ln net.Listener) { c.start(ln, scope{admin: true, actor: "admin"}) },
@@ -191,7 +201,7 @@ func (c *Controller) tick() {
 		Load:       func() (*config.Config, time.Duration) { lc := c.live.Load(); return lc.cfg, lc.lease },
 		Expire:     func(ctx context.Context) ([]string, error) { return c.store.Expire(ctx, "controller", "", "") },
 		StepEvents: c.stepEvents, ProviderPass: c.providerPass, ProbeOutages: c.probeOutages, RunTriggers: c.runTriggers,
-		PlaceSteps: c.placeSteps, Supervise: c.supervise, RunAutoSteps: c.runAutoSteps, ReportOrphans: c.tickets().ReportOrphans,
+		PlaceSteps: c.placeSteps, Supervise: c.supervise, RunAutoSteps: c.runAutoSteps, ReportOrphans: c.reportOrphans,
 		SweepRuns: c.sweepRuns, KickHooks: c.kickHooks, SweepDerived: c.sweepDerived,
 		SweepEscalationChats: c.sweepEscalationChats, SweepAttentionChats: c.sweepAttentionChats,
 		SweepBatches: c.sweepBatches, SweepLinearAsks: c.sweepLinearAsks, SweepLinearAgentSessions: c.sweepLinearAgentSessions,

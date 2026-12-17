@@ -1,4 +1,4 @@
-package poolservice_test
+package control
 
 import (
 	"encoding/json"
@@ -20,36 +20,79 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	isolation "github.com/gfx-labs/jobshop/pkg/execution/sandbox"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-func loadServiceConfig(t *testing.T, yamlBody string) (*config.Config, string) {
+func TestNoteChangeWakes(t *testing.T) {
+	t.Parallel()
+	newCtrl := func() *Controller {
+		return &Controller{super: sessionmanager.NewSupervisor()}
+	}
+
+	open := domain.Ticket{Kind: domain.KindTask, Status: domain.StatusOpen, Pool: "dev"}
+	for _, tc := range []struct {
+		name string
+		op   string
+		t    domain.Ticket
+		wake bool
+	}{
+		{"create", "create", open, true},
+		{"release", "release", open, true},
+		{"lease expired", "lease_expired", open, true},
+		{"reopen", "reopen", open, true},
+		{"update of open ticket", "update", open, true},
+		{"label", "label_add", open, false},
+		{"claim", "claim", domain.Ticket{Kind: domain.KindTask, Status: domain.StatusInProgress, Pool: "dev"}, false},
+		{"open ticket with no pool", "create", domain.Ticket{Kind: domain.KindTask, Status: domain.StatusOpen}, false},
+		{"session create", "create", domain.Ticket{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: "dev"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCtrl()
+			ch := c.sched.ReadyChan("dev")
+			c.noteChange(store.HistoryEntry{Op: tc.op}, &tc.t)
+			select {
+			case <-ch:
+				assert.True(t, tc.wake, "woke")
+			default:
+				assert.False(t, tc.wake, "did not wake")
+			}
+		})
+	}
+
+	// A close can ready a dependent in any pool.
+	c := newCtrl()
+	other := c.sched.ReadyChan("other")
+	c.noteChange(store.HistoryEntry{Op: "close"}, &domain.Ticket{Kind: domain.KindTask, Status: domain.StatusClosed, Pool: "dev"})
+	select {
+	case <-other:
+	default:
+		t.Fatal("close did not wake other pool")
+	}
+
+	// A message to a pool wakes it.
+	c = newCtrl()
+	ch := c.sched.ReadyChan("dev")
+	c.noteChange(store.HistoryEntry{Op: "create"}, &domain.Ticket{Kind: domain.KindMessage, Fields: []byte(`{"to":"pool:dev"}`)})
+	select {
+	case <-ch:
+	default:
+		t.Fatal("pool message did not wake pool")
+	}
+}
+
+func newSandboxController(t *testing.T, yamlBody string) (*Controller, string) {
 	t.Helper()
 	dir := t.TempDir()
 	testutil.WriteText(t, filepath.Join(dir, config.FileName), yamlBody)
-	cfg, err := config.Load(config.Root{Dir: dir})
-	require.NoError(t, err)
-	return cfg, dir
-}
-
-func newSandboxService(t *testing.T, yamlBody string) (*poolservice.Service, *config.Config, *isolation.Cgroups, string) {
-	t.Helper()
-	cfg, dir := loadServiceConfig(t, yamlBody)
-	log := testutil.DiscardLog()
-	cgroups := &isolation.Cgroups{Log: log}
-	svc := poolservice.New(poolservice.Deps{
-		Root:    config.Root{Dir: dir},
-		Config:  func() *config.Config { return cfg },
-		Log:     log,
-		Cgroups: cgroups,
-	})
-	return svc, cfg, cgroups, dir
+	root := config.Root{Dir: dir}
+	c := fixtureController(t, root, loadConfig(t, root), nil, nil)
+	c.cgroups = isolation.Cgroups{Log: c.log}
+	return c, dir
 }
 
 func TestPoolSandboxOverlay(t *testing.T) {
@@ -59,7 +102,7 @@ func TestPoolSandboxOverlay(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(base, "f"), []byte("agent"), 0o644)
 	testutil.WriteFile(t, filepath.Join(base, "only-base"), []byte("b"), 0o644)
 	testutil.WriteFile(t, filepath.Join(top, "f"), []byte("pool"), 0o644)
-	svc, _, _, dir := newSandboxService(t, `projects:
+	c, dir := newSandboxController(t, `projects:
   js: {}
 agents:
   a: {command: /bin/sh, sandbox: {backend: bubblewrap, overlay: {"~/.agents": {layers: [`+base+`], mode: ro}}}}
@@ -71,7 +114,7 @@ pools:
       ro: [/nix/store, /etc, /run/current-system, /bin, /usr/bin, /lib, /lib64, /usr/lib, /usr/lib64]
       overlay: {"~/.agents": {layers: [`+top+`], mode: tmp}}
 `)
-	s, err := svc.PoolSandbox("g", dir, "/bin/sh", "/tmp", "")
+	s, err := c.poolSandbox("g", dir, "/bin/sh", "/tmp", "")
 	require.NoError(t, err)
 	require.Len(t, s.Overlay, 1)
 	assert.Equal(t, filepath.Join(h, ".agents"), s.Overlay[0].Dst)
@@ -93,13 +136,13 @@ pools:
 	}
 
 	require.NoError(t, os.RemoveAll(top))
-	_, err = svc.PoolSandbox("g", dir, "/bin/sh", "/tmp", "")
+	_, err = c.poolSandbox("g", dir, "/bin/sh", "/tmp", "")
 	require.ErrorContains(t, err, "missing")
 	assert.True(t, host.Permanent(err))
 }
 
 func TestPoolSandboxDNS(t *testing.T) {
-	svc, cfg, _, dir := newSandboxService(t, `projects:
+	c, dir := newSandboxController(t, `projects:
   js: {}
 agents:
   a: {command: /bin/true}
@@ -115,15 +158,15 @@ pools:
       resolv_conf: /etc/hosts
   plain: {agent: a, dir: /tmp, sandbox: {backend: bubblewrap, network: pasta}}
 `)
-	s, err := svc.PoolSandbox("dns", dir, "/bin/true", "/tmp", "")
+	s, err := c.poolSandbox("dns", dir, "/bin/true", "/tmp", "")
 	require.NoError(t, err)
 	require.NotNil(t, s.DNS)
 	assert.Equal(t, "169.254.1.1", s.DNS.Forward)
 	assert.Equal(t, "127.0.0.53", s.DNS.Host)
 	assert.Equal(t, "/etc/hosts", s.ResolvConf)
-	assert.NotEqual(t, isolation.Key(cfg, "dns"), isolation.Key(cfg, "plain"))
+	assert.NotEqual(t, isolation.Key(c.config(), "dns"), isolation.Key(c.config(), "plain"))
 
-	p, err := svc.PoolSandbox("plain", dir, "/bin/true", "/tmp", "")
+	p, err := c.poolSandbox("plain", dir, "/bin/true", "/tmp", "")
 	require.NoError(t, err)
 	assert.Nil(t, p.DNS)
 	assert.Empty(t, p.ResolvConf)
@@ -135,7 +178,7 @@ func TestPoolSandboxGuidance(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(h, ".agents"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(h, ".jcode"), 0o755))
 	testutil.WriteFile(t, filepath.Join(h, ".jcode", "prompt-overlay.md"), []byte("x"), 0o644)
-	svc, cfg, _, dir := newSandboxService(t, `projects:
+	c, dir := newSandboxController(t, `projects:
   js: {}
 agents:
   a: {command: /bin/true, credentials: ["~/.jcode/auth.json"]}
@@ -152,17 +195,17 @@ pools:
   same: {agent: a, dir: /tmp, sandbox: {backend: bubblewrap, rw: ["~/.agents"], guidance: ["~/.agents"]}}
 `)
 	home := t.TempDir()
-	s, err := svc.PoolSandbox("g", dir, "/bin/true", "/tmp", home)
+	s, err := c.poolSandbox("g", dir, "/bin/true", "/tmp", home)
 	require.NoError(t, err)
 	for _, p := range []string{".agents", ".jcode/prompt-overlay.md", ".missing"} {
 		assert.Contains(t, s.RO, sandbox.Mount{Src: filepath.Join(h, p), SkipMissing: true})
 	}
 	assert.Contains(t, s.RW, sandbox.Mount{Src: filepath.Join(home, ".jcode"), Dst: filepath.Join(h, ".jcode")})
-	assert.NotEqual(t, isolation.Key(cfg, "g"), isolation.Key(cfg, "plain"))
+	assert.NotEqual(t, isolation.Key(c.config(), "g"), isolation.Key(c.config(), "plain"))
 
-	_, err = svc.PoolSandbox("creds", dir, "/bin/true", "/tmp", home)
+	_, err = c.poolSandbox("creds", dir, "/bin/true", "/tmp", home)
 	require.ErrorContains(t, err, "credentials")
-	_, err = svc.PoolSandbox("same", dir, "/bin/true", "/tmp", home)
+	_, err = c.poolSandbox("same", dir, "/bin/true", "/tmp", home)
 	require.ErrorContains(t, err, "also an rw path")
 
 	if _, err := exec.LookPath("bwrap"); err != nil {
@@ -182,7 +225,7 @@ pools:
 func TestApplyIsolationNoDelegation(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	svc, _, cgroups, _ := newSandboxService(t, fmt.Sprintf(`projects:
+	c, _ := newSandboxController(t, fmt.Sprintf(`projects:
   js: {}
 agents:
   fake: {command: /bin/false}
@@ -191,30 +234,30 @@ pools:
   limited: {agent: fake, dir: %[1]q, isolation: {limits: {memory: 1G}}}
   mapped: {agent: fake, dir: %[1]q, isolation: {user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: ["0"]}}}
 `, dir))
-	cgroups.Setup = func() isolation.Delegation { return isolation.Delegation{Err: os.ErrPermission} }
+	c.cgroups.Setup = func() isolation.Delegation { return isolation.Delegation{Err: os.ErrPermission} }
 
 	var s host.Spec
-	require.NoError(t, svc.ApplyIsolation(&s, "plain"))
+	require.NoError(t, c.applyIsolation(&s, "plain"))
 	assert.Nil(t, s.User)
 	assert.Nil(t, s.Cgroup)
-	assert.Empty(t, svc.IsolationKey("plain"))
+	assert.Empty(t, c.isolationKey("plain"))
 
-	err := svc.ApplyIsolation(&s, "limited")
+	err := c.applyIsolation(&s, "limited")
 	require.Error(t, err)
 	assert.True(t, host.Permanent(err))
 	assert.Contains(t, err.Error(), "no delegated cgroup")
 
 	s = host.Spec{}
-	require.NoError(t, svc.ApplyIsolation(&s, "mapped"))
+	require.NoError(t, c.applyIsolation(&s, "mapped"))
 	require.NotNil(t, s.User)
 	assert.Equal(t, userns.User{UID: 1000, GID: 1000, MapUID: 100000, MapGID: 100000, Groups: []int{0}}, *s.User)
-	assert.NotEmpty(t, svc.IsolationKey("mapped"))
+	assert.NotEmpty(t, c.isolationKey("mapped"))
 }
 
 func TestPoolCgroupSystemd(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	svc, cfg, cgroups, _ := newSandboxService(t, fmt.Sprintf(`projects:
+	c, _ := newSandboxController(t, fmt.Sprintf(`projects:
   js: {}
 agents:
   fake: {command: /bin/false}
@@ -224,32 +267,34 @@ pools:
 limits:
   cgroup_driver: systemd
 `, dir))
-	cgroups.Setup = func() isolation.Delegation {
+	c.cgroups.Setup = func() isolation.Delegation {
 		t.Fatal("systemd must not touch the delegated cgroup")
 		return isolation.Delegation{}
 	}
-	cgroups.Start(cfg)
+	c.cgroups.Start(c.config())
 
 	var s host.Spec
-	require.NoError(t, svc.ApplyIsolation(&s, "limited"))
+	require.NoError(t, c.applyIsolation(&s, "limited"))
 	require.NotNil(t, s.Cgroup)
 	assert.Equal(t, cgroup.Cgroup{
 		Driver: cgroup.DriverSystemd, Parent: config.DefaultSessionsSlice,
 		CPUMax: "200000 100000", MemoryMax: "1073741824", SwapMax: "0",
 	}, *s.Cgroup)
-	assert.Contains(t, svc.IsolationKey("limited"), "JOBSHOP_ISOLATION_SCOPE="+config.DefaultSessionsSlice)
+	assert.Contains(t, c.isolationKey("limited"), "JOBSHOP_ISOLATION_SCOPE="+config.DefaultSessionsSlice)
 
 	s = host.Spec{}
-	require.NoError(t, svc.ApplyIsolation(&s, "plain"))
+	require.NoError(t, c.applyIsolation(&s, "plain"))
 	assert.Nil(t, s.Cgroup)
-	assert.Empty(t, svc.IsolationKey("plain"))
+	assert.Empty(t, c.isolationKey("plain"))
 
+	cfg := *c.config()
 	cfg.Limits.Cgroup = &config.HostCgroup{}
-	cgroups.Tune(cfg.Limits)
-	require.NoError(t, svc.ApplyIsolation(&s, "plain"))
+	installConfig(t, c, &cfg)
+	c.cgroups.Tune(c.config().Limits)
+	require.NoError(t, c.applyIsolation(&s, "plain"))
 	assert.Equal(t, &cgroup.Cgroup{Driver: cgroup.DriverSystemd, Parent: config.DefaultSessionsSlice}, s.Cgroup)
 
-	spec, ok := svc.PreflightSpec(cfg, "limited")
+	spec, ok := c.preflightSpec(c.config(), "limited")
 	require.True(t, ok)
 	assert.Equal(t, cgroup.DriverSystemd, spec.Cgroup.Driver)
 }
@@ -257,7 +302,7 @@ limits:
 func TestPreflightPerSessionRange(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	cfg, rootDir := loadServiceConfig(t, fmt.Sprintf(`projects:
+	c, _ := newSandboxController(t, fmt.Sprintf(`projects:
   js: {}
 agents:
   fake: {command: /bin/false}
@@ -279,27 +324,20 @@ pools:
   plain: {agent: fake, dir: %[1]q}
 `, dir))
 	subids := []userns.Range{{Start: 100000, Count: 4}}
-	log := testutil.DiscardLog()
-	svc := poolservice.New(poolservice.Deps{
-		Root:    config.Root{Dir: rootDir},
-		Config:  func() *config.Config { return cfg },
-		Log:     log,
-		Cgroups: &isolation.Cgroups{Log: log},
-		Preflight: func(s host.Spec, _ ...host.PreflightOption) (host.PreflightReport, error) {
-			var rep host.PreflightReport
-			if u := s.User; u != nil {
-				err := userns.CheckSpan("uid", "/etc/subuid", u.MapUID, max(u.MapCount, 1), subids)
-				ck := host.PreflightCheck{Name: "user.subuid", OK: err == nil}
-				if err != nil {
-					ck.Reason = err.Error()
-				}
-				rep.Checks = append(rep.Checks, ck)
+	c.opt.Preflight = func(s host.Spec, _ ...host.PreflightOption) (host.PreflightReport, error) {
+		var rep host.PreflightReport
+		if u := s.User; u != nil {
+			err := userns.CheckSpan("uid", "/etc/subuid", u.MapUID, max(u.MapCount, 1), subids)
+			ck := host.PreflightCheck{Name: "user.subuid", OK: err == nil}
+			if err != nil {
+				ck.Reason = err.Error()
 			}
-			return rep, nil
-		},
-	})
+			rep.Checks = append(rep.Checks, ck)
+		}
+		return rep, nil
+	}
 
-	failed := svc.PreflightFailures(t.Context(), cfg)
+	failed := c.preflightFailures(t.Context(), c.config())
 	for _, pool := range []string{"rule-bad", "profile-bad"} {
 		require.Contains(t, failed, pool)
 		assert.Contains(t, failed[pool], "100000..100007")
@@ -312,39 +350,35 @@ pools:
 func TestResourceWaitSignalAndAttention(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st, clk := sqlitetest.Open(t)
-	require.NoError(t, st.SetResources(ctx, domain.ResourceConfig{Caps: map[string]int{"emu": 1}}))
+	c, clk, _ := newIngestController(t, nil)
+	require.NoError(t, c.store.SetResources(ctx, domain.ResourceConfig{Caps: map[string]int{"emu": 1}}))
 
-	run := storetest.CreateRun(t, st, "w", "", nil)
+	run := storetest.CreateRun(t, c.store, "w", "", nil)
 	step := func(title string) domain.Ticket {
-		return storetest.CreateTicket(t, st, store.NewTicket{
+		return mkTicket(t, c, store.NewTicket{
 			Kind: domain.KindStep, Title: title, Pool: "dev", ParentID: run.ID,
 			Fields: json.RawMessage(`{"run":"` + run.ID + `","step":"` + title + `","retries":3,"resources":["emu"]}`),
 		})
 	}
 	a, b := step("a"), step("b")
-	storetest.Claim(t, st, a.ID, "s1")
+	mustClaim(t, c, a.ID, "s1")
 
-	cfg := &config.Config{Attention: config.Attention{ResourceWait: "30m"}}
-	svc := poolservice.New(poolservice.Deps{
-		Config: func() *config.Config { return cfg },
-		Now:    clk.Now,
-		Log:    testutil.DiscardLog(),
-		Store:  st,
-	})
+	cfg := *c.config()
+	cfg.Attention = config.Attention{ResourceWait: "30m"}
+	installConfig(t, c, &cfg)
 
-	found, err := svc.SignalResourceWait(ctx, clk.Now(), 30*time.Minute)
+	found, err := c.signalResourceWait(ctx, clk.now(), 30*time.Minute)
 	require.NoError(t, err)
 	assert.Empty(t, found)
-	items, err := svc.ResourceAttention(ctx, cfg)
+	items, err := c.resourceAttention(ctx, c.config())
 	require.NoError(t, err)
 	assert.Empty(t, items)
 
-	clk.Advance(time.Hour)
-	found, err = svc.SignalResourceWait(ctx, clk.Now(), 30*time.Minute)
+	clk.advance(time.Hour)
+	found, err = c.signalResourceWait(ctx, clk.now(), 30*time.Minute)
 	require.NoError(t, err)
 	assert.Equal(t, []triggers.Finding{{Signal: config.SignalResourceWait, Subject: b.ID, Detail: "waiting on emu, 0 ahead (1/1 held) for 1h0m0s"}}, found)
-	items, err = svc.ResourceAttention(ctx, cfg)
+	items, err = c.resourceAttention(ctx, c.config())
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, rpc.AttentionResource, items[0].Kind)

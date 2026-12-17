@@ -13,12 +13,10 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/poolservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/tracker"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
@@ -29,14 +27,16 @@ import (
 type services struct {
 	chats     lazy[service.Service]
 	hooks     lazy[hookRuntime]
-	tracker   lazy[tracker.Service]
+	activity  lazy[activity.Service]
+	linear    lazy[linearsvc.Service]
+	threads   lazy[threads.Engine]
+	triggers  lazy[triggers.Engine]
 	ingestQ   lazy[queue.Service]
 	compress  lazy[journal.Sweeper]
 	ship      lazy[journal.Shipper]
 	off       lazy[offpass.Calls]
-	pools     lazy[poolservice.Service]
+	slots     lazy[slotprovider.Client]
 	sessions  lazy[sessionmanager.Manager]
-	tickets   lazy[ticketservice.Service]
 	knowledge lazy[knowledgesvc.Service]
 }
 
@@ -51,7 +51,9 @@ func (l *lazy[T]) get(create func() *T) *T {
 }
 
 func (c *Controller) activitySvc() *activity.Service {
-	return c.tracker().Activity
+	return c.services.activity.get(func() *activity.Service {
+		return activity.New(activityHost{c}, c.log, c.root.Dir)
+	})
 }
 
 func (c *Controller) queue() *queue.Service {
@@ -80,7 +82,9 @@ func (c *Controller) shipper() *journal.Shipper {
 }
 
 func (c *Controller) linearSvc() *linearsvc.Service {
-	return c.tracker().Linear
+	return c.services.linear.get(func() *linearsvc.Service {
+		return linearsvc.New(linearHost{c})
+	})
 }
 
 func (c *Controller) offCalls() *offpass.Calls {
@@ -99,16 +103,22 @@ func (c *Controller) offCalls() *offpass.Calls {
 	})
 }
 
-func (c *Controller) poolService() *poolservice.Service {
-	return c.services.pools.get(func() *poolservice.Service { return newPoolService(c) })
+func (c *Controller) slots() *slotprovider.Client {
+	return c.services.slots.get(func() *slotprovider.Client {
+		return slotprovider.New(slotHost{c}, c.log)
+	})
 }
 
 func (c *Controller) threadEngine() *threads.Engine {
-	return c.tracker().Threads
+	return c.services.threads.get(func() *threads.Engine {
+		return threads.New(threadsHost{c})
+	})
 }
 
 func (c *Controller) triggerEngine() *triggers.Engine {
-	return c.tracker().Triggers
+	return c.services.triggers.get(func() *triggers.Engine {
+		return triggers.New(triggerHost{c})
+	})
 }
 
 // liveConfig is the config and the lease parsed from it, swapped as one
@@ -141,7 +151,7 @@ func (c *Controller) reloadWith(ctx context.Context, by string, files []string) 
 	r := runtime.Reloader{
 		Root: c.root, Log: c.log, Now: c.now, Watch: &c.configWatch, Scheduler: &c.sched, Events: c.events,
 		SetResources: c.store.SetResources, Preflight: c.preflightFailures, ForgetTokens: c.minter.Forget,
-		Escalate: c.ensurePoolEscalation, Tune: c.cgroups.Tune, ReportOrphans: c.tickets().ReportOrphans, Trace: c.tracing(),
+		Escalate: c.ensurePoolEscalation, Tune: c.cgroups.Tune, ReportOrphans: c.reportOrphans, Trace: c.tracing(),
 		Swap: func(next runtime.Snapshot) *config.Config {
 			c.hookEngine().Remember(next.Runtime)
 			return c.live.Swap(liveSnapshot(next)).cfg

@@ -76,10 +76,8 @@ func (c *Controller) runService() *runservice.Service {
 	return &runservice.Service{
 		Store: c.store, RunMu: &c.runMu, CommentMu: &c.commentMu,
 		Log: c.log, Clock: c.clk(), Wakes: &c.waits.Wakes, Commit: c.opt.Commit,
-		Placement: resolvePlacement,
-		Intake: func(ctx context.Context, cfg *config.Config, plan workflow.RunPlan) error {
-			return c.tickets().IntakeRun(ctx, cfg, plan)
-		},
+		Placement:    resolvePlacement,
+		Intake:       c.intakeRun,
 		LinearClient: c.linearClientIn, GitHubForRepo: c.githubForRepo,
 		PollerContext:       func(ctx context.Context) context.Context { return c.linearSvc().PollerCtx(ctx) },
 		RunWaits:            c.runWaits,

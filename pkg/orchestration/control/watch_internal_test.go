@@ -265,12 +265,13 @@ func TestConfigWatchRedactRules(t *testing.T) {
 // back into during a pass or an event job (JOB-104, JOB-145). The engine's
 // own code is checked by TestPassConfigInEngine in pkg/orchestration/triggers.
 var passRoots = []string{
-	"tick", "fireTriggerEvent", "signalPoolQuarantined", "signalResourceWait",
+	"tick", "fireTriggerEvent", "fireFinding", "signalPoolQuarantined", "signalResourceWait",
 	"signalIngest", "signalLinearIssues", "waitsOnQuestion", "editsHold", "runTriggers",
 }
 
-// passLoads may read the live config: tick loads it once per pass.
-var passLoads = map[string]bool{"tick": true}
+// passLoads may read the live config: tick loads it once per pass, and
+// hooksFor only resolves the compiled hook runtime matching the pass cfg.
+var passLoads = map[string]bool{"tick": true, "hooksFor": true}
 
 // liveReads are the Controller members that read the live config. Pass
 // code takes the pass's cfg instead, so a reload mid-pass cannot mix two

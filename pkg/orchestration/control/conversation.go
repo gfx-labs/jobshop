@@ -34,8 +34,8 @@ func newConversationService(c *Controller) *service.Service {
 	s := &service.Service{
 		Store: c.store, Root: c.root, Log: c.log, Config: c.config, Now: c.now,
 		Source:       func(cfg *config.Config) attention.Source { return attentionSource{c: c, cfg: cfg} },
-		EditMeta:     c.tickets().EditMeta,
-		SetPackMeta:  c.tickets().SetPackMeta,
+		EditMeta:     c.editMeta,
+		SetPackMeta:  c.setPackMeta,
 		RequireGrant: c.requireGrantWhoami,
 		RedactWrite:  c.redactWhoami,
 		CloseTicket: func(ctx context.Context, cfg *config.Config, w rpc.Whoami, p rpc.CloseParams) (any, error) {
@@ -70,12 +70,10 @@ func newConversationService(c *Controller) *service.Service {
 		},
 		Issues: service.Issues{
 			RefNumber: github.RefNumber, IsNotFound: github.IsNotFound,
-			GitHubWrite: func(ctx context.Context, repo string, ch attention.IssueChange) error {
-				return c.tracker().GitHubWrite(ctx, repo, ch)
-			},
-			ApproveLinear:     func(ctx context.Context, key, body string) error { return c.tracker().ApproveLinear(ctx, key, body) },
-			RejectLinear:      func(ctx context.Context, key, body string) error { return c.tracker().RejectLinear(ctx, key, body) },
-			LinearIntakeState: func(key string) string { return c.tracker().LinearIntakeState(key) },
+			GitHubWrite:       c.githubWrite,
+			ApproveLinear:     c.approveLinear,
+			RejectLinear:      c.rejectLinear,
+			LinearIntakeState: c.linearIntakeState,
 			CountClose:        c.countClose, WakeWaits: c.waits.All,
 		},
 		Reports: service.Reports{
@@ -260,7 +258,7 @@ func (s attentionSource) Subsystems(ctx context.Context) ([]rpc.AttentionItem, e
 	if err != nil {
 		return nil, err
 	}
-	ing, err := s.c.tickets().IngestAttention(ctx, s.cfg)
+	ing, err := s.c.ingestAttention(ctx, s.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +270,7 @@ func (s attentionSource) Stale(ctx context.Context) ([]rpc.AttentionItem, error)
 	if s.decisionsOnly {
 		return nil, nil
 	}
-	return s.c.tickets().StaleAttention(ctx, s.cfg)
+	return s.c.staleAttention(ctx, s.cfg)
 }
 
 func (s attentionSource) Health() attention.Health {

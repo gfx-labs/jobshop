@@ -297,14 +297,24 @@ func (c *Controller) claimHook(ctx context.Context, sc scope, t domain.Ticket) e
 	return forbidden("claim hook %s: %s", a.Decision, a.Reason)
 }
 
+// hooksFor returns the compiled hook runtime for cfg, or an error if a reload
+// has already replaced cfg. It never returns another config's runtime.
+func (c *Controller) hooksFor(cfg *config.Config) (*hooks.Runtime, error) {
+	rt := c.live.Load().runtime
+	if rt.Config != cfg {
+		// A reload landed since cfg was read: its programs may differ.
+		return nil, errors.New("configuration reloaded during the call; retry")
+	}
+	return rt, nil
+}
+
 // callHookSync runs a handler loaded with cfg: a guard hook, a desk command
 // or a signal script. Its arguments go through JSON so the script sees
 // plain dicts and lists; a nil map is an empty dict.
 func (c *Controller) callHookSync(ctx context.Context, cfg *config.Config, name, entry string, timeout time.Duration, args ...any) (automation.Result, error) {
-	rt := c.liveHooks()
-	if rt.Config != cfg {
-		// A reload landed since cfg was read: its programs may differ.
-		return automation.Result{}, errors.New("configuration reloaded during the call; retry")
+	rt, err := c.hooksFor(cfg)
+	if err != nil {
+		return automation.Result{}, err
 	}
 	program := rt.Programs[entry]
 	if program == nil {

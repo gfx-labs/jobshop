@@ -1,4 +1,4 @@
-package tracker
+package control
 
 import (
 	"context"
@@ -8,9 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -51,29 +55,28 @@ func runComments(ctx context.Context, st store.Store, run domain.Ticket) iter.Se
 	}
 }
 
-// NoteExistingPRs comments on implement step the PRs that name its issue.
+// noteExistingPRs comments on implement step the PRs that name its issue.
 // atClaim is true at the claim, which comments even when there are none (so
 // the agent can tell the check ran); at a PR record it comments only when
 // a PR from another session exists.
-func (s *Service) NoteExistingPRs(ctx context.Context, step domain.Ticket, atClaim bool) {
-	st := s.d.Store()
-	run, ref, ok := implementIssue(ctx, st, step)
+func (c *Controller) noteExistingPRs(ctx context.Context, step domain.Ticket, atClaim bool) {
+	run, ref, ok := implementIssue(ctx, c.store, step)
 	if !ok {
 		return
 	}
-	lister, ok := s.ActivitySource().(github.PullLister)
+	lister, ok := c.activitySource().(github.PullLister)
 	if !ok {
-		s.d.Log().DebugContext(ctx, "existing PR check: no PR source", "step", step.ID)
+		c.log.DebugContext(ctx, "existing PR check: no PR source", "step", step.ID)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, existingPRTimeout)
 	defer cancel()
 	pulls, err := lister.ListPulls(ctx, ref.Repo)
 	if err != nil {
-		s.d.Log().WarnContext(ctx, "existing PR check", "step", step.ID, "repo", ref.Repo, "err", err)
+		c.log.WarnContext(ctx, "existing PR check", "step", step.ID, "repo", ref.Repo, "err", err)
 		return
 	}
-	own := runOwnPRs(ctx, st, run)
+	own := runOwnPRs(ctx, c.store, run)
 	var open, merged []github.PullSummary
 	foreignOpen, foreignAny := false, false
 	for _, p := range pulls {
@@ -93,16 +96,16 @@ func (s *Service) NoteExistingPRs(ctx context.Context, step domain.Ticket, atCla
 	if !atClaim && !foreignAny {
 		return
 	}
-	s.d.CommentOnce(ctx, step.ID, existingPRText(ref, own, open, merged, foreignOpen))
+	c.commentOnce(ctx, step.ID, existingPRText(ref, own, open, merged, foreignOpen))
 }
 
-// NotePRRecorded runs the check after body, a comment on step, linked a PR
+// notePRRecorded runs the check after body, a comment on step, linked a PR
 // in the run's repo.
-func (s *Service) NotePRRecorded(ctx context.Context, step domain.Ticket, body string) {
+func (c *Controller) notePRRecorded(ctx context.Context, step domain.Ticket, body string) {
 	if len(github.PRRefs(body)) == 0 {
 		return
 	}
-	s.NoteExistingPRs(ctx, step, false)
+	c.noteExistingPRs(ctx, step, false)
 }
 
 // implementIssue returns the repo and issue of an implement step of a
@@ -210,21 +213,20 @@ func oneLine(s string) string {
 // closes as failed. An unreadable or not yet computed state keeps the
 // rebase and logs a WARN.
 
-// RebaseResolution returns the resolution a rebase close on step gets:
+// rebaseResolution returns the resolution a rebase close on step gets:
 // "failed" when the run's PR has no conflict with its base, else
 // domain.ResolutionRebase. The second value is the comment explaining a
 // change.
-func (s *Service) RebaseResolution(ctx context.Context, step domain.Ticket) (string, string) {
+func (c *Controller) rebaseResolution(ctx context.Context, step domain.Ticket) (string, string) {
 	if step.Kind != domain.KindStep || step.ParentID == "" {
 		return domain.ResolutionRebase, ""
 	}
-	st := s.d.Store()
-	run, err := st.Get(ctx, step.ParentID)
+	run, err := c.store.Get(ctx, step.ParentID)
 	if err != nil {
 		return domain.ResolutionRebase, ""
 	}
 	repo, n := "", 0
-	for t, cs := range runComments(ctx, st, run) {
+	for t, cs := range runComments(ctx, c.store, run) {
 		for _, th := range threads.Implicit(t, cs) {
 			if th.PR {
 				repo, n = th.Repo, th.Number // the last linked PR wins
@@ -234,16 +236,16 @@ func (s *Service) RebaseResolution(ctx context.Context, step domain.Ticket) (str
 	if n == 0 {
 		return domain.ResolutionRebase, ""
 	}
-	src, _ := s.ActivitySource().(github.PullSource)
+	src, _ := c.activitySource().(github.PullSource)
 	if src == nil {
-		s.d.Log().WarnContext(ctx, "rebase check: no PR source", "step", step.ID, "repo", repo, "pr", n)
+		c.log.WarnContext(ctx, "rebase check: no PR source", "step", step.ID, "repo", repo, "pr", n)
 		return domain.ResolutionRebase, ""
 	}
 	pr, err := src.PullRequest(ctx, repo, n)
 	state := strings.ToLower(pr.MergeableState)
 	needs, known := github.NeedsRebase(pr.MergeableState)
 	if err != nil || !known {
-		s.d.Log().WarnContext(ctx, "rebase check: merge state unreadable, accepting rebase", "step", step.ID, "repo", repo, "pr", n, "state", state, "err", err)
+		c.log.WarnContext(ctx, "rebase check: merge state unreadable, accepting rebase", "step", step.ID, "repo", repo, "pr", n, "state", state, "err", err)
 		return domain.ResolutionRebase, ""
 	}
 	if needs {
@@ -259,7 +261,7 @@ func (s *Service) RebaseResolution(ctx context.Context, step domain.Ticket) (str
 
 // checkReverts looks at newly seen merge items and records a correction
 // for each revert of a pr-work PR. Errors only log: the feed goes on.
-func (s *Service) checkReverts(ctx context.Context, src github.PullSource, items []rpc.ActivityItem) {
+func (c *Controller) checkReverts(ctx context.Context, src github.PullSource, items []rpc.ActivityItem) {
 	for _, it := range items {
 		if it.Source != rpc.ActivityGitHub || it.Kind != "merge" || it.Ref == "" {
 			continue
@@ -268,13 +270,13 @@ func (s *Service) checkReverts(ctx context.Context, src github.PullSource, items
 		if err != nil {
 			continue
 		}
-		if err := s.checkRevert(ctx, src, it.Repo, n); err != nil {
-			s.d.Log().WarnContext(ctx, "revert check", "repo", it.Repo, "pr", n, "err", err)
+		if err := c.checkRevert(ctx, src, it.Repo, n); err != nil {
+			c.log.WarnContext(ctx, "revert check", "repo", it.Repo, "pr", n, "err", err)
 		}
 	}
 }
 
-func (s *Service) checkRevert(ctx context.Context, src github.PullSource, repo string, n int) error {
+func (c *Controller) checkRevert(ctx context.Context, src github.PullSource, repo string, n int) error {
 	pr, err := src.PullRequest(ctx, repo, n)
 	if err != nil {
 		return err
@@ -286,13 +288,12 @@ func (s *Service) checkRevert(ctx context.Context, src github.PullSource, repo s
 	if err != nil || orig.Number == 0 {
 		return err
 	}
-	st := s.d.Store()
-	run, ok := prWorkRun(ctx, st, repo, orig.Number)
+	run, ok := prWorkRun(ctx, c.store, repo, orig.Number)
 	if !ok {
 		return nil
 	}
 	key := fmt.Sprintf("revert %s#%d", repo, pr.Number)
-	prior, err := knowledge.ListLearnings(ctx, st, store.LearningFilter{Ticket: run.ID, Kind: domain.LearningCorrection})
+	prior, err := knowledge.ListLearnings(ctx, c.store, store.LearningFilter{Ticket: run.ID, Kind: domain.LearningCorrection})
 	if err != nil {
 		return err
 	}
@@ -311,7 +312,7 @@ func (s *Service) checkRevert(ctx context.Context, src github.PullSource, repo s
 	}
 	summary := fmt.Sprintf("%s: PR #%d%s (run %s) was reverted by PR #%d %s",
 		key, orig.Number, issue, run.ID, pr.Number, pr.HTMLURL)
-	s.d.Record(ctx, domain.LearningCorrection, run, summary, pr.Body)
+	c.record(ctx, domain.LearningCorrection, run, summary, pr.Body)
 	return nil
 }
 
@@ -337,4 +338,124 @@ func prWorkRun(ctx context.Context, st store.Store, repo string, n int) (domain.
 		}
 	}
 	return domain.Ticket{}, false
+}
+
+// approveLinear applies a decision approval on Linear: adds the target label,
+// removes proposed, moves open sub-issues to the intake state, and comments
+// (JOB-17).
+func (c *Controller) approveLinear(ctx context.Context, key, body string) error {
+	cl, err := c.linearClientIn(c.config(), key)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := cl.AddLabel(ctx, key, attention.TargetLabel); err != nil {
+		return err
+	}
+	if err := cl.RemoveLabel(ctx, key, attention.ProposedLabel); err != nil {
+		return err
+	}
+	lc, err := cl.GetContext(ctx, key, false)
+	if err != nil {
+		return err
+	}
+	state := c.linearIntakeState(key)
+	for _, ch := range lc.Children {
+		if !ch.Open() || strings.EqualFold(ch.State.Name, state) {
+			continue
+		}
+		if _, err := cl.SetState(ctx, ch.Identifier, state); err != nil {
+			return fmt.Errorf("move %s to %s: %w", ch.Identifier, state, err)
+		}
+	}
+	return cl.AddComment(ctx, key, body)
+}
+
+// rejectLinear comments on a Linear proposal and moves it to its canceled
+// state.
+func (c *Controller) rejectLinear(ctx context.Context, key, body string) error {
+	cl, err := c.linearClientIn(c.config(), key)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := cl.AddComment(ctx, key, body); err != nil {
+		return err
+	}
+	state, err := cl.CanceledState(ctx, key)
+	if err != nil {
+		return err
+	}
+	_, err = cl.SetState(ctx, key, state)
+	return err
+}
+
+// linearIntakeState returns the configured intake state for issue key's team.
+func (c *Controller) linearIntakeState(key string) string {
+	team, _ := linear.Team(key)
+	return attention.LinearIntakeState(c.config(), team)
+}
+
+// githubWrite calls the GitHub REST API as the identity covering repo, else
+// the host's gh token.
+func (c *Controller) githubWrite(ctx context.Context, repo string, change attention.IssueChange) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	_, err := c.githubOrHost(c.config(), "", repo).Do(ctx, github.Request{
+		Method: change.Method, Path: change.Path, Body: change.Body, Route: "/repos/{repo}",
+	})
+	return err
+}
+
+// pumpPollers runs each ingest.pollers entry (#341) on its interval
+// until the controller stops. It wakes at the shortest interval and polls
+// the pollers that are due, so a config reload takes effect on the next
+// wake without restarting goroutines.
+func (c *Controller) pumpPollers() {
+	last := map[string]time.Time{}
+	for {
+		cfg := c.config()
+		wait := time.Minute
+		now := c.now()
+		for _, pc := range cfg.Ingest.Pollers {
+			every := pc.Interval.Or(config.DefaultPollInterval)
+			wait = min(wait, every)
+			if now.Sub(last[pc.Name]) < every {
+				continue
+			}
+			last[pc.Name] = now
+			c.pollOnce(c.ctx, cfg, pc)
+		}
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-c.after(wait):
+		}
+	}
+}
+
+// pollOnce polls each repo of one poller; a repo's error is logged and
+// does not stop the others.
+func (c *Controller) pollOnce(ctx context.Context, cfg *config.Config, pc config.IngestPoller) {
+	p := &ingest.Poller{
+		Name: pc.Name, Events: pc.EventSet(), Store: c.store, Now: c.now,
+		Client: func(repo string) (*github.Client, error) {
+			return c.githubOrHost(cfg, pc.Identity, repo), nil
+		},
+	}
+	for _, repo := range pc.Repos {
+		res, err := p.Poll(ctx, repo)
+		c.queue().Appended(res.New)
+		if err != nil {
+			if ctx.Err() == nil {
+				c.log.WarnContext(ctx, "ingest poller", "poller", pc.Name, "repo", repo, "err", err)
+			}
+			continue
+		}
+		if res.Fresh > 0 {
+			c.log.InfoContext(ctx, "ingest poller", "poller", pc.Name, "repo", repo, "items", res.Items, "fresh", res.Fresh)
+		}
+	}
 }
