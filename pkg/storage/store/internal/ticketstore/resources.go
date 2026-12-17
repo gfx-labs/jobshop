@@ -2,22 +2,25 @@ package ticketstore
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
 // SetResources replaces the resource capacities and provider names in
 // one transaction.
-func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) error {
+func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) (err error) {
+	defer slow(ctx, "set_resources", "", time.Now(), &err)
 	caps := r.Caps
 	return s.tx(ctx, func(db DBTX) error {
 		if err := setProviders(ctx, db, r.Providers); err != nil {
 			return err
 		}
-		if err := deleteResourceCaps(ctx, db); err != nil {
+		if err := execSQL(ctx, db, deleteResourceCapsSQL); err != nil {
 			return err
 		}
 		for _, name := range slices.Sorted(maps.Keys(caps)) {
@@ -25,7 +28,7 @@ func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) error 
 			if n <= 0 {
 				return fmt.Errorf("%w: resource %s: capacity must be > 0", domain.ErrInvalid, name)
 			}
-			if err := insertResourceCap(ctx, db, name, int64(n)); err != nil {
+			if err := execSQL(ctx, db, insertResourceCapSQL, name, int64(n)); err != nil {
 				return err
 			}
 		}
@@ -35,8 +38,8 @@ func (s *Core) SetResources(ctx context.Context, r domain.ResourceConfig) error 
 
 // Resources reports key use, resource waits and slots (pool's only when
 // pool is set, with its demand).
-func (s *Core) Resources(ctx context.Context, pool string) (domain.ResourceReport, error) {
-	var r domain.ResourceReport
+func (s *Core) Resources(ctx context.Context, pool string) (r domain.ResourceReport, err error) {
+	defer slow(ctx, "resources", "", time.Now(), &err)
 	use, err := s.resourceUse(ctx)
 	if err != nil {
 		return r, err
@@ -58,20 +61,16 @@ func (s *Core) Resources(ctx context.Context, pool string) (domain.ResourceRepor
 
 // resourceUse reports every key held or waited on, with its capacity.
 func (s *Core) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
-	caps, err := resourceCaps(ctx, s.engine.Reader)
-	if err != nil {
-		return nil, err
-	}
 	capOf := map[string]int{}
-	for _, c := range caps {
-		capOf[c.Name] = int(c.Capacity)
-	}
-	use, err := resourceUseRows(ctx, s.engine.Reader)
-	if err != nil {
-		return nil, err
-	}
-	wait, err := resourceWaiting(ctx, s.engine.Reader)
-	if err != nil {
+	if err := eachQuery(ctx, s.engine.Reader, resourceCapsSQL, func(r *sql.Rows) error {
+		var name string
+		var capN int64
+		if err := r.Scan(&name, &capN); err != nil {
+			return err
+		}
+		capOf[name] = int(capN)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	by := map[string]*domain.ResourceUse{}
@@ -87,11 +86,27 @@ func (s *Core) resourceUse(ctx context.Context) ([]domain.ResourceUse, error) {
 		}
 		return u
 	}
-	for _, r := range use {
-		get(r.Rkey).Held = int(r.Held)
+	if err := eachQuery(ctx, s.engine.Reader, resourceUseSQL, func(r *sql.Rows) error {
+		var k string
+		var held int64
+		if err := r.Scan(&k, &held); err != nil {
+			return err
+		}
+		get(k).Held = int(held)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	for _, r := range wait {
-		get(r.Rkey).Waiting = int(r.Waiting)
+	if err := eachQuery(ctx, s.engine.Reader, resourceWaitingSQL, func(r *sql.Rows) error {
+		var k string
+		var waiting int64
+		if err := r.Scan(&k, &waiting); err != nil {
+			return err
+		}
+		get(k).Waiting = int(waiting)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	out := make([]domain.ResourceUse, 0, len(by))
 	for _, k := range slices.Sorted(maps.Keys(by)) {
@@ -113,21 +128,22 @@ func (s *Core) resourceWaits(ctx context.Context, use []domain.ResourceUse) ([]d
 	if len(full) == 0 {
 		return nil, nil
 	}
-	rows, err := resourceWaiters(ctx, s.engine.Reader, NS(s.now()))
-	if err != nil {
-		return nil, err
-	}
 	var out []domain.ResourceWait
 	seen := map[string]bool{}
 	ahead := map[string]int{}
-	for _, r := range rows {
-		u, ok := full[r.Rkey]
-		if !ok || seen[r.ID] {
-			continue
+	err := eachQuery(ctx, s.engine.Reader, resourceWaitersSQL, func(r *sql.Rows) error {
+		var id, rkey string
+		if err := r.Scan(&id, &rkey); err != nil {
+			return err
 		}
-		seen[r.ID] = true
-		out = append(out, domain.ResourceWait{Ticket: r.ID, Key: r.Rkey, Ahead: ahead[r.Rkey], Held: u.Held, Capacity: u.Capacity})
-		ahead[r.Rkey]++
-	}
-	return out, nil
+		u, ok := full[rkey]
+		if !ok || seen[id] {
+			return nil
+		}
+		seen[id] = true
+		out = append(out, domain.ResourceWait{Ticket: id, Key: rkey, Ahead: ahead[rkey], Held: u.Held, Capacity: u.Capacity})
+		ahead[rkey]++
+		return nil
+	}, NS(s.now()))
+	return out, err
 }

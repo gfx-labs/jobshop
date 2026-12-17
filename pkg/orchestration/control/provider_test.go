@@ -71,19 +71,12 @@ exit 0
 	}
 }
 `)
-	cfg := fmt.Sprintf(`pack: pack.cue
-resources:
-  emu:
-    provider: {command: "sh prov.sh", %s}
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
-`, provider, os.Args[0], dir)
-	controltest.WriteConfig(t, root, cfg)
+	newConfig().
+		pack("pack.cue").
+		selfAgent().
+		idlePool("dev", "").
+		with(fmt.Sprintf("resources:\n  emu:\n    provider: {command: \"sh prov.sh\", %s}", provider)).
+		write(t, root)
 	return root
 }
 
@@ -115,43 +108,43 @@ func slotsOf(t *testing.T, admin *rpc.Client) map[string]domain.Slot {
 func TestProviderSlots(t *testing.T) {
 	t.Parallel()
 	root := slotRoot(t)
-	clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	admin, _ := startAuto(t, root, clk)
+	c := controltest.StartWith(t, root)
+	admin := c.Admin
 
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "device", Vars: map[string]string{"issue": "1"}})
-	pass(t, root.Dir, 2)
+	c.Pass(2)
 	assert.Equal(t, domain.StatusOpen, showRun(t, admin, r.Run.ID).Steps[0].Status, "no slot yet")
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return strings.Contains(providerCalls(t, root), "demand  emu")
 	}, "demand sent")
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceAdd,
 		rpc.SlotParams{Resource: "emu", Slot: "e1", Env: map[string]string{"ANDROID_SERIAL": "emulator-5554"}}, nil))
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return showRun(t, admin, r.Run.ID).Steps[0].Status == domain.StatusClosed
 	}, "step ran on the slot")
 	sf := stepFields(t, showRun(t, admin, r.Run.ID).Steps[0])
 	assert.JSONEq(t, `{"serial":"emulator-5554","slot":"e1"}`, sf.Output, "slot env injected")
 
-	passUntilWall(t, root, func() bool { return slotsOf(t, admin)["e1"].State == domain.SlotReady }, "slot reset")
+	c.PassUntil(func() bool { return slotsOf(t, admin)["e1"].State == domain.SlotReady }, "slot reset")
 	assert.Equal(t, 1, strings.Count(providerCalls(t, root), "reset e1 emu"), "reset once")
 
 	// A failed reset: the slot is gone.
 	writeMarker(t, root, "failreset")
 	r2 := startRun(t, admin, rpc.RunStartParams{Workflow: "device", Vars: map[string]string{"issue": "2"}})
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return showRun(t, admin, r2.Run.ID).Steps[0].Status == domain.StatusClosed
 	}, "second step ran")
-	passUntilWall(t, root, func() bool { return slotsOf(t, admin)["e1"].State == domain.SlotGone }, "failed reset: gone")
+	c.PassUntil(func() bool { return slotsOf(t, admin)["e1"].State == domain.SlotGone }, "failed reset: gone")
 	require.NoError(t, os.Remove(filepath.Join(root.Dir, "failreset")))
 
 	// Idle release: a ready slot idle past idle_release with nothing
 	// waiting is offered back to the provider.
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceAdd, rpc.SlotParams{Resource: "emu", Slot: "e1"}, nil))
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	assert.NotContains(t, providerCalls(t, root), "remove e1")
-	clk.Advance(11 * time.Minute)
-	passUntilWall(t, root, func() bool { return strings.Contains(providerCalls(t, root), "remove e1 emu") }, "idle remove asked")
+	c.Clock.Advance(11 * time.Minute)
+	c.PassUntil(func() bool { return strings.Contains(providerCalls(t, root), "remove e1 emu") }, "idle remove asked")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceRemove, rpc.SlotParams{Resource: "emu", Slot: "e1"}, nil))
 	assert.NotContains(t, slotsOf(t, admin), "e1")
 }
@@ -163,27 +156,27 @@ func TestProviderSlots(t *testing.T) {
 func TestProviderSlotHealth(t *testing.T) {
 	t.Parallel()
 	root := slotRootWith(t, "health_every: 5m")
-	clk := clock.NewFake(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC))
-	admin, _ := startAuto(t, root, clk)
+	c := controltest.StartWith(t, root, controltest.WithClock(clock.NewFake(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC))))
+	admin := c.Admin
 	for _, id := range []string{"e1", "e2"} {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceAdd, rpc.SlotParams{Resource: "emu", Slot: id}, nil))
 	}
 	writeMarker(t, root, "failhealth-e1")
-	pass(t, root.Dir, 2)
+	c.Pass(2)
 	assert.NotContains(t, providerCalls(t, root), "health", "not idle long enough")
 
-	clk.Advance(6 * time.Minute)
-	passUntilWall(t, root, func() bool {
+	c.Clock.Advance(6 * time.Minute)
+	c.PassUntil(func() bool {
 		s := slotsOf(t, admin)
 		return s["e1"].State == domain.SlotGone && strings.Contains(providerCalls(t, root), "health e2 emu")
 	}, "failed health check: e1 gone")
 	assert.Equal(t, domain.SlotReady, slotsOf(t, admin)["e2"].State)
-	pass(t, root.Dir, 2)
+	c.Pass(2)
 	assert.Equal(t, 1, strings.Count(providerCalls(t, root), "health e2 emu"), "checked once per health_every")
 	assert.Equal(t, 1, strings.Count(providerCalls(t, root), "health e1 emu"), "a gone slot is not checked")
 
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "device", Vars: map[string]string{"issue": "1"}})
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return showRun(t, admin, r.Run.ID).Steps[0].Status == domain.StatusClosed
 	}, "step ran on the healthy slot")
 	assert.JSONEq(t, `{"serial":"","slot":"e2"}`, stepFields(t, showRun(t, admin, r.Run.ID).Steps[0]).Output)
@@ -192,11 +185,11 @@ func TestProviderSlotHealth(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(root.Dir, "failhealth-e1")))
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceAdd, rpc.SlotParams{Resource: "emu", Slot: "e1"}, nil))
 	assert.Equal(t, domain.SlotReady, slotsOf(t, admin)["e1"].State)
-	clk.Advance(6 * time.Minute)
-	passUntilWall(t, root, func() bool {
+	c.Clock.Advance(6 * time.Minute)
+	c.PassUntil(func() bool {
 		return strings.Count(providerCalls(t, root), "health e1 emu") == 2
 	}, "re-added slot checked")
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	assert.Equal(t, domain.SlotReady, slotsOf(t, admin)["e1"].State, "passing check keeps it")
 }
 
@@ -205,7 +198,7 @@ func TestProviderSlotHealth(t *testing.T) {
 func TestProviderSlotUnhealthy(t *testing.T) {
 	t.Parallel()
 	root := slotRoot(t)
-	admin, _ := startAuto(t, root, clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)))
+	admin := controltest.StartWith(t, root).Admin
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodResourceAdd, rpc.SlotParams{Resource: "emu", Slot: "e1"}, nil))
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "agent", Vars: map[string]string{"issue": "1"}})
 	id := r.Steps[0].ID

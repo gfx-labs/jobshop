@@ -129,18 +129,11 @@ func owners() []Owner {
 
 		// conversation
 		{Pkg: "./pkg/conversation", Target: "stay (managed chat rules, escalation chat policy, message envelope, attachments)", Family: "conversation", Child: "JOB-171"},
-		{Pkg: "./pkg/conversation/service", Target: "conversation/service", Family: "conversation", Child: "-"},
 		{Pkg: "./pkg/conversation/attention", Target: "stay (attention projection and item choices, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 		{Pkg: "./pkg/conversation/question", Target: "stay (question ticket content, a leaf of conversation)", Family: "conversation", Child: "JOB-171"},
 
 		// orchestration
 		{Pkg: "./pkg/orchestration/knowledgesvc", Target: "orchestration/knowledgesvc", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/poolservice", Target: "orchestration/poolservice", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/runservice", Target: "orchestration/runservice", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/runtime", Target: "orchestration/runtime", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/sessionmanager", Target: "orchestration/sessionmanager", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/ticketservice", Target: "orchestration/ticketservice", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/tracker", Target: "orchestration/tracker", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control/controltest", Target: "stay", Family: "orchestration", Child: "-", Harness: true},
 		{Pkg: "./pkg/orchestration/activity", Target: "stay", Family: "orchestration", Child: "-"},
@@ -153,7 +146,6 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/stepexec", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/threads", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/triggers", Target: "stay", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/sessionrun", Target: "orchestration/sessionrun", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/eventstream", Target: "orchestration/eventstream", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ticketview", Target: "orchestration/ticketview", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/tickprobe", Target: "orchestration/tickprobe", Family: "orchestration", Child: "#1454"},

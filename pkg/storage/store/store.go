@@ -455,6 +455,12 @@ type WriteKey struct {
 	Scoped string `json:"scoped,omitempty"`
 }
 
+// SlowCall is how long a store call must take before it adds a child span
+// under the recording span in ctx. Most calls take microseconds and run
+// thousands of times a tick; the slow ones are what a trace needs to show
+// (JOB-105).
+const SlowCall = 50 * time.Millisecond
+
 type stepKey struct{}
 
 // WithStep returns ctx labeled with the supervisor step that makes the

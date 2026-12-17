@@ -59,24 +59,26 @@ func (c sessionConfigCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodSessionConfig, p, nil)
 }
 
-type sessionCordonCmd struct {
-	ID string `arg:"" help:"Session id."`
-}
+type sessionCordonCmd rpc.SessionCordonParams
 
 func (c sessionCordonCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID}, nil)
+	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams(c), nil)
 }
 
-type sessionUncordonCmd sessionCordonCmd
+type sessionUncordonCmd rpc.SessionCordonParams
 
 func (c sessionUncordonCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID, Uncordon: true}, nil)
+	p := rpc.SessionCordonParams(c)
+	p.Uncordon = true
+	return g.call(rpc.MethodSessionCordon, p, nil)
 }
 
-type sessionDrainCmd sessionCordonCmd
+type sessionDrainCmd rpc.SessionCordonParams
 
 func (c sessionDrainCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodSessionCordon, rpc.SessionCordonParams{ID: c.ID, Drain: true}, nil)
+	p := rpc.SessionCordonParams(c)
+	p.Drain = true
+	return g.call(rpc.MethodSessionCordon, p, nil)
 }
 
 type sessionCloseCmd rpc.SessionCloseParams
@@ -93,15 +95,10 @@ type sessionPromptCmd struct {
 }
 
 func (c sessionPromptCmd) Run(g *Globals) error {
-	if c.JSON {
-		return g.call(rpc.MethodSessionPrompt, c.SessionPromptParams, nil)
-	}
-	var res rpc.SessionPromptResult
-	if err := g.call(rpc.MethodSessionPrompt, c.SessionPromptParams, &res); err != nil {
+	return callOrPrint(g, rpc.MethodSessionPrompt, c.SessionPromptParams, c.JSON, func(res rpc.SessionPromptResult) error {
+		_, err := fmt.Print(res.Text)
 		return err
-	}
-	_, err := fmt.Print(res.Text)
-	return err
+	})
 }
 
 // sessionSandboxCmd prints the mounts and bwrap argv the session's next
@@ -112,55 +109,50 @@ type sessionSandboxCmd struct {
 }
 
 func (c sessionSandboxCmd) Run(g *Globals) error {
-	if c.JSON {
-		return g.call(rpc.MethodSessionSandbox, c.SessionSandboxParams, nil)
-	}
-	var res rpc.SessionSandboxResult
-	if err := g.call(rpc.MethodSessionSandbox, c.SessionSandboxParams, &res); err != nil {
-		return err
-	}
-	if u := res.User; u != nil {
-		slot := ""
-		if res.Slot != nil {
-			slot = fmt.Sprintf(" (per-session slot %d)", *res.Slot)
+	return callOrPrint(g, rpc.MethodSessionSandbox, c.SessionSandboxParams, c.JSON, func(res rpc.SessionSandboxResult) error {
+		if u := res.User; u != nil {
+			slot := ""
+			if res.Slot != nil {
+				slot = fmt.Sprintf(" (per-session slot %d)", *res.Slot)
+			}
+			fmt.Printf("user uid %d gid %d mapped to %d:%d%s, groups %v\n", u.UID, u.GID, u.MapUID, u.MapGID, slot, u.Groups)
 		}
-		fmt.Printf("user uid %d gid %d mapped to %d:%d%s, groups %v\n", u.UID, u.GID, u.MapUID, u.MapGID, slot, u.Groups)
-	}
-	if cg := res.Cgroup; cg != nil {
-		fmt.Printf("cgroup %s: cpu.max %q memory.max %q memory.high %q swap.max %q pids.max %d\n",
-			res.CgroupPath, cg.CPUMax, cg.MemoryMax, cg.MemoryHigh, cg.SwapMax, cg.PidsMax)
-	}
-	if res.Sandbox == nil {
-		fmt.Printf("session %s (pool %s): not sandboxed\n", res.Session, res.Pool)
+		if cg := res.Cgroup; cg != nil {
+			fmt.Printf("cgroup %s: cpu.max %q memory.max %q memory.high %q swap.max %q pids.max %d\n",
+				res.CgroupPath, cg.CPUMax, cg.MemoryMax, cg.MemoryHigh, cg.SwapMax, cg.PidsMax)
+		}
+		if res.Sandbox == nil {
+			fmt.Printf("session %s (pool %s): not sandboxed\n", res.Session, res.Pool)
+			if res.Error != "" {
+				fmt.Println("error:", res.Error)
+			}
+			return nil
+		}
+		s := res.Sandbox
+		fmt.Printf("session %s (pool %s): %s, network %s\n", res.Session, res.Pool, s.Backend, cmp.Or(s.Network, "host"))
+		if len(s.Deny) > 0 {
+			fmt.Println("deny", strings.Join(s.Deny, " "))
+		}
+		for _, m := range s.RO {
+			fmt.Println("ro  ", m.Src)
+		}
+		for _, m := range s.RW {
+			fmt.Println("rw  ", m.Src)
+		}
+		for _, o := range s.Overlay {
+			fmt.Printf("overlay %s (%s): %s\n", o.Dst, cmp.Or(o.Mode, "ro"), strings.Join(o.Layers, " "))
+		}
+		for _, h := range s.Hide {
+			fmt.Println("hide", h)
+		}
+		fmt.Println("env ", strings.Join(s.EnvKeep, " "))
 		if res.Error != "" {
 			fmt.Println("error:", res.Error)
+			return nil
 		}
+		fmt.Println("argv:", strings.Join(res.Argv, " "))
 		return nil
-	}
-	s := res.Sandbox
-	fmt.Printf("session %s (pool %s): %s, network %s\n", res.Session, res.Pool, s.Backend, cmp.Or(s.Network, "host"))
-	if len(s.Deny) > 0 {
-		fmt.Println("deny", strings.Join(s.Deny, " "))
-	}
-	for _, m := range s.RO {
-		fmt.Println("ro  ", m.Src)
-	}
-	for _, m := range s.RW {
-		fmt.Println("rw  ", m.Src)
-	}
-	for _, o := range s.Overlay {
-		fmt.Printf("overlay %s (%s): %s\n", o.Dst, cmp.Or(o.Mode, "ro"), strings.Join(o.Layers, " "))
-	}
-	for _, h := range s.Hide {
-		fmt.Println("hide", h)
-	}
-	fmt.Println("env ", strings.Join(s.EnvKeep, " "))
-	if res.Error != "" {
-		fmt.Println("error:", res.Error)
-		return nil
-	}
-	fmt.Println("argv:", strings.Join(res.Argv, " "))
-	return nil
+	})
 }
 
 type sessionAttachCmd struct {
@@ -255,13 +247,9 @@ var stdin io.Reader = os.Stdin
 // Each stdin line is a session.send; "!text" interrupts the running turn.
 // EOF or Ctrl-C detaches; the session keeps running.
 func (c sessionAttachCmd) runRW(g *Globals) error {
-	sock := g.Socket
-	if sock == "" {
-		r, err := g.root()
-		if err != nil {
-			return err
-		}
-		sock = r.AdminSocket()
+	sock, err := g.socketPath()
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

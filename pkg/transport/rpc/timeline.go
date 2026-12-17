@@ -233,10 +233,6 @@ type HolderInfo struct {
 	Alive       bool   `json:"alive,omitempty"`
 	// HostLost: the session was driven by the controller and its host is
 	// gone (JOB-184). False for an external session, which has no host.
-	HostLost   bool       `json:"host_lost,omitempty"`
-	Busy       bool       `json:"busy,omitempty"`
-	Tool       string     `json:"tool,omitempty"`
-	ToolTarget string     `json:"tool_target,omitempty"`
-	ToolIntent string     `json:"tool_intent,omitempty"`
-	Agent      *AgentInfo `json:"agent,omitempty"`
+	HostLost bool `json:"host_lost,omitempty"`
+	SessionActivity
 }

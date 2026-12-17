@@ -3,7 +3,6 @@ package triggers
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,59 +12,23 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
-
-// listSpy records the filter of every List.
-type listSpy struct {
-	store.Store
-	lists []store.Filter
-}
-
-func (l *listSpy) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	l.lists = append(l.lists, f)
-	return l.Store.List(ctx, f)
-}
-
-type spyHost struct {
-	Host
-	s store.Store
-}
-
-func (h spyHost) Store() store.Store { return h.s }
-
-func mkRun(t *testing.T, s store.Store, workflow string) domain.Ticket {
-	t.Helper()
-	f, err := json.Marshal(domain.RunFields{Workflow: workflow, State: domain.RunRunning})
-	require.NoError(t, err)
-	r, err := store.Create(t.Context(), s, "admin", store.NewTicket{Project: "js", Kind: domain.KindRun, Title: workflow, Fields: f})
-	require.NoError(t, err)
-	return r
-}
 
 // TestWorkflowTickets (#1299): the store filters runs by workflow, so a
 // pass reads only the trigger's own runs, however many other runs exist.
 func TestWorkflowTickets(t *testing.T) {
 	t.Parallel()
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st, _ := sqlitetest.Open(t)
 
-	own := mkRun(t, st, "scan-fix")
-	other := mkRun(t, st, "pr-work")
-	sf, err := json.Marshal(domain.StepFields{Run: own.ID, Step: "fix"})
-	require.NoError(t, err)
-	step, err := store.Create(t.Context(), st, "admin", store.NewTicket{Project: "js", Kind: domain.KindStep, Title: "fix", ParentID: own.ID, Fields: sf})
-	require.NoError(t, err)
-	osf, err := json.Marshal(domain.StepFields{Run: other.ID, Step: "implement"})
-	require.NoError(t, err)
-	otherStep, err := store.Create(t.Context(), st, "admin", store.NewTicket{Project: "js", Kind: domain.KindStep, Title: "implement", ParentID: other.ID, Fields: osf})
-	require.NoError(t, err)
+	own := storetest.CreateRun(t, st, "scan-fix", "", nil)
+	other := storetest.CreateRun(t, st, "pr-work", "", nil)
+	step := storetest.CreateStep(t, st, own.ID, "fix", "", 0)
+	otherStep := storetest.CreateStep(t, st, other.ID, "implement", "", 0)
 
 	spy := &listSpy{Store: st}
-	e := New(spyHost{s: spy})
+	e := New(&stubHost{st: spy})
 	o, err := e.workflowTickets(t.Context(), &scanReads{s: spy}, "scan-fix")
 	require.NoError(t, err)
 
@@ -93,18 +56,6 @@ func TestWorkflowTickets(t *testing.T) {
 	assert.Empty(t, spy.lists)
 }
 
-// detectHost is a Host with the few methods Detect reaches for the
-// store-only signals.
-type detectHost struct {
-	Host
-	s   store.Store
-	now time.Time
-}
-
-func (h detectHost) Store() store.Store                                  { return h.s }
-func (h detectHost) Now() time.Time                                      { return h.now }
-func (h detectHost) WaitsOnQuestion(context.Context, domain.Ticket) bool { return false }
-
 // TestDetectSharesReads (#1404): step_idle and needs_human reuse the steps
 // and the needs-human list that the own-workflow filter already read in
 // the same Detect. Counts List calls with 6 own runs, 4 other runs and
@@ -112,30 +63,25 @@ func (h detectHost) WaitsOnQuestion(context.Context, domain.Ticket) bool { retur
 // needs_human, 10 step lists (own runs read once), 1 needs-human list.
 func TestDetectSharesReads(t *testing.T) {
 	t.Parallel()
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st, clk := sqlitetest.Open(t)
 
 	mk := func(workflow string, n int) {
 		for range n {
-			r := mkRun(t, st, workflow)
+			r := storetest.CreateRun(t, st, workflow, "", nil)
 			for i, name := range []string{"a", "b"} {
-				sf, err := json.Marshal(domain.StepFields{Run: r.ID, Step: name, Index: i})
-				require.NoError(t, err)
-				_, err = store.Create(t.Context(), st, "admin", store.NewTicket{Project: "js", Kind: domain.KindStep, Title: name, ParentID: r.ID, Fields: sf})
-				require.NoError(t, err)
+				storetest.CreateStep(t, st, r.ID, name, "", i)
 			}
 		}
 	}
 	mk("scan-fix", 6)
 	mk("pr-work", 4)
 	for range 3 {
-		_, err := store.Create(t.Context(), st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "stuck", Labels: []string{NeedsHumanLabel}})
-		require.NoError(t, err)
+		storetest.CreateTicket(t, st, store.NewTicket{Title: "stuck", Labels: []string{NeedsHumanLabel}})
 	}
+	clk.Advance(time.Second)
 
 	spy := &listSpy{Store: st}
-	e := New(detectHost{s: spy, now: time.Now()})
+	e := New(&stubHost{st: spy, clk: clk})
 	tr := config.Trigger{
 		Run:  &config.TriggerRun{Workflow: "scan-fix"},
 		When: config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalStepIdle}, {Signal: config.SignalNeedsHuman}}},
@@ -166,38 +112,29 @@ func TestDetectSharesReads(t *testing.T) {
 // still open, so that finding is held and the other four fire.
 func TestEvalScanSharesEscalationList(t *testing.T) {
 	t.Parallel()
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st, clk := sqlitetest.Open(t)
 	ctx := t.Context()
 
 	var subjects []domain.Ticket
 	for range 5 {
-		s, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "stuck", Labels: []string{NeedsHumanLabel}})
-		require.NoError(t, err)
-		subjects = append(subjects, s)
+		subjects = append(subjects, storetest.CreateTicket(t, st, store.NewTicket{Title: "stuck", Labels: []string{NeedsHumanLabel}}))
 	}
 	for i, s := range subjects[:4] {
 		meta, err := json.Marshal(map[string]map[string]string{Pack: {FindingMetaKey: config.SignalNeedsHuman + ":" + s.ID, "name": "other"}})
 		require.NoError(t, err)
-		rf, err := json.Marshal(domain.RunFields{Workflow: "scan-fix", State: domain.RunRunning})
-		require.NoError(t, err)
-		r, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "old", Meta: meta, Fields: rf})
-		require.NoError(t, err)
-		_, err = store.Close(ctx, st, "admin", r.ID, nil, "done")
-		require.NoError(t, err)
+		r := storetest.CreateRun(t, st, "scan-fix", "", meta)
+		storetest.Close(t, st, r.ID, "done")
 		em, err := json.Marshal(map[string]map[string]string{runPack: {"id": r.ID}})
 		require.NoError(t, err)
-		esc, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "esc", Labels: []string{NeedsHumanLabel}, Meta: em})
-		require.NoError(t, err)
+		esc := storetest.CreateTicket(t, st, store.NewTicket{Title: "esc", Labels: []string{NeedsHumanLabel}, Meta: em})
 		if i < 3 {
-			_, err = store.Close(ctx, st, "admin", esc.ID, nil, "done")
-			require.NoError(t, err)
+			storetest.Close(t, st, esc.ID, "done")
 		}
 	}
+	clk.Advance(time.Second)
 
 	spy := &listSpy{Store: st}
-	e := New(detectHost{s: spy, now: time.Now()})
+	e := New(&stubHost{st: spy, clk: clk})
 	tr := config.Trigger{
 		Run:     &config.TriggerRun{Workflow: "scan-fix"},
 		MaxOpen: 10,
@@ -235,32 +172,27 @@ func (g *getSpy) Get(ctx context.Context, id string) (domain.Ticket, error) {
 // one of another workflow's closed runs does not. Each run is read once.
 func TestWorkflowTicketsClosedRuns(t *testing.T) {
 	t.Parallel()
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st, _ := sqlitetest.Open(t)
 	ctx := t.Context()
 
 	closedRun := func(workflow string) domain.Ticket {
-		r := mkRun(t, st, workflow)
-		_, err := store.Close(ctx, st, "admin", r.ID, nil, "done")
-		require.NoError(t, err)
+		r := storetest.CreateRun(t, st, workflow, "", nil)
+		storetest.Close(t, st, r.ID, "done")
 		return r
 	}
 	escalation := func(run string) domain.Ticket {
 		em, err := json.Marshal(map[string]map[string]string{runPack: {"id": run}})
 		require.NoError(t, err)
-		esc, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindTask, Title: "esc", Labels: []string{NeedsHumanLabel}, Meta: em})
-		require.NoError(t, err)
-		return esc
+		return storetest.CreateTicket(t, st, store.NewTicket{Title: "esc", Labels: []string{NeedsHumanLabel}, Meta: em})
 	}
 	ownClosed, otherClosed := closedRun("scan-fix"), closedRun("pr-work")
-	ownOpen := mkRun(t, st, "scan-fix")
+	ownOpen := storetest.CreateRun(t, st, "scan-fix", "", nil)
 	ownEsc, otherEsc, openEsc := escalation(ownClosed.ID), escalation(otherClosed.ID), escalation(ownOpen.ID)
 	gone := escalation("js-nosuchrun")
 	second := escalation(ownClosed.ID)
 
 	spy := &getSpy{listSpy: listSpy{Store: st}}
-	e := New(spyHost{s: spy})
+	e := New(&stubHost{st: spy})
 	o, err := e.workflowTickets(ctx, &scanReads{s: spy}, "scan-fix")
 	require.NoError(t, err)
 
@@ -283,26 +215,20 @@ func TestWorkflowTicketsClosedRuns(t *testing.T) {
 // open runs, and the read for it does not return its closed ones.
 func TestEvalScanCountsOpenRunsOnly(t *testing.T) {
 	t.Parallel()
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st, clk := sqlitetest.Open(t)
 	ctx := t.Context()
 
 	meta, err := json.Marshal(map[string]map[string]string{Pack: {"name": "scan"}})
 	require.NoError(t, err)
-	rf, err := json.Marshal(domain.RunFields{Workflow: "scan-fix", State: domain.RunRunning})
-	require.NoError(t, err)
 	for i := range 4 {
-		r, err := store.Create(ctx, st, "admin", store.NewTicket{Project: "js", Kind: domain.KindRun, Title: "r", Meta: meta, Fields: rf})
-		require.NoError(t, err)
+		r := storetest.CreateRun(t, st, "scan-fix", "", meta)
 		if i < 3 {
-			_, err = store.Close(ctx, st, "admin", r.ID, nil, "done")
-			require.NoError(t, err)
+			storetest.Close(t, st, r.ID, "done")
 		}
 	}
 
 	spy := &listSpy{Store: st}
-	e := New(detectHost{s: spy, now: time.Now()})
+	e := New(&stubHost{st: spy, clk: clk})
 	tr := config.Trigger{
 		Run:     &config.TriggerRun{Workflow: "scan-fix"},
 		MaxOpen: 1,
@@ -317,44 +243,38 @@ func TestEvalScanCountsOpenRunsOnly(t *testing.T) {
 	assert.Equal(t, store.NoLimit, spy.lists[0].Limit)
 }
 
-// linearScanHost replays a cached Linear signal without a network call.
-type linearScanHost struct {
-	detectHost
-	findings  []Finding
-	signalErr error
-}
-
-func (h linearScanHost) LinearIssues(context.Context, *config.Config, config.ScanSignal) ([]Finding, error) {
-	return h.findings, h.signalErr
-}
-
 func TestDetectDefersWorkflowReads(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	own := mkRun(t, st, "scan-fix")
+	st, clk := sqlitetest.Open(t)
+	own := storetest.CreateRun(t, st, "scan-fix", "", nil)
 	tr := config.Trigger{
 		Run:  &config.TriggerRun{Workflow: "scan-fix"},
 		When: config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalLinearIssueNoRun}}},
 	}
 	spy := &listSpy{Store: st}
-	h := &linearScanHost{detectHost: detectHost{s: spy, now: time.Now()}}
-	e := New(h)
-	h.findings = nil
+	var findings []Finding
+	var signalErr error
+	e := New(&stubHost{
+		st:  spy,
+		clk: clk,
+		linearFound: func(context.Context, *config.Config, config.ScanSignal) ([]Finding, error) {
+			return findings, signalErr
+		},
+	})
+	findings = nil
 	found, err := e.Detect(ctx, &config.Config{}, tr, nil)
 	require.NoError(t, err)
 	require.Empty(t, found)
 	require.Empty(t, spy.lists)
 
-	h.signalErr = ErrCheckPending
+	signalErr = ErrCheckPending
 	_, err = e.Detect(ctx, &config.Config{}, tr, nil)
 	require.ErrorIs(t, err, ErrCheckPending)
 	require.Empty(t, spy.lists)
 
-	h.signalErr = nil
-	h.findings = []Finding{{Subject: "ENG-1"}, {Subject: own.ID}, {Subject: "ENG-2"}}
+	signalErr = nil
+	findings = []Finding{{Subject: "ENG-1"}, {Subject: own.ID}, {Subject: "ENG-2"}}
 	found, err = e.Detect(ctx, &config.Config{}, tr, nil)
 	require.NoError(t, err)
 	require.Equal(t, []Finding{{Subject: "ENG-1"}, {Subject: "ENG-2"}}, found)

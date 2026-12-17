@@ -14,11 +14,11 @@ import (
 type Attention struct {
 	// ResourceWait lists a step waiting on a full resource longer than
 	// this Go duration (#408). Empty: not listed.
-	ResourceWait string `yaml:"resource_wait"`
+	ResourceWait Dur `yaml:"resource_wait"`
 	// OrphanAge lists an open ticket no pool will claim (no pool, or a
 	// pool not in the config) once it is older than this Go duration
 	// (#495). Default 72h; "off" disables it.
-	OrphanAge string `yaml:"orphan_age"`
+	OrphanAge Dur `yaml:"orphan_age"`
 	// Prestart starts an item's resolving chat when it enters attention,
 	// so a click in Desk attaches to a session that already answered
 	// (#606). Default true when PrestartPool resolves to a chat pool.
@@ -64,14 +64,6 @@ func (a Attention) PrestartLimit() int {
 
 // DefaultOrphanAge is attention.orphan_age when unset.
 const DefaultOrphanAge = 72 * time.Hour
-
-// OrphanAgeDuration is attention.orphan_age, 0 when off.
-func (a Attention) OrphanAgeDuration() time.Duration {
-	if a.OrphanAge == "off" {
-		return 0
-	}
-	return Duration(a.OrphanAge, DefaultOrphanAge)
-}
 
 // Disabled names the pools, workflows and triggers set enabled: false
 // (JOB-24), sorted.

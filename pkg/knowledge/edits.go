@@ -133,15 +133,15 @@ func SetEditResult(ctx context.Context, st Store, id int64, state string, after 
 	if err != nil {
 		return domain.MemoryEdit{}, err
 	}
-	r, err := casUpdate(ctx, col, strconv.FormatInt(id, 10), fmt.Sprintf("memory edit %d", id), func(r *store.Record) error {
+	r, err := store.UpdateCAS(ctx, col, strconv.FormatInt(id, 10), func(r *store.Record) (bool, error) {
 		e, err := editFromRecord(*r)
 		if err != nil {
-			return err
+			return false, err
 		}
 		e.State, e.After, e.Reason, e.EvaluatedAt = state, after, reason, now
 		r.State = state
 		r.Value, err = json.Marshal(toEditValue(e))
-		return err
+		return err == nil, err
 	})
 	if err != nil {
 		return domain.MemoryEdit{}, err

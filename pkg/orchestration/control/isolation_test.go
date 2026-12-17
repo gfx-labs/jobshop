@@ -93,12 +93,12 @@ func insideID() int {
 	return 1000
 }
 
-// isolatedRoot is poolRootReal with the test binary, which is both the
-// session host and the fake agent, copied to a 0755 temp dir: go test
-// runs it from a 0700 build dir the mapped uid cannot search. It returns
-// the copy for the agent command.
-func isolatedRoot(t *testing.T) (config.Root, func() func(), string) {
+// isolatedRoot creates a root and copies the test binary, which is both the
+// session host and the fake agent, to a 0755 temp dir: go test runs it from
+// a 0700 build dir the mapped uid cannot search.
+func isolatedRoot(t *testing.T) (config.Root, string) {
 	t.Helper()
+	t.Parallel()
 	dir, err := os.MkdirTemp("", "jsagent")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
@@ -107,8 +107,7 @@ func isolatedRoot(t *testing.T) (config.Root, func() func(), string) {
 	require.NoError(t, err)
 	p := filepath.Join(dir, "agent.test")
 	testutil.WriteFile(t, p, b, 0o755)
-	root, start := poolRootOpt(t, "1m", control.Options{Hosts: realHosts{}, HostExe: p})
-	return root, start, p
+	return newConfig().root(t), p
 }
 
 // quarantined fails the test at once when pool dev is quarantined: the
@@ -132,7 +131,7 @@ func quarantined(t *testing.T, admin *rpc.Client) {
 // gasserver.
 func TestIsolatedPool(t *testing.T) {
 	mapUID, mapGID := isolationEnv(t)
-	root, start, exe := isolatedRoot(t)
+	root, exe := isolatedRoot(t)
 	work := filepath.Join(root.Dir, "work")
 	require.NoError(t, os.MkdirAll(work, 0o777))
 	require.NoError(t, os.Chmod(work, 0o777))
@@ -140,33 +139,21 @@ func TestIsolatedPool(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = ln.Close() }()
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-    env: {ISO_PROBE: %q}
-pools:
-  dev:
-    project: js
-    agent: fake
-    max_sessions: 1
-    idle_timeout: 1m
-    dir: %q
-    sandbox: {backend: bubblewrap, network: pasta, deny: [127.0.0.0/8, 10.0.0.0/8], ro: %s}
-    isolation:
-      user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q]}
-      limits: {memory: 64M, pids: 256}
-`, exe, ln.Addr().String(), work, testSystemRO, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	newConfig().
+		agentCommand(exe).
+		agentEnv("ISO_PROBE", ln.Addr().String()).
+		fakePool("dev", fmt.Sprintf(`dir: %q
+sandbox: {backend: bubblewrap, network: pasta, deny: [127.0.0.0/8, 10.0.0.0/8], ro: %s}
+isolation:
+  user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q]}
+  limits: {memory: 64M, pids: 256}`, work, testSystemRO, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))).
+		write(t, root)
+	c := startPoolReal(t, root, control.Options{HostExe: exe})
+	admin := c.Admin
 
 	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	var ended domain.Ticket
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		// The first session ends oom; a retry may then quarantine the pool
 		// (the agent's files are the mapped uid's), so check ended first.
 		var got []domain.Ticket
@@ -227,7 +214,7 @@ func isolationProbe() {
 // gasserver.
 func TestPerSessionIsolation(t *testing.T) {
 	mapUID, mapGID := isolationEnv(t)
-	root, start, exe := isolatedRoot(t)
+	root, exe := isolatedRoot(t)
 	// The mapped uids traverse the root to reach their session dirs.
 	require.NoError(t, os.MkdirAll(filepath.Join(root.Dir, "sessions"), 0o711))
 	require.NoError(t, os.Chmod(root.Dir, 0o711))
@@ -240,34 +227,23 @@ func TestPerSessionIsolation(t *testing.T) {
 		out, err := exec.Command("git", args...).CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-    env: {PEER_PROBE: "1"}
-pools:
-  dev:
-    project: js
-    agent: fake
-    max_sessions: 2
-    idle_timeout: 1m
-    repo: %q
-    ref: master
-    isolation:
-      user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q], per_session: {range: 2}}
-`, exe, repo, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	newConfig().
+		agentCommand(exe).
+		agentEnv("PEER_PROBE", "1").
+		fakePool("dev", fmt.Sprintf(`max_sessions: 2
+repo: %q
+ref: master
+isolation:
+  user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q], per_session: {range: 2}}`, repo, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))).
+		write(t, root)
+	c := startPoolReal(t, root, control.Options{HostExe: exe})
+	admin := c.Admin
 	for range 2 {
 		createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	}
 
 	var work, homes []string
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		quarantined(t, admin)
 		var got []domain.Ticket
 		if admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Status: domain.StatusOpen, Kind: domain.KindSession}, &got) != nil || len(got) < 2 {
@@ -310,7 +286,7 @@ pools:
 	uids := map[uint32]bool{}
 	for _, w := range work {
 		res := filepath.Join(w, "peer-probe")
-		passEventually(t, root.Dir, func() bool {
+		c.PassEventually(func() bool {
 			_, err := os.Stat(res)
 			return err == nil
 		}, "peer probe result")
@@ -329,7 +305,7 @@ pools:
 	for _, s := range open {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: s.ID}, nil))
 	}
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		for _, h := range homes {
 			if _, err := os.Stat(h); err == nil {
 				return false
@@ -342,7 +318,7 @@ pools:
 // peerProbe runs in the fake agent for TestPerSessionIsolation: wait for
 // peer-go, read the own secret and the peer's, and record the result.
 func peerProbe() {
-	deadline := time.Now().Add(dialWait)
+	deadline := time.Now().Add(controltest.DialWait)
 	var peer []byte
 	for {
 		b, err := os.ReadFile("peer-go")
@@ -386,7 +362,7 @@ func peerProbe() {
 // and writes a cache file owned by the mapped uid.
 func TestMappedUserHome(t *testing.T) {
 	mapUID, mapGID := isolationEnv(t)
-	root, start, exe := isolatedRoot(t)
+	root, exe := isolatedRoot(t)
 	require.NoError(t, os.Chmod(root.Dir, 0o700))
 	// The controller's HOME is shared by parallel tests: use a unique
 	// subdir under it.
@@ -403,34 +379,22 @@ func TestMappedUserHome(t *testing.T) {
 	testutil.WriteText(t, filepath.Join(home, ".agent", "auth.json"), "login")
 	work := filepath.Join(root.Dir, "work")
 	require.NoError(t, os.MkdirAll(work, 0o770))
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-    env: {HOME_PROBE: %q}
-    credentials: ["~/%s/.agent/auth.json"]
-pools:
-  dev:
-    project: js
-    agent: fake
-    max_sessions: 1
-    idle_timeout: 1m
-    dir: %q
-    sandbox: {backend: bubblewrap, ro: %s, rw: ["~/%s/.cache/probe"]}
-    isolation:
-      user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q]}
-`, exe, sub, sub, work, testSystemRO, sub, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))
-	controltest.WriteConfig(t, root, cfg)
+	newConfig().
+		agentCommand(exe).
+		agentEnv("HOME_PROBE", sub).
+		agentExtra(fmt.Sprintf(`credentials: ["~/%s/.agent/auth.json"]`, sub)).
+		fakePool("dev", fmt.Sprintf(`dir: %q
+sandbox: {backend: bubblewrap, ro: %s, rw: ["~/%s/.cache/probe"]}
+isolation:
+  user: {uid: %d, map_uid: %d, map_gid: %d, groups: [%q]}`, work, testSystemRO, sub, insideID(), mapUID, mapGID, strconv.Itoa(os.Getegid()))).
+		write(t, root)
 	require.NoError(t, shareWith(work, os.Getegid()))
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPoolReal(t, root, control.Options{HostExe: exe})
+	admin := c.Admin
 	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 
 	cache := filepath.Join(root.Dir, "homes", "dev", sub, ".cache", "probe", "home-probe")
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		quarantined(t, admin)
 		_, err := os.Stat(filepath.Join(work, "home-probe"))
 		return err == nil

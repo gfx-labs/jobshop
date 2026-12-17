@@ -1,20 +1,22 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // DefaultStepRetries is a step's retry limit when retries is unset.
 const DefaultStepRetries = 2
 
 // OutcomePattern is a step outcome word (`jobshop close --outcome`).
-var OutcomePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var OutcomePattern = pack.NamePattern
 
 // Workflow trackers (#201).
 const (
@@ -69,16 +71,16 @@ type Workflow struct {
 // Step types (#396). Command and http steps are run by the controller
 // itself, with no session.
 const (
-	StepAgent   = "agent"
-	StepCommand = "command"
-	StepHTTP    = "http"
+	StepAgent   = domain.StepAgent
+	StepCommand = domain.StepCommand
+	StepHTTP    = domain.StepHTTP
 )
 
 // Step on_restart values: what the controller does with an attempt it
 // was running when it stopped.
 const (
-	OnRestartRetry = "retry"
-	OnRestartFail  = "fail"
+	OnRestartRetry = domain.OnRestartRetry
+	OnRestartFail  = domain.OnRestartFail
 )
 
 // Defaults for command and http steps.
@@ -111,10 +113,10 @@ type Step struct {
 	HeaderFiles map[string]string `yaml:"header_files,omitempty"`
 	Body        string            `yaml:"body,omitempty"`
 	// Timeout (Go duration) bounds one attempt. Default 10m.
-	Timeout string `yaml:"timeout,omitempty"`
+	Timeout Dur `yaml:"timeout,omitempty"`
 	// RetryAfter is the wait after a "not yet" result with no
 	// Retry-After header. Default 1m.
-	RetryAfter string `yaml:"retry_after,omitempty"`
+	RetryAfter Dur `yaml:"retry_after,omitempty"`
 	// Concurrency caps attempts of this step running at once across runs.
 	Concurrency int `yaml:"concurrency,omitempty"`
 	// OnRestart is retry (default) or fail.
@@ -198,40 +200,7 @@ func (w Workflow) RequestChangesTarget(i int) string {
 
 // Argv is a command step's run as argv; a string runs with sh -c.
 func (s Step) Argv() ([]string, error) {
-	switch r := s.Run.(type) {
-	case string:
-		if strings.TrimSpace(r) == "" {
-			return nil, errors.New("run is empty")
-		}
-		return []string{"sh", "-c", r}, nil
-	case []string:
-		if len(r) == 0 {
-			return nil, errors.New("run is empty")
-		}
-		return r, nil
-	case []any:
-		if len(r) == 0 {
-			return nil, errors.New("run is empty")
-		}
-		out := make([]string, len(r))
-		for i, a := range r {
-			out[i] = fmt.Sprint(a)
-		}
-		return out, nil
-	case nil:
-		return nil, errors.New("run is required")
-	}
-	return nil, fmt.Errorf("run must be a string or a list, not %T", s.Run)
-}
-
-// TimeoutDur is Timeout or the default.
-func (s Step) TimeoutDur() time.Duration {
-	return Duration(s.Timeout, DefaultStepTimeout)
-}
-
-// RetryAfterDur is RetryAfter or the default.
-func (s Step) RetryAfterDur() time.Duration {
-	return Duration(s.RetryAfter, DefaultStepRetryAfter)
+	return domain.ParseCommandArgv(s.Run)
 }
 
 // ConcurrencyLimit is Concurrency or the default.
@@ -294,21 +263,19 @@ func (c *Config) runTemplates(r *TriggerRun) (map[string]string, error) {
 // {{.check_output}} (with a check) and {{.event.<field>}} (with on:).
 func checkTriggerTemplates(tr *Trigger, templates map[string]string) error {
 	for where, s := range templates {
-		vs, err := refs(s)
-		if err != nil {
-			return fmt.Errorf("%s: %w", where, err)
-		}
-		for _, v := range vs {
+		if err := checkTemplateVars(where, s, func(v string) error {
 			switch {
-			case v == EventVar && len(tr.On) > 0:
-			case v == CheckOutputVar && tr.When.Check != "":
+			case v == EventVar && len(tr.On) > 0, v == CheckOutputVar && tr.When.Check != "":
+				return nil
 			case v == CheckOutputVar:
-				return fmt.Errorf("%s uses %s, which needs when.check", where, placeholder(CheckOutputVar))
+				return fmt.Errorf("%s uses %s, which needs when.check", where, pack.Placeholder(CheckOutputVar))
 			case v == EventVar:
-				return fmt.Errorf("%s uses %s, which needs an on: list", where, placeholder(EventVar+".<field>"))
+				return fmt.Errorf("%s uses %s, which needs an on: list", where, pack.Placeholder(EventVar+".<field>"))
 			default:
-				return fmt.Errorf("%s uses %s; only %s and %s are available", where, placeholder(v), placeholder(CheckOutputVar), placeholder(EventVar+".<field>"))
+				return fmt.Errorf("%s uses %s; only %s and %s are available", where, pack.Placeholder(v), pack.Placeholder(CheckOutputVar), pack.Placeholder(EventVar+".<field>"))
 			}
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -330,29 +297,36 @@ func checkTriggerOn(tr *Trigger) error {
 			return fmt.Errorf("on[%d]: event needs source", i)
 		}
 	}
-	return checkDurations("fallback", tr.Fallback)
+	return tr.Fallback.check("fallback")
+}
+
+// checkVars checks that template s references only workflow vars, pack vars,
+// or extra, and reports whether any workflow (run) var was referenced.
+func (w *Workflow) checkVars(where, s string, extra ...string) (bool, error) {
+	runVar := false
+	err := checkTemplateVars(where, s, func(v string) error {
+		if slices.Contains(w.Vars, v) {
+			runVar = true
+			return nil
+		}
+		if _, ok := w.PackVars[v]; ok || slices.Contains(extra, v) {
+			return nil
+		}
+		if where == "" {
+			return fmt.Errorf("%s is not in workflow vars or pack vars", pack.Placeholder(v))
+		}
+		return fmt.Errorf("%s uses %s, not in workflow vars or pack vars", where, pack.Placeholder(v))
+	})
+	return runVar, err
 }
 
 // checkStepPool checks a step's pool. A pool naming a run var is checked
 // at run start (ResolvePool); one filled from pack vars alone is checked
 // here.
 func (c *Config) checkStepPool(w *Workflow, pool string) error {
-	runVar := false
-	vs, err := refs(pool)
-	if err != nil {
-		return fmt.Errorf("pool: %w", err)
-	}
-	for _, v := range vs {
-		_, packed := w.PackVars[v]
-		switch {
-		case slices.Contains(w.Vars, v):
-			runVar = true
-		case !packed:
-			return fmt.Errorf("pool uses %s, not in workflow vars or pack vars", placeholder(v))
-		}
-	}
-	if runVar {
-		return nil
+	runVar, err := w.checkVars("pool", pool)
+	if err != nil || runVar {
+		return err
 	}
 	_, err = c.ResolvePool(w, pool, w.PackVars)
 	return err
@@ -385,8 +359,8 @@ func (r *TriggerRun) Fill(s string, vars map[string]any) (string, error) {
 }
 
 func (c *Config) checkWorkflow(name string, w *Workflow) error {
-	if !namePattern.MatchString(name) {
-		return fmt.Errorf("name must match %s", namePattern)
+	if !pack.NamePattern.MatchString(name) {
+		return fmt.Errorf("name must match %s", pack.NamePattern)
 	}
 	for _, v := range w.Vars {
 		if !varName.MatchString(v) {
@@ -457,8 +431,8 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if s.ID != "" {
 			where = "step " + s.ID
 		}
-		if !namePattern.MatchString(s.ID) {
-			return fmt.Errorf("%s: id %q must match %s", where, s.ID, namePattern)
+		if err := checkName(where+": id", s.ID); err != nil {
+			return err
 		}
 		if ids[s.ID] {
 			return fmt.Errorf("%s: duplicate step id", where)
@@ -477,6 +451,18 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if s.Worktree && (s.Type != StepCommand || s.Pool == "") {
 			return fmt.Errorf("%s: worktree needs a command step with a pool", where)
 		}
+		if err := domain.ValidateStepPolicy(domain.StepPolicy{
+			Auto:             s.Auto(),
+			HasPool:          s.Pool != "",
+			HasResources:     len(s.NeedsResources) > 0,
+			HasPlacement:     s.Placement != nil,
+			HasRetryPool:     s.RetryPool != "",
+			MaxReviewRounds:  s.MaxReviewRounds,
+			OnRequestChanges: s.OnRequestChanges,
+			Needs:            w.StepNeeds(i),
+		}); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
 		if s.Placement != nil {
 			if err := c.checkPlacement(w, s); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
@@ -487,9 +473,6 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 			}
 		}
 		if s.RetryPool != "" {
-			if s.Auto() || s.Placement != nil {
-				return fmt.Errorf("%s: retry_pool is for agent steps with a pool", where)
-			}
 			if err := c.checkStepPool(w, s.RetryPool); err != nil {
 				return fmt.Errorf("%s: retry_pool: %w", where, err)
 			}
@@ -512,17 +495,6 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if s.Retries != nil && *s.Retries < 0 {
 			return fmt.Errorf("%s: retries must be >= 0", where)
 		}
-		if s.MaxReviewRounds != nil && *s.MaxReviewRounds < 0 {
-			return fmt.Errorf("%s: max_review_rounds must be >= 0", where)
-		}
-		if t := s.OnRequestChanges; t != "" {
-			// A direct need: the reviewer reopens blocked behind it. A
-			// step further back would leave the reviewer unblocked by the
-			// done steps in between.
-			if s.Auto() || !slices.Contains(w.StepNeeds(i), t) {
-				return fmt.Errorf("%s: on_request_changes %q must be a step this agent step needs directly", where, t)
-			}
-		}
 		// Needs name earlier steps only, so the steps form a DAG in
 		// declaration order.
 		anc := map[string]bool{}
@@ -544,15 +516,9 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 			}
 		}
 		ancestors[s.ID] = anc
-		for _, f := range []struct{ key, v string }{{"title", s.Title}, {"prompt", s.Prompt}} {
-			vs, err := refs(f.v)
-			if err != nil {
-				return fmt.Errorf("%s: %s: %w", where, f.key, err)
-			}
-			for _, v := range vs {
-				if _, ok := w.PackVars[v]; !ok && !slices.Contains(w.Vars, v) {
-					return fmt.Errorf("%s: %s uses %s, not in workflow vars or pack vars", where, f.key, placeholder(v))
-				}
+		for _, f := range [][2]string{{"title", s.Title}, {"prompt", s.Prompt}} {
+			if _, err := w.checkVars(where+": "+f[0], f[1]); err != nil {
+				return err
 			}
 		}
 	}
@@ -613,18 +579,9 @@ func (c *Config) checkEscalation(e *EscalationChat) error {
 	if e.Prompt == "" && e.PoolPrompt == "" && e.HoldPrompt == "" {
 		return errors.New("chat_pool needs prompt or prompt_file")
 	}
-	for _, f := range []struct {
-		key, v string
-		vars   []string
-	}{{"prompt", e.Prompt, EscalationVars}, {"pool_prompt", e.PoolPrompt, EscalationVars}, {"hold_prompt", e.HoldPrompt, EscalationVars}} {
-		vs, err := refs(f.v)
-		if err != nil {
-			return fmt.Errorf("%s: %w", f.key, err)
-		}
-		for _, v := range vs {
-			if !slices.Contains(f.vars, v) {
-				return fmt.Errorf("%s uses %s; available: %v", f.key, placeholder(v), f.vars)
-			}
+	for _, f := range [][2]string{{"prompt", e.Prompt}, {"pool_prompt", e.PoolPrompt}, {"hold_prompt", e.HoldPrompt}} {
+		if err := checkAllowedVars(f[0], f[1], EscalationVars); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -678,26 +635,18 @@ func (c *Config) checkAutoStep(w *Workflow, s *Step) error {
 	if s.Prompt != "" {
 		return errors.New("prompt is for agent steps")
 	}
-	if err := checkDurations("timeout", s.Timeout, "retry_after", s.RetryAfter); err != nil {
+	if err := cmp.Or(s.Timeout.check("timeout"), s.RetryAfter.check("retry_after")); err != nil {
 		return err
 	}
 	if s.Concurrency < 0 {
 		return errors.New("concurrency must be >= 0")
 	}
-	switch s.OnRestart {
-	case "", OnRestartRetry, OnRestartFail:
-	default:
-		return fmt.Errorf("on_restart %q must be %s or %s", s.OnRestart, OnRestartRetry, OnRestartFail)
+	if err := domain.ValidateOnRestart(s.OnRestart); err != nil {
+		return err
 	}
 	for _, t := range templates {
-		vs, err := refs(t)
-		if err != nil {
+		if _, err := w.checkVars("", t, StepsVar); err != nil {
 			return err
-		}
-		for _, v := range vs {
-			if _, ok := w.PackVars[v]; !ok && !slices.Contains(w.Vars, v) && v != StepsVar {
-				return fmt.Errorf("{{.%s}} is not in workflow vars or pack vars", v)
-			}
 		}
 	}
 	return nil

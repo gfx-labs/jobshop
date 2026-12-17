@@ -2,14 +2,13 @@ package postgres_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/postgres"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
 // TestLearningsMigrate: 00007 (#579) copies learnings into the
@@ -27,12 +26,7 @@ func TestLearningsMigrate(t *testing.T) {
 	require.NoError(t, postgres.Migrate(ctx, db))
 	check := func() {
 		t.Helper()
-		l, err := knowledge.GetLearning(ctx, s, 7)
-		require.NoError(t, err)
-		assert.Equal(t, "paste got", l.Fix)
-		assert.Equal(t, domain.LearningApplied, l.Status)
-		assert.Equal(t, "helped: x", l.Gate)
-		assert.Equal(t, time.UnixMilli(1000).UTC(), l.CreatedAt)
+		storetest.CheckMigratedLearning(t, s, "")
 		hits, err := knowledge.RecallLearnings(ctx, s, "vendorHash mismatch", "", "", 0)
 		require.NoError(t, err)
 		assert.Len(t, hits, 1)

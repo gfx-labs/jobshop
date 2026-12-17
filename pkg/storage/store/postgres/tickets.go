@@ -54,7 +54,11 @@ func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 		Reader:           s.rdb,
 		Write:            s.sqlTx,
 		Render:           func(q *bqb.Query) (string, []any, error) { return q.ToPgsql() },
-		Candidate:        s.claimCandidate,
+		ListQuery:        listQuery,
+		CandidateQuery:   candidateQuery,
+		EndedExpr:        "CAST(fields AS jsonb)->>'ended' IS NOT NULL",
+		RecallSQL:        recallSQL,
+		RecallMatch:      recallMatch,
 		Constraint:       classify,
 		LabelsForSQL:     pgLabelsForSQL,
 		AddTicketMetaSQL: pgAddTicketMetaSQL,
@@ -68,9 +72,6 @@ func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 
 // DB is the store's write pool. storemigrate copies into it.
 func (s *Store) DB() *sql.DB { return s.db }
-
-// Maintain does nothing: autovacuum keeps Postgres statistics.
-func (s *Store) Maintain(context.Context) error { return nil }
 
 // Close closes the database.
 func (s *Store) Close() error {

@@ -132,9 +132,9 @@ func (c ingestPutCmd) Run(g *Globals) error {
 }
 
 type ingestDrainCmd struct {
-	Once  bool          `help:"Drain once and exit."`
-	Spool string        `help:"Spool database to drain (default the controller's ingest.spool)."`
-	Every time.Duration `default:"5s" help:"Pause between passes without --once."`
+	Once                  bool `help:"Drain once and exit."`
+	rpc.IngestDrainParams `embed:""`
+	Every                 time.Duration `default:"5s" help:"Pause between passes without --once."`
 }
 
 func (c ingestDrainCmd) Run(g *Globals) error {
@@ -142,7 +142,7 @@ func (c ingestDrainCmd) Run(g *Globals) error {
 	defer stop()
 	for {
 		var r rpc.IngestDrainResult
-		if err := g.call(rpc.MethodIngestDrain, rpc.IngestDrainParams{Spool: c.Spool}, &r); err != nil {
+		if err := g.call(rpc.MethodIngestDrain, c.IngestDrainParams, &r); err != nil {
 			return err
 		}
 		if r.Moved > 0 || r.Bad > 0 || c.Once {

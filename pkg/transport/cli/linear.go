@@ -2,9 +2,7 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -86,28 +84,35 @@ func (t *controllerToken) Renew(_ context.Context, stale string) (string, error)
 	return r.Token, nil
 }
 
-func (c linearIssueCmd) Run(g *Globals, l *linearCmd) error {
-	cl, ctx, cancel, err := l.client(g, c.Key)
+func (l *linearCmd) withClient(g *Globals, key string, fn func(context.Context, *linear.Client) error) error {
+	cl, ctx, cancel, err := l.client(g, key)
 	if err != nil {
 		return err
 	}
 	defer cancel()
-	is, err := cl.GetIssue(ctx, c.Key)
-	if err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(is, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(stdout, string(b))
-	return err
+	return fn(ctx, cl)
+}
+
+func (l *linearCmd) query(g *Globals, key string, fn func(context.Context, *linear.Client) (any, error)) error {
+	return l.withClient(g, key, func(ctx context.Context, cl *linear.Client) error {
+		out, err := fn(ctx, cl)
+		if err != nil {
+			return err
+		}
+		return printJSON(out)
+	})
+}
+
+func (c linearIssueCmd) Run(g *Globals, l *linearCmd) error {
+	return l.query(g, c.Key, func(ctx context.Context, cl *linear.Client) (any, error) {
+		return cl.GetIssue(ctx, c.Key)
+	})
 }
 
 func (c linearCommentCmd) Run(g *Globals, l *linearCmd) error {
 	body := c.Body
 	if body == "-" {
-		b, err := io.ReadAll(os.Stdin)
+		b, err := readInputFile("-", os.Stdin)
 		if err != nil {
 			return err
 		}
@@ -119,24 +124,18 @@ func (c linearCommentCmd) Run(g *Globals, l *linearCmd) error {
 	if err := checkOut(g, "linear comment", l.AllowSecretFindings, outText{"body", body}); err != nil {
 		return err
 	}
-	cl, ctx, cancel, err := l.client(g, c.Key)
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	return cl.AddComment(ctx, c.Key, body)
+	return l.withClient(g, c.Key, func(ctx context.Context, cl *linear.Client) error {
+		return cl.AddComment(ctx, c.Key, body)
+	})
 }
 
 func (c linearStateCmd) Run(g *Globals, l *linearCmd) error {
-	cl, ctx, cancel, err := l.client(g, c.Key)
-	if err != nil {
+	return l.withClient(g, c.Key, func(ctx context.Context, cl *linear.Client) error {
+		st, err := cl.SetState(ctx, c.Key, c.State)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "%s: %s\n", c.Key, st.Name)
 		return err
-	}
-	defer cancel()
-	st, err := cl.SetState(ctx, c.Key, c.State)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(stdout, "%s: %s\n", c.Key, st.Name)
-	return err
+	})
 }

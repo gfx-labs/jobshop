@@ -224,12 +224,12 @@ func (cn commentNodes) list() []Comment {
 // Filter narrows List and Search. Empty fields match everything.
 // Assignee "me" is the API key's own user.
 type Filter struct {
-	Team     string
-	State    string
-	Label    string
-	Assignee string
-	Limit    int    // page size, default 50, max 250
-	After    string // cursor from a previous Page.EndCursor
+	Team     string `help:"Team key, e.g. ENG. Default: the host's Linear team when it has exactly one."`
+	State    string `help:"State name, e.g. Todo."`
+	Label    string `help:"Label name."`
+	Assignee string `help:"Assignee name, or me."`
+	Limit    int    `default:"50" help:"Page size (max 250)."`        // page size, default 50, max 250
+	After    string `help:"Cursor: end_cursor of the previous page."` // cursor from a previous Page.EndCursor
 }
 
 // Summary is one issue in a list.

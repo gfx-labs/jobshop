@@ -15,8 +15,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
+	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -74,27 +75,19 @@ func TestPollDue(t *testing.T) {
 	assert.False(t, e.pollDue("b", config.Trigger{On: []config.TriggerEvent{{Source: "github"}}}), "on without when conditions never polls")
 }
 
-// pollClock is a Host that has only a clock, which is all pollDue reads.
-type pollClock struct {
-	Host
-	now time.Time
-}
-
-func (p *pollClock) Now() time.Time { return p.now }
-
 // TestPollDueFallbackWithoutOn: a trigger with fallback and no on: polls
 // once per fallback, not every tick (JOB-191: selfdev's evaluate trigger).
 func TestPollDueFallbackWithoutOn(t *testing.T) {
 	t.Parallel()
-	h := &pollClock{now: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)}
-	e := New(h)
+	clk := clock.NewFake(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+	e := New(&stubHost{clk: clk})
 	tr := config.Trigger{Fallback: "10m", Handler: "triggers.star:start"}
 	assert.True(t, e.pollDue("evaluate", tr), "first tick polls")
-	h.now = h.now.Add(50 * time.Millisecond)
+	clk.Advance(50 * time.Millisecond)
 	assert.False(t, e.pollDue("evaluate", tr), "the next tick does not")
-	h.now = h.now.Add(9 * time.Minute)
+	clk.Advance(9 * time.Minute)
 	assert.False(t, e.pollDue("evaluate", tr), "nor before the fallback")
-	h.now = h.now.Add(time.Minute)
+	clk.Advance(time.Minute)
 	assert.True(t, e.pollDue("evaluate", tr), "at the fallback")
 	assert.True(t, e.pollDue("other", tr), "each trigger has its own clock")
 }
@@ -104,11 +97,9 @@ func TestPollDueFallbackWithoutOn(t *testing.T) {
 func TestEvalOpenTriggerRecordKinds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "j.db"), sqlite.Options{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st, clk := sqlitetest.Open(t)
 	spy := &listSpy{Store: st}
-	e := New(&backoffHost{st: spy})
+	e := New(&stubHost{st: spy, clk: clk})
 	cfg := &config.Config{}
 	for _, record := range []struct {
 		kind   domain.Kind
@@ -118,11 +109,10 @@ func TestEvalOpenTriggerRecordKinds(t *testing.T) {
 		{domain.KindRun, `{"workflow":"work","state":"running"}`},
 		{domain.KindMessage, `{"to":"admin","from":"controller"}`},
 	} {
-		ticket, err := store.Create(ctx, st, "controller", store.NewTicket{
-			Project: "js", Kind: record.kind, Title: "capture", Fields: json.RawMessage(record.fields),
+		ticket := storetest.CreateTicket(t, st, store.NewTicket{
+			Kind: record.kind, Title: "capture", Fields: json.RawMessage(record.fields),
 			Meta: json.RawMessage(`{"trigger":{"name":"capture"}}`),
 		})
-		require.NoError(t, err)
 		spy.lists = nil
 		held, err := e.Eval(ctx, cfg, "capture", config.Trigger{})
 		require.NoError(t, err)
@@ -130,8 +120,7 @@ func TestEvalOpenTriggerRecordKinds(t *testing.T) {
 		assert.Equal(t, ticket.ID, held.Open)
 		require.Len(t, spy.lists, 2)
 		assert.Equal(t, []domain.Kind{domain.KindTask, domain.KindRun, domain.KindMessage}, spy.lists[1].Kinds)
-		_, err = store.Close(ctx, st, "controller", ticket.ID, nil, "done")
-		require.NoError(t, err)
+		storetest.Close(t, st, ticket.ID, "done")
 	}
 	state, err := e.Eval(ctx, cfg, "capture", config.Trigger{})
 	require.NoError(t, err)
@@ -139,66 +128,35 @@ func TestEvalOpenTriggerRecordKinds(t *testing.T) {
 	assert.Empty(t, state.Open)
 }
 
-// backoffHost is a Host with a store and a clock, which is all cooldownFor
-// reads.
-type backoffHost struct {
-	Host
-	now time.Time
-	st  store.Store
-}
-
-func (h *backoffHost) Now() time.Time     { return h.now }
-func (h *backoffHost) Store() store.Store { return h.st }
-
 // TestCooldownForOwnSession: a pass that starts and closes a plan session
 // and changes nothing else backs off to the cap, and a run that starts
 // resets it (JOB-235).
 func TestCooldownForOwnSession(t *testing.T) {
 	t.Parallel()
-	h := &backoffHost{now: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), sqlite.Options{Now: func() time.Time { return h.now }})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	h.st = st
-	e := New(h)
+	st, clk := sqlitetest.Open(t)
+	e := New(&stubHost{st: st, clk: clk})
 	const name = "replan"
 	tr := config.Trigger{Cooldown: "10m", CooldownMax: "2h"}
 
-	create := func(nt store.NewTicket) domain.Ticket {
-		t.Helper()
-		nt.Project = "js"
-		out, err := store.Create(t.Context(), st, "test", nt)
-		require.NoError(t, err)
-		return out
-	}
-	closeTicket := func(id string) domain.Ticket {
-		t.Helper()
-		out, err := store.Close(t.Context(), st, "test", id, nil, "done")
-		require.NoError(t, err)
-		return out
-	}
 	// pass files the trigger's ticket, starts a plan session for it, then
 	// closes both a minute later, and returns when the newest one closed.
 	pass := func() time.Time {
 		t.Helper()
-		task := create(store.NewTicket{
+		task := storetest.CreateTicket(t, st, store.NewTicket{
 			Kind: domain.KindTask, Title: "Plan next step",
 			Meta: json.RawMessage(`{"trigger":{"name":"` + name + `"}}`),
 		})
-		h.now = h.now.Add(time.Second)
-		sess := create(store.NewTicket{
-			Kind: domain.KindSession, Title: "plan session",
-			Fields: json.RawMessage(`{"agent":"fake"}`),
-		})
-		h.now = h.now.Add(time.Minute)
-		closeTicket(sess.ID)
-		return closeTicket(task.ID).ClosedAt
+		clk.Advance(time.Second)
+		sess := storetest.CreateSession(t, st, "plan")
+		clk.Advance(time.Minute)
+		storetest.Close(t, st, sess.ID, "done")
+		return storetest.Close(t, st, task.ID, "done").ClosedAt
 	}
 	// wait returns the cooldown once the plain one has passed, where the
 	// backoff is read.
 	wait := func(base time.Time) time.Duration {
 		t.Helper()
-		h.now = base.Add(10*time.Minute + time.Second)
+		clk.Set(base.Add(10*time.Minute + time.Second))
 		d, err := e.cooldownFor(t.Context(), name, tr, base)
 		require.NoError(t, err)
 		return d
@@ -208,13 +166,13 @@ func TestCooldownForOwnSession(t *testing.T) {
 	for i, want := range []time.Duration{20 * time.Minute, 40 * time.Minute, 80 * time.Minute, 2 * time.Hour, 2 * time.Hour} {
 		base = pass()
 		assert.Equal(t, want, wait(base), "after idle pass %d", i+1)
-		h.now = base.Add(want)
+		clk.Set(base.Add(want))
 	}
 
 	// A run starts: the next pass is not idle, so the wait is plain again.
-	h.now = base.Add(time.Hour)
-	create(store.NewTicket{Kind: domain.KindRun, Title: "run", Fields: json.RawMessage(`{"workflow":"w","state":"running"}`)})
-	h.now = base.Add(2*time.Hour - time.Second)
+	clk.Set(base.Add(time.Hour))
+	storetest.CreateRun(t, st, "w", "", nil)
+	clk.Set(base.Add(2*time.Hour - time.Second))
 	d, err := e.cooldownFor(t.Context(), name, tr, base)
 	require.NoError(t, err)
 	assert.Equal(t, 10*time.Minute, d, "a run started since the last pass")
@@ -264,45 +222,37 @@ func TestPassConfigInEngine(t *testing.T) {
 	}
 }
 
-type parallelListHost struct {
-	Host
-	st   store.Store
-	now  func() time.Time
-	mu   sync.Mutex
-	seen int
-	both chan struct{}
-}
-
-func (h *parallelListHost) Store() store.Store { return h.st }
-func (h *parallelListHost) Now() time.Time     { return h.now() }
-func (h *parallelListHost) RunCheck(ctx context.Context, _ string) (CommandRun, error) {
-	h.mu.Lock()
-	h.seen++
-	if h.seen == 2 {
-		close(h.both)
-	}
-	h.mu.Unlock()
-	select {
-	case <-h.both:
-		return CommandRun{Exit: "1"}, nil
-	case <-ctx.Done():
-		return CommandRun{Exit: "timeout"}, ctx.Err()
-	}
-}
-
 // TestTriggerListParallel (#522): List evaluates trigger checks concurrently
 // and keeps the result sorted by trigger name.
 func TestTriggerListParallel(t *testing.T) {
 	t.Parallel()
-	st, clk := sqlitetest.Open(t)
-	h := &parallelListHost{st: st, now: clk.Now, both: make(chan struct{})}
+	var (
+		mu   sync.Mutex
+		seen int
+		both = make(chan struct{})
+	)
 	cfg := &config.Config{
 		Triggers: map[string]config.Trigger{
 			"b": {When: config.TriggerWhen{Check: "b"}, Ticket: &config.TriggerTicket{Title: "b", Pool: "plan"}},
 			"a": {When: config.TriggerWhen{Check: "a"}, Ticket: &config.TriggerTicket{Title: "a", Pool: "plan"}},
 		},
 	}
-	infos, err := New(h).List(t.Context(), cfg)
+	eng, h := newTestHarness(t, cfg)
+	h.runCheck = func(ctx context.Context, _ string) (CommandRun, error) {
+		mu.Lock()
+		seen++
+		if seen == 2 {
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+			return CommandRun{Exit: "1"}, nil
+		case <-ctx.Done():
+			return CommandRun{Exit: "timeout"}, ctx.Err()
+		}
+	}
+	infos, err := eng.List(t.Context(), cfg)
 	require.NoError(t, err)
 	require.Len(t, infos, 2)
 	assert.Equal(t, "a", infos[0].Name)

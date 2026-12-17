@@ -12,15 +12,19 @@ def _outcome(run, id):
     fail("missing recorded step: " + id)
 
 
-def _step(run, id, pool, title, prompt, retries=2, retry_pool="", needs=[]):
+def _step(run, id, pool, title, prompt, retries=2, retry_pool="", needs=[], extra_inputs=None):
     if _existing(run, id):
         return []
+    inputs = run.inputs
+    if extra_inputs:
+        inputs = dict(run.inputs)
+        inputs.update(extra_inputs)
     return [start_step(
         id=id,
         pool=pool,
         title=title,
         prompt_file=prompt,
-        inputs=run.inputs,
+        inputs=inputs,
         retries=retries,
         retry_pool=retry_pool,
         needs=needs,
@@ -42,7 +46,7 @@ _AUTHORS = {"scoped": "dev-sonnet", "primary": "dev"}
 
 
 def _route(run, tracker, issue):
-    return _step(run, "route", "triage", "Route " + issue, "prompts/" + tracker + "/route.md", retries=1)
+    return _step(run, "route", "triage", "Route " + issue, "prompts/route.md", retries=1, extra_inputs={"tracker": tracker})
 
 
 def _implement(run, step, tracker, issue):
@@ -50,7 +54,7 @@ def _implement(run, step, tracker, issue):
         fail("unknown route outcome: " + repr(step.outcome))
     # A failed attempt or a review resume moves the step to dev.
     return _step(run, "implement", _AUTHORS[step.outcome], "Implement " + issue,
-                 "prompts/" + tracker + "/implement.md", retries=3, retry_pool="dev", needs=["route"])
+                 "prompts/implement.md", retries=3, retry_pool="dev", needs=["route"], extra_inputs={"tracker": tracker})
 
 
 def pr_work_start(run):
@@ -68,12 +72,12 @@ def _pr_completed(run, step, tracker, issue):
         if step.outcome != "pr":
             return finish(run, step)
         return _step(run, "review-merge", "refinery", "Review and merge PR for " + issue,
-                     "prompts/" + tracker + "/merge.md", needs=["implement"])
+                     "prompts/merge.md", needs=["implement"], extra_inputs={"mode": tracker})
     if step.id == "review-merge":
         if _outcome(run, "implement") != "pr":
             return finish(run, step)
         return _step(run, "post-merge", "deploy-check", "Check master CI and deploy for " + issue,
-                     "prompts/" + tracker + "/post-merge.md", needs=["review-merge"])
+                     "prompts/post-merge.md", needs=["review-merge"], extra_inputs={"mode": tracker})
     if step.id == "post-merge":
         return finish(run, step)
     fail("unexpected PR work step: " + step.id)
@@ -89,7 +93,7 @@ def pr_work_linear_completed(run, step):
 
 def pr_review_start(run):
     return _step(run, "review-merge", "refinery", "Review and merge PR #" + str(run.inputs["pr"]),
-                 "prompts/pr-review/merge.md")
+                 "prompts/merge.md", extra_inputs={"mode": "pr-review"})
 
 
 def pr_review_completed(run, step):
@@ -97,7 +101,7 @@ def pr_review_completed(run, step):
         if step.outcome != "merged":
             return finish(run, step)
         return _step(run, "post-merge", "deploy-check", "Check master CI and deploy for PR #" + str(run.inputs["pr"]),
-                     "prompts/pr-review/post-merge.md", needs=["review-merge"])
+                     "prompts/post-merge.md", needs=["review-merge"], extra_inputs={"mode": "pr-review"})
     if step.id == "post-merge":
         return finish(run, step)
     fail("unexpected PR review step: " + step.id)

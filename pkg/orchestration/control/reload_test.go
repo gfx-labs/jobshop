@@ -2,7 +2,6 @@ package control_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -29,20 +28,7 @@ import (
 // writePoolConfig rewrites the root's config with one fake-agent pool.
 func writePoolConfig(t *testing.T, root config.Root, maxSessions int, prompt string) {
 	t.Helper()
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: %d\n    idle_timeout: 1m\n    dir: %q\n    prompt: %q\n",
-		os.Args[0], maxSessions, root.Dir, prompt)
-	controltest.WriteConfig(t, root, cfg)
-}
-
-func waitClosed(t *testing.T, root config.Root, admin *rpc.Client, id string) {
-	t.Helper()
-	passEventually(t, root.Dir, func() bool {
-		var got domain.Ticket
-		err := admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: id}, &struct {
-			Ticket *domain.Ticket `json:"ticket"`
-		}{&got})
-		return err == nil && got.Status == domain.StatusClosed
-	}, "condition not met after supervisor passes")
+	newConfig().fakePool("dev", fmt.Sprintf("max_sessions: %d\nprompt: %q", maxSessions, prompt)).write(t, root)
 }
 
 func openSessions(t *testing.T, admin *rpc.Client) []domain.Ticket {
@@ -53,15 +39,14 @@ func openSessions(t *testing.T, admin *rpc.Client) []domain.Ticket {
 // TestReloadPrompt changes the pool prompt and reloads: the running
 // session's next turn uses the new prompt.
 func TestReloadPrompt(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	writePoolConfig(t, root, 1, "OLD-PROMPT")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().fakePool("dev", "prompt: OLD-PROMPT").root(t)
+	c := startPool(t, root)
+	admin := c.Admin
 
 	var a, b domain.Ticket
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
-	waitClosed(t, root, admin, a.ID)
+	waitTicketClosed(t, c, a.ID)
 	sess := openSessions(t, admin)
 	require.Len(t, sess, 1)
 
@@ -71,7 +56,7 @@ func TestReloadPrompt(t *testing.T) {
 	assert.Equal(t, 1, res.Pools)
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
-	waitClosed(t, root, admin, b.ID)
+	waitTicketClosed(t, c, b.ID)
 	prompts, err := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
 	lines := strings.Split(strings.TrimSpace(string(prompts)), "\n")
@@ -88,22 +73,21 @@ func TestReloadPrompt(t *testing.T) {
 // TestReloadMaxSessions lowers max_sessions while two sessions work: no
 // new session starts and the running ones keep going.
 func TestReloadMaxSessions(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	writePoolConfig(t, root, 3, "")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "max_sessions: 3").root(t)
 	writeMarker(t, root, "block")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 
 	var tickets [3]domain.Ticket
 	for i := range 2 {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &tickets[i]))
 	}
-	passEventually(t, root.Dir, func() bool { return len(openSessions(t, admin)) == 2 }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { return len(openSessions(t, admin)) == 2 }, "condition not met after supervisor passes")
 	// Both must be mid-turn: an idle session over the lowered cap is
 	// scaled down, which is correct but not what this test checks.
 	for i := range 2 {
-		passEventually(t, root.Dir, func() bool {
+		c.PassEventually(func() bool {
 			var got domain.Ticket
 			err := admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: tickets[i].ID}, &struct {
 				Ticket *domain.Ticket `json:"ticket"`
@@ -115,13 +99,13 @@ func TestReloadMaxSessions(t *testing.T) {
 	writePoolConfig(t, root, 1, "")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &tickets[2]))
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.Len(t, openSessions(t, admin), 2, "no new session over the lowered cap; running ones kept")
 
 	// The running sessions finish their turns and drain the queue.
 	writeMarker(t, root, "go")
 	for _, tk := range tickets {
-		waitClosed(t, root, admin, tk.ID)
+		waitTicketClosed(t, c, tk.ID)
 	}
 }
 
@@ -129,12 +113,11 @@ func TestReloadMaxSessions(t *testing.T) {
 // over the reload channel the serve command feeds from SIGHUP, and keeps
 // the old config serving.
 func TestReloadInvalid(t *testing.T) {
+	t.Parallel()
 	reload := make(chan struct{})
-	root, start := poolRootOpt(t, "1m", control.Options{Reload: reload})
-	writePoolConfig(t, root, 1, "OLD-PROMPT")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().fakePool("dev", "prompt: OLD-PROMPT").root(t)
+	c := startPool(t, root, control.Options{Reload: reload})
+	admin := c.Admin
 
 	controltest.WriteConfig(t, root, "pools:\n  dev:\n    max_sessions: [\n")
 	err := admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil)
@@ -143,7 +126,7 @@ func TestReloadInvalid(t *testing.T) {
 	reload <- struct{}{} // like SIGHUP; the error is only logged
 
 	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
-	waitClosed(t, root, admin, a.ID)
+	waitTicketClosed(t, c, a.ID)
 	prompts, err := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
 	assert.Contains(t, string(prompts), "OLD-PROMPT", "old config still active")
@@ -154,7 +137,7 @@ func TestReloadInvalid(t *testing.T) {
 	// The loop takes the next send only after the first reload finished.
 	reload <- struct{}{}
 	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	waitClosed(t, root, admin, b.ID)
+	waitTicketClosed(t, c, b.ID)
 	prompts, err = os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	require.NoError(t, err)
 	assert.Contains(t, string(prompts), "NEW-PROMPT")
@@ -163,26 +146,11 @@ func TestReloadInvalid(t *testing.T) {
 // TestConfigShow reports the merged pool and which files set it.
 func TestConfigShow(t *testing.T) {
 	t.Parallel()
-	dir := controltest.ShortDir(t)
-	root := config.Root{Dir: dir}
+	root := newConfig().pack("pack.cue").selfAgent().idlePool("dev", "").root(t)
 	pack := filepath.Join(root.Dir, "pk")
 	require.NoError(t, os.MkdirAll(pack, 0o750))
 	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {path: "pk", prefix: "", pools: dev: {prompt: "from-pack", max_sessions: 3}}`)
-	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 0\n    dir: %q\n",
-		os.Args[0], root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() {
-		cancel()
-		// The test can end before serve finishes startup, and Run then
-		// returns the canceled context (#61).
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			require.NoError(t, err)
-		}
-	})
-	admin := dial(t, root.AdminSocket())
+	admin := controltest.StartWith(t, root).Admin
 
 	var res rpc.ConfigShowResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodConfigShow, struct{}{}, &res))
@@ -212,19 +180,16 @@ workflows: w: {vars: ["issue"], steps: [{id: "s", pool: "dev", title: "Do #{{.is
 // between turns, loads the conversation and keeps working in the same
 // session. A turn running at the change finishes first.
 func TestEnvRefreshLive(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().agentEnv("DEPLOY", "one").fakePool("dev", "").root(t)
 	writeEnv := func(v string) {
-		cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n    env: {DEPLOY: %q}\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n",
-			os.Args[0], v, root.Dir)
-		controltest.WriteConfig(t, root, cfg)
+		newConfig().agentEnv("DEPLOY", v).fakePool("dev", "").write(t, root)
 	}
-	writeEnv("one")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	ctrl := startPoolReal(t, root)
+	admin := ctrl.Admin
 
 	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
-	waitClosed(t, root, admin, a.ID)
+	waitTicketClosed(t, ctrl, a.ID)
 	sess := openSessions(t, admin)
 	require.Len(t, sess, 1)
 	sdir := root.SessionDir(sess[0].ID)
@@ -239,12 +204,12 @@ func TestEnvRefreshLive(t *testing.T) {
 	// Idle session: the env changes, the host is respawned before the next turn.
 	writeEnv("two")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, nil, nil))
-	passEventually(t, root.Dir, func() bool {
+	ctrl.PassEventually(func() bool {
 		pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 		return err == nil && string(pid) != string(pid1) && hostRunning(sdir) && hasEnv("DEPLOY=two")
 	}, "idle host respawned with the new env")
 	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	waitClosed(t, root, admin, b.ID) // a prompt to an unloaded conversation would fail
+	waitTicketClosed(t, ctrl, b.ID) // a prompt to an unloaded conversation would fail
 	now := openSessions(t, admin)
 	require.Len(t, now, 1)
 	assert.Equal(t, sess[0].ID, now[0].ID, "same session, not crashed")
@@ -254,18 +219,18 @@ func TestEnvRefreshLive(t *testing.T) {
 	require.NoError(t, err)
 	writeMarker(t, root, "block")
 	c := createTicket(t, admin, rpc.CreateParams{Title: "c", Pool: "dev"})
-	waitTurnStarted(t, root)
+	waitTurn(t, ctrl)
 	writeEnv("three")
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, nil, nil))
-	pass(t, root.Dir, 3)
+	ctrl.Pass(3)
 	pid, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))
 	require.NoError(t, err)
 	assert.Equal(t, string(pid2), string(pid), "busy host not stopped mid-turn")
 	held := getTicket(t, admin, c.ID).Ticket
 	assert.Equal(t, sess[0].ID, held.Holder, "claim kept")
 	writeMarker(t, root, "go")
-	waitClosed(t, root, admin, c.ID)
-	passEventually(t, root.Dir, func() bool { return hasEnv("DEPLOY=three") && hostRunning(sdir) }, "condition not met after supervisor passes")
+	waitTicketClosed(t, ctrl, c.ID)
+	ctrl.PassEventually(func() bool { return hasEnv("DEPLOY=three") && hostRunning(sdir) }, "condition not met after supervisor passes")
 	assert.Equal(t, sess[0].ID, openSessions(t, admin)[0].ID)
 }
 
@@ -275,11 +240,10 @@ func TestEnvRefreshLive(t *testing.T) {
 // after a deploy (#111). A new controller adopting the live host with a
 // different env refreshes it before the next turn.
 func TestEnvRefreshStopsDaemon(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().agentEnv("DEPLOY", "one").fakePool("dev", "").root(t)
 	writeEnv := func(v string) {
-		cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n    env: {DEPLOY: %q}\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n",
-			os.Args[0], v, root.Dir)
-		controltest.WriteConfig(t, root, cfg)
+		newConfig().agentEnv("DEPLOY", v).fakePool("dev", "").write(t, root)
 	}
 	writeMarker(t, root, "daemon")
 	daemons := func() map[string]int {
@@ -305,46 +269,25 @@ func TestEnvRefreshStopsDaemon(t *testing.T) {
 		}
 	})
 
-	writeEnv("one")
-	stop := start()
-	admin := dial(t, root.AdminSocket())
-	a := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
-	waitClosed(t, root, admin, a.ID)
-	passEventually(t, root.Dir, func() bool { return daemons()["one"] != 0 }, "condition not met after supervisor passes")
+	c := startPoolReal(t, root)
+	a := createTicket(t, c.Admin, rpc.CreateParams{Title: "a", Pool: "dev"})
+	waitTicketClosed(t, c, a.ID)
+	c.PassEventually(func() bool { return daemons()["one"] != 0 }, "condition not met after supervisor passes")
 	old := daemons()["one"]
-	sess := openSessions(t, admin)
+	sess := openSessions(t, c.Admin)
 	require.Len(t, sess, 1)
-	stop()
+	c.Stop()
 
 	// A deploy: the next controller spawns hosts with another env.
 	writeEnv("two")
-	stop = start()
-	defer stop()
-	admin = dial(t, root.AdminSocket())
-	passEventually(t, root.Dir, func() bool { return daemons()["two"] != 0 }, "agent respawned with the new env")
-	passEventually(t, root.Dir, func() bool { return !alive(old) }, "old daemon stopped")
-	b := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	waitClosed(t, root, admin, b.ID)
-	assert.Equal(t, sess[0].ID, openSessions(t, admin)[0].ID, "same session")
+	c = c.Restart()
+	c.PassEventually(func() bool { return daemons()["two"] != 0 }, "agent respawned with the new env")
+	c.PassEventually(func() bool { return !alive(old) }, "old daemon stopped")
+	b := createTicket(t, c.Admin, rpc.CreateParams{Title: "b", Pool: "dev"})
+	waitTicketClosed(t, c, b.ID)
+	assert.Equal(t, sess[0].ID, openSessions(t, c.Admin)[0].ID, "same session")
 	assert.True(t, alive(daemons()["two"]), "new daemon left running")
 }
-
-// reloadPassYAML has a manual-only pool and the given triggers. The
-// tickets the triggers file wait in it; nothing claims them.
-const reloadPassYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-pools:
-  dev:
-    project: js
-    agent: fake
-    max_sessions: 0
-    dir: %q
-triggers:
-%s`
 
 // holdLog blocks the controller goroutine that logs msg until release is
 // closed, after telling held. A supervisor pass logs under tickMu, so
@@ -382,27 +325,24 @@ func (h holdLog) WithGroup(g string) slog.Handler {
 // the log record of a-hold firing; a ticket labeled go lets the triggers
 // fire.
 func TestReloadDuringPass(t *testing.T) {
+	t.Parallel()
 	held := make(chan struct{})
 	release := make(chan struct{})
 	log := slog.New(holdLog{testLog(t).Handler(), "trigger fired", held, release})
-	root, start := poolRootOpt(t, "1m", control.Options{Log: log})
-	write := func(triggers string) {
-		t.Helper()
-		cfg := fmt.Sprintf(reloadPassYAML, os.Args[0], root.Dir, triggers)
-		controltest.WriteConfig(t, root, cfg)
+	writeCfg := func(triggers string) *cfgBuilder {
+		return newConfig().idlePool("dev", "").with("triggers:\n" + triggers)
 	}
 	// Triggers run in name order: a-hold fires first and its log record
 	// holds the pass, then b-old files its ticket in the same pass.
-	write(`  a-hold:
+	root := writeCfg(`  a-hold:
     when: {label: go, open_above: 0}
     ticket: {title: hold, pool: dev}
   b-old:
     when: {label: go, open_above: 0}
     ticket: {title: from-old, pool: dev}
-`)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+`).root(t)
+	c := startPool(t, root, control.Options{Log: log})
+	admin := c.Admin
 	titles := func() []string {
 		t.Helper()
 		ts := listTickets(t, admin, rpc.ListParams{Kind: domain.KindTask})
@@ -415,28 +355,21 @@ func TestReloadDuringPass(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	require.Empty(t, titles(), "no gate: nothing fires")
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "gate", Labels: []string{"go"}}, nil))
-	v, ok := passChans.Load(root.Dir)
-	require.True(t, ok)
-	done := make(chan struct{})
-	select {
-	case v.(chan chan struct{}) <- done:
-	case <-time.After(dialWait):
-		t.Fatal("controller took no pass")
-	}
+	done := c.StartPass()
 	select {
 	case <-held:
-	case <-time.After(dialWait):
+	case <-time.After(controltest.DialWait):
 		t.Fatal("the pass never fired a-hold")
 	}
 
-	write(`  b-new:
+	writeCfg(`  b-new:
     when: {label: go, open_above: 0}
     ticket: {title: from-new, pool: dev}
-`)
+`).write(t, root)
 	// Before JOB-104 reload waited for the pass: this call would time out.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -446,12 +379,12 @@ func TestReloadDuringPass(t *testing.T) {
 	close(release)
 	select {
 	case <-done:
-	case <-time.After(dialWait):
+	case <-time.After(controltest.DialWait):
 		t.Fatal("held pass did not finish")
 	}
 	require.Equal(t, []string{"from-old"}, titles(), "the held pass ran on the config it started with")
 
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	require.Equal(t, []string{"from-new", "from-old"}, titles(), "the next pass uses the new config")
 }
 
@@ -472,36 +405,29 @@ func TestStartWithBadPack(t *testing.T) {
 	root := config.Root{Dir: dir}
 
 	// First start saves the last good config.
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	dial(t, root.AdminSocket())
-	cancel()
-	require.NoError(t, <-done)
+	c := controltest.StartWith(t, root)
+	c.Stop()
 	_, err := os.Stat(root.LastGood())
 	require.NoError(t, err)
 
 	// The pack now needs a var this binary does not set.
 	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: pack_newvar}}`)
-	ctx, cancel = context.WithCancel(t.Context())
-	done = make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-	admin := dial(t, root.AdminSocket())
+	c = c.Restart()
+	ctx := t.Context()
 
 	var show rpc.ConfigShowResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodConfigShow, struct{}{}, &show))
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodConfigShow, struct{}{}, &show))
 	assert.Contains(t, show.Config["pools"], "dev", "serves the last good pools")
 	var att rpc.AttentionResult
-	require.NoError(t, admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
 	require.Len(t, att.Items, 1)
 	assert.Equal(t, rpc.AttentionConfig, att.Items[0].Kind)
 	assert.Contains(t, att.Items[0].Title, `reference "pack_newvar" not found`)
 
 	// Fixed pack: a reload clears the item.
 	write("pack.cue", `packs: p: {path: ".", prefix: "", pools: dev: {agent: "a", dir: "/w", max_sessions: 0, prompt: "hi"}}`)
-	require.NoError(t, admin.Call(ctx, rpc.MethodReload, struct{}{}, nil))
-	require.NoError(t, admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodReload, struct{}{}, nil))
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodAttention, struct{}{}, &att))
 	assert.Empty(t, att.Items)
 
 	// Host config errors still fail fast.

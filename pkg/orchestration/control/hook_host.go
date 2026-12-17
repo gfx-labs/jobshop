@@ -90,7 +90,6 @@ func (h hookHost) prepareHookRuns(ctx context.Context, cfg *config.Config, in ho
 		}
 		auto = fields.Automation
 	}
-	runs := c.runService()
 	for i, action := range in.Actions {
 		if action.Kind != "start_run" {
 			continue
@@ -104,12 +103,12 @@ func (h hookHost) prepareHookRuns(ctx context.Context, cfg *config.Config, in ho
 			sc.project = in.RunInput.Project
 		}
 		p := rpc.RunStartParams{Workflow: wf, Key: action.Key, Title: action.Title, Inputs: action.Inputs, Vars: vars}
-		plan, err := runs.PrepareRun(ctx, cfg, sc.identity(), p)
+		plan, err := c.prepareRun(ctx, cfg, sc, p)
 		if err != nil {
 			return nil, err
 		}
 		plans[i] = hooks.PreparedRun{Workflow: p.Workflow, Key: p.Key, Build: func(extra map[string]any) (store.Graph, error) {
-			return runs.BuildRun(cfg, plan, extra, "")
+			return c.buildRun(cfg, plan, extra, "")
 		}}
 	}
 	return plans, nil

@@ -10,10 +10,10 @@ import "context"
 // analyzes only what changed a lot, so repeating it is cheap.
 const optimizeSQL = "PRAGMA optimize=0x10002"
 
-// Maintain refreshes the planner statistics of the database. Open runs it
+// maintain refreshes the planner statistics of the database. Open runs it
 // once; the controller repeats it on a slow interval so a collection that
 // grew since is analyzed too.
-func (s *Store) Maintain(ctx context.Context) error {
+func (s *Store) maintain(ctx context.Context) error {
 	h := s.wlog.begin(ctx)
 	conn, err := s.db.Conn(ctx)
 	if err != nil {

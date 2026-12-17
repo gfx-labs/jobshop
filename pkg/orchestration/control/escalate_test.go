@@ -1,7 +1,6 @@
 package control_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +41,8 @@ func TestStepFailureSources(t *testing.T) {
 	// A fake clock: step 3 advances it past the lease, so the lease never
 	// expires mid-step under load (#314, #375).
 	clk := clock.NewFake(time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC))
-	admin := runRootLease(t, "2s", clk)
+	c := runRootLease(t, "2s", clk)
+	admin := c.Admin
 	// implement has retries: 3, so three failures reopen then exhaust.
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "5"}})
 	step := r.Steps[0].ID
@@ -57,7 +57,7 @@ func TestStepFailureSources(t *testing.T) {
 
 	// 2. CLI release while holding.
 	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-	s := dial(t, sess.Socket)
+	s := c.Dial(sess.Socket)
 	var cl rpc.ClaimResult
 	require.NoError(t, s.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{}, &cl))
 	require.Equal(t, step, cl.Ticket.ID)
@@ -69,7 +69,7 @@ func TestStepFailureSources(t *testing.T) {
 	// 3. Lease expiry, swept on the tick, exhausts the step.
 	claimAs(t, admin, step, "js-gone")
 	clk.Advance(3 * time.Second)
-	passUntil(t, admin, func() bool {
+	c.PassUntil(func() bool {
 		return getTicket(t, admin, step).Ticket.Status == domain.StatusClosed
 	}, "lease expiry closes the step")
 	got = getTicket(t, admin, step)
@@ -77,7 +77,7 @@ func TestStepFailureSources(t *testing.T) {
 	assert.Equal(t, 3, failures(t, got.Ticket))
 	assert.Contains(t, got.Comments[len(got.Comments)-1].Body, "lease_expired")
 	assert.Contains(t, got.Comments[len(got.Comments)-1].Body, "Retry limit 3 reached")
-	passUntil(t, admin, func() bool {
+	c.PassUntil(func() bool {
 		return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunNeedsHuman
 	}, "run needs a human")
 }
@@ -104,7 +104,8 @@ func TestStepFailureDeadSession(t *testing.T) {
 // TestStepEscalation closes the step failed at its limit, sets the run to
 // needs_human and files exactly one escalation ticket in escalate_pool.
 func TestStepEscalation(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "77"}})
 	closeStep(t, admin, r.Steps[0].ID, "done")
 	review := r.Steps[1].ID
@@ -135,11 +136,11 @@ func TestStepEscalation(t *testing.T) {
 		"last 3 comments of the step")
 
 	// Ticks repair but never duplicate.
-	pass(t, admin, 3)
+	c.Pass(3)
 	assert.Len(t, escalations(t, admin, r.Run.ID), 1)
 	// Closing the escalation does not file another for the same episode.
 	closeStep(t, admin, e.ID, "done")
-	pass(t, admin, 2)
+	c.Pass(2)
 	assert.Len(t, escalations(t, admin, r.Run.ID), 1)
 
 	// A resumed run that exhausts again is a new episode: one more ticket.
@@ -153,11 +154,12 @@ func TestStepEscalation(t *testing.T) {
 // engine does not act on, so the step stays held and the run moves on once
 // it is closed done (JOB-92). skipped is the controller's.
 func TestStepCloseFreeText(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "92"}})
 	step := r.Steps[0].ID
 	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-	s := dial(t, sess.Socket)
+	s := c.Dial(sess.Socket)
 	var cl rpc.ClaimResult
 	require.NoError(t, s.Call(t.Context(), rpc.MethodClaim, rpc.ClaimParams{}, &cl))
 	require.Equal(t, step, cl.Ticket.ID)
@@ -203,16 +205,7 @@ func TestStepRebaseNoFailure(t *testing.T) {
 
 // A deliver -> review -> merge workflow, with a review
 // round cap of 2 (JOB-98).
-const requestChangesYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-pools:
-  dev: {project: js, agent: fake, max_sessions: 1, idle_timeout: 1m, dir: %q}
-  humans: {project: js, agent: fake, max_sessions: 0, dir: %q}
-workflows:
+const requestChangesWorkflow = `workflows:
   pr-work:
     vars: [task]
     escalate_pool: humans
@@ -228,18 +221,17 @@ workflows:
 // A reviewer that keeps requesting changes past its cap sends the run to
 // needs_human.
 func TestRequestChanges(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	testutil.WriteFile(t, root.Config(), fmt.Appendf(nil, requestChangesYAML, os.Args[0], root.Dir, root.Dir), 0o600)
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").idlePool("humans", "").with(requestChangesWorkflow).root(t)
 	_, err := config.LoadFile(root.Config())
 	require.NoError(t, err)
 	rounds := filepath.Join(root.Dir, "request_changes")
 	testutil.WriteText(t, rounds, "1")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr-work", Vars: map[string]string{"task": "one round"}, Key: "one"})
-	passEventually(t, root.Dir, func() bool { return showRun(t, admin, r.Run.ID).Run.Status == domain.StatusClosed }, "run did not finish after one review round")
+	c.PassEventually(func() bool { return showRun(t, admin, r.Run.ID).Run.Status == domain.StatusClosed }, "run did not finish after one review round")
 	got := showRun(t, admin, r.Run.ID)
 	assert.Equal(t, "done", got.Run.Resolution)
 	s := stepByName(t, got)
@@ -275,7 +267,7 @@ func TestRequestChanges(t *testing.T) {
 	r = startRun(t, admin, rpc.RunStartParams{Workflow: "pr-work", Vars: map[string]string{"task": "endless"}, Key: "endless"})
 	// The controller sets needs_human, then files the escalation ticket in
 	// a later write, so wait for both (#923).
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunNeedsHuman && len(escalations(t, admin, r.Run.ID)) > 0
 	}, "run did not reach needs_human with an escalation")
 	s = stepByName(t, showRun(t, admin, r.Run.ID))
@@ -330,14 +322,15 @@ func TestRequestChangesRejected(t *testing.T) {
 // write (#492): pool, release, fence and note land in a single revision,
 // so no history entry shows the ticket held in the new pool.
 func TestHandoff(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	ctx := t.Context()
 	var a, b domain.Ticket
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "a", Pool: "dev"}, &a))
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Pool: "dev"}, &b))
 
 	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-	s := dial(t, sess.Socket)
+	s := c.Dial(sess.Socket)
 	var cl rpc.ClaimResult
 	require.NoError(t, s.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: a.ID}, &cl))
 	other := claimAs(t, admin, b.ID, "js-other")

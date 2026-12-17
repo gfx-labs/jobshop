@@ -1,0 +1,208 @@
+package control
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/goccy/go-yaml"
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
+	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
+)
+
+// prepareConfig validates the lease and verifies accepted hook manifests before
+// the controller opens a store or changes its resource caps.
+func prepareConfig(cfg *config.Config, root config.Root) (*liveConfig, error) {
+	lease := DefaultLease
+	if cfg.Lease != "" {
+		var err error
+		if lease, err = time.ParseDuration(string(cfg.Lease)); err != nil || lease <= 0 {
+			return nil, fmt.Errorf("%s: lease %q: must be a positive duration", config.FileName, cfg.Lease)
+		}
+	}
+	programs, err := hooks.LoadPrograms(context.Background(), cfg, root)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := *cfg
+	snapshot.HookDigests = map[string]string{}
+	for entry, program := range programs {
+		snapshot.HookDigests[entry] = program.Digest()
+	}
+	if cfg.HookDigests != nil && !maps.Equal(cfg.HookDigests, snapshot.HookDigests) {
+		return nil, fmt.Errorf("accepted hook manifest changed: restore the accepted callback selectors, source, roots, instance scope and grants before using last-good configuration")
+	}
+	snapshot.HookRunPins = map[string]string{}
+	for name, w := range cfg.Workflows {
+		if w.OnStart != "" {
+			snapshot.HookRunPins[name] = hooks.RunPin(programs, cfg, name)
+		}
+	}
+	rt := &hooks.Runtime{Config: &snapshot, Programs: programs}
+	return &liveConfig{cfg: rt.Config, lease: lease, hooks: rt.Programs, runtime: rt}, nil
+}
+
+// reloadWith re-reads jobshop.yaml and its packs and swaps them in. On any
+// error the old config stays active. Pool limits apply to every
+// supervisor pass that starts after reload returns; a pass in flight
+// finishes on the config it started with (JOB-104). Prompts and turn
+// timeouts apply from the next turn, agent command, args and env from the
+// next spawned host (adopted hosts go through the env refresh path).
+// Running sessions are not stopped. Telemetry settings need a restart.
+//
+// by tags the cause: "watch" for the config watcher (#533), which also
+// names the changed files. A failed watch reload raises a config-invalid
+// attention item; any good reload clears it. ctx carries the caller's span
+// (the config.reload RPC, the watcher): lock waits, the config load, the
+// resource write and each pool's preflight are its children, so a slow
+// reload names its slow part (JOB-105).
+//
+// It does not wait for a pass in flight: each pass reads the config once
+// at its start (JOB-104). What a pass reads outside the config, pool
+// quarantines, changes under the scheduler lock, conservatively: a pool
+// the new config's preflight fails is quarantined before the swap, and old
+// quarantines are cleared after it.
+func (c *Controller) reloadWith(ctx context.Context, by string, files []string) (err error) {
+	// A client that gives up (the CLI deadline) must not cancel a reload
+	// half done: keep the span and the metrics, drop the cancellation.
+	ctx, span := telemetry.StartSpan(context.WithoutCancel(ctx), "config reload", attribute.String("jobshop.reload.by", by))
+	defer func() { telemetry.End(span, err) }()
+	start := time.Now()
+	return c.configWatch.Reload(by, c.now, func() error {
+		return c.applyReload(ctx, by, files, start)
+	})
+}
+
+func (c *Controller) applyReload(ctx context.Context, by string, files []string, start time.Time) error {
+	telemetry.RecordSlow(ctx, "wait reloadMu", start, telemetry.LockSpanThreshold, nil, telemetry.AttrLock.String("reloadMu"))
+	// Where a slow reload spent its time (JOB-102).
+	locked := time.Now()
+	_, loadSpan := telemetry.StartSpan(ctx, "config load")
+	cfg, err := config.Load(c.root)
+	telemetry.End(loadSpan, err)
+	loaded := time.Now()
+	if err == nil {
+		var lc *liveConfig
+		if lc, err = prepareConfig(cfg, c.root); err == nil {
+			// Caps first: a failed write keeps the old config and caps.
+			resCtx, resSpan := telemetry.StartSpan(ctx, "set resources")
+			err = c.store.SetResources(resCtx, domain.ResourceConfig{Caps: cfg.ResourceCaps(), Providers: cfg.ResourceProviders()})
+			telemetry.End(resSpan, err)
+		}
+		if err == nil {
+			// A host still missing a prerequisite quarantines the pool
+			// again now, not at its next spawn (#728). Checked on the new
+			// config before the swap, so no pass sees the pool open.
+			preflight := time.Now()
+			failed := c.preflightFailures(ctx, cfg)
+			preflightTook := time.Since(preflight)
+			already := map[string]bool{}
+			for pool, reason := range failed {
+				already[pool] = c.sched.Quarantine(pool, reason)
+			}
+			c.hookEngine().Remember(lc.runtime)
+			old := c.live.Swap(lc).cfg
+			if !reflect.DeepEqual(old.Telemetry, cfg.Telemetry) {
+				c.log.WarnContext(ctx, "config reload: telemetry changes need a controller restart")
+			}
+			if !reflect.DeepEqual(old.Identities, cfg.Identities) {
+				// A rotated key or moved installation must not serve old tokens.
+				c.minter.Forget()
+			}
+			// The fix for a permanent spawn error is a config change.
+			if cleared := c.sched.ClearExcept(failed); len(cleared) > 0 {
+				c.log.InfoContext(ctx, "config reload: pools unquarantined", "pools", cleared)
+			}
+			for _, pool := range slices.Sorted(maps.Keys(failed)) {
+				if !already[pool] {
+					c.log.WarnContext(ctx, "pool quarantined: permanent spawn error", "pool", pool, "err", failed[pool])
+				}
+				c.ensurePoolEscalation(ctx, pool, failed[pool])
+			}
+			// New weights and cap take effect now; hosts moved on first use.
+			c.cgroups.Tune(cfg.Limits)
+			msg := "config reloaded"
+			if by != "" {
+				msg += " (" + by + ")"
+			}
+			c.log.InfoContext(ctx, msg, "files", files, "pools", len(cfg.Pools), "agents", len(cfg.Agents), "triggers", len(cfg.Triggers), "workflows", len(cfg.Workflows),
+				"took", time.Since(start), "lock_wait", locked.Sub(start), "load", loaded.Sub(locked), "preflight", preflightTook)
+			saveLastGood(c.root, c.log, lc.cfg)
+			c.configWatch.Accepted()
+			// Desk reads desk.embeds from the config: tell its live streams.
+			if c.events != nil {
+				c.events.Publish([]rpc.Event{{Kind: rpc.EventKindState}})
+			}
+			// A removed pool orphans its queue; say so now, not next tick.
+			c.passStep(ctx, cfg, "report_orphans", c.reportOrphans)
+			return nil
+		}
+	}
+	c.log.ErrorContext(ctx, "config reload failed, keeping old config", "err", err, "by", by, "files", files)
+	return err
+}
+
+// saveLastGood records cfg for a later start whose live packs fail (#227).
+// It runs after every good load, so it also logs the load's warnings.
+func saveLastGood(root config.Root, log *slog.Logger, cfg *config.Config) {
+	for _, w := range cfg.Warnings {
+		log.Warn("config: " + w)
+	}
+	if err := config.SaveLastGood(root.LastGood(), cfg); err != nil {
+		log.Warn("config: save last good", "err", err)
+	}
+}
+
+func (c *Controller) reloadConfig(ctx context.Context, sc scope, _ struct{}) (any, error) {
+	if err := c.requireGrant(sc, "config-reload", "config reload"); err != nil {
+		return nil, err
+	}
+	if err := c.reloadWith(ctx, "", nil); err != nil {
+		return nil, err
+	}
+	cfg := c.config()
+	return rpc.ReloadResult{Pools: len(cfg.Pools), Agents: len(cfg.Agents), Triggers: len(cfg.Triggers), Workflows: len(cfg.Workflows)}, nil
+}
+
+// configShow returns the active config, not a fresh read of the file, so
+// it shows what the controller runs with after the last good reload.
+func (c *Controller) configShow(_ context.Context, sc scope, _ struct{}) (any, error) {
+	if err := c.requireGrant(sc, "config-show", "config show"); err != nil {
+		return nil, err
+	}
+	return showConfig(c.config())
+}
+
+// showConfig returns the resolved configuration with the public YAML keys.
+func showConfig(cfg *config.Config) (any, error) {
+	// Round trip through YAML so keys match jobshop.yaml, not Go names.
+	b, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := rpc.ConfigShowResult{Config: map[string]any{}, Sources: cfg.Sources, Disabled: cfg.Disabled}
+	for _, in := range cfg.Instances {
+		out.Instances = append(out.Instances, rpc.PackInstance(in))
+	}
+	if cfg.Reload.Watch {
+		out.Watch = &rpc.ConfigWatch{On: true, Files: len(cfg.Watch.Files), Dirs: len(cfg.Watch.Dirs) + len(cfg.Watch.CUEDirs)}
+	}
+	if err := yaml.Unmarshal(b, &out.Config); err != nil {
+		return nil, err
+	}
+	// The resolved kind patterns, defaults included (#524).
+	out.Config["learnings"] = map[string]any{"kinds": cfg.LearningKinds()}
+	if out.Sources == nil {
+		out.Sources = map[string][]string{}
+	}
+	return out, nil
+}

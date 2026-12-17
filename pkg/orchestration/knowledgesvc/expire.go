@@ -20,7 +20,7 @@ const learnRefPages = 10
 // ExpireDue is the housekeeping step for automatic learning expiry (JOB-220).
 // A failed lookup of open issues and PRs expires nothing.
 func (s *Service) ExpireDue(ctx context.Context, cfg *config.Config) {
-	after := cfg.LearningExpireAfter()
+	after := cfg.Learnings.ExpireAfter.OrZero(config.DefaultLearningExpireAfter)
 	if after <= 0 {
 		return
 	}

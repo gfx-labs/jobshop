@@ -1,8 +1,6 @@
 package control_test
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
@@ -42,7 +39,8 @@ func bwrapWorks(t *testing.T) {
 // still closes its ticket over cli.sock.
 func TestSandboxedSession(t *testing.T) {
 	bwrapWorks(t)
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().root(t)
 	other := filepath.Join(root.Dir, "sessions", "js-other")
 	require.NoError(t, os.MkdirAll(other, 0o700))
 	testutil.WriteText(t, filepath.Join(other, "secret"), "x")
@@ -50,16 +48,16 @@ func TestSandboxedSession(t *testing.T) {
 	require.NoError(t, os.MkdirAll(work, 0o700))
 	// The test binary (host and agent) lives in a temp dir that the
 	// sandbox must see; it is bound through the agent command's dir.
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n    env: {SANDBOX_PROBE: %q}\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n    sandbox: {backend: bubblewrap, ro: %s}\n",
-		os.Args[0], root.Dir+"|"+other, work, testSystemRO)
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	newConfig().
+		agentEnv("SANDBOX_PROBE", root.Dir+"|"+other).
+		fakePool("dev", fmt.Sprintf("dir: %q\nsandbox: {backend: bubblewrap, ro: %s}", work, testSystemRO)).
+		write(t, root)
+	c := startPoolReal(t, root)
+	admin := c.Admin
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	var endedWhy string
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		var got []domain.Ticket
 		err := admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{Status: domain.StatusClosed, Kind: domain.KindTask}, &got)
 		if err == nil && len(got) == 1 && got[0].ID == task.ID {
@@ -126,13 +124,13 @@ func sandboxProbe() {
 // fails the spawn naming it, quarantines the pool with an attention item,
 // and leaves the ticket ready for the next session (JOB-67).
 func TestShellProbeQuarantines(t *testing.T) {
-	root, start := poolRootOpt(t, "1m", control.Options{ShellProbe: []string{"sh", "no-such-tool-67"}})
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
+	c := startPool(t, root, control.Options{ShellProbe: []string{"sh", "no-such-tool-67"}})
+	admin := c.Admin
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	var st rpc.PoolStatusResult
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
 		return st.Quarantined["dev"] != ""
 	}, "pool quarantined")
@@ -167,8 +165,8 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 	// PATH for the controller: only sh's dir, with no jobshop in it.
 	t.Setenv("PATH", filepath.Dir(sh))
 
-	dir := controltest.ShortDir(t)
-	root := config.Root{Dir: dir}
+	root := newConfig().pack("pack.cue").selfAgent().idlePool("dev", "").root(t)
+	dir := root.Dir
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o750))
 	exe := filepath.Join(bin, "jobshop")
@@ -194,27 +192,14 @@ func TestCommandStepFindsJobshop(t *testing.T) {
 	}
 }
 `)
-	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\npools:\n  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}\n", os.Args[0], dir)
-	controltest.WriteConfig(t, root, cfg)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
 	clk := clock.NewFake(time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC))
-	go func() {
-		done <- control.Run(ctx, root, withPass(dir, control.Options{Tick: time.Hour, Clock: clk, HostExe: exe}))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			require.NoError(t, err)
-		}
-	})
-	admin := dial(t, root.AdminSocket())
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "ver", Vars: map[string]string{"issue": "1"}})
-	passUntilWall(t, root, func() bool {
-		return showRun(t, admin, r.Run.ID).Steps[0].Status == domain.StatusClosed
+	c := controltest.StartWith(t, root, controltest.WithClock(clk), controltest.WithHostExe(exe))
+	r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "ver", Vars: map[string]string{"issue": "1"}})
+	c.PassUntil(func() bool {
+		return showRun(t, c.Admin, r.Run.ID).Steps[0].Status == domain.StatusClosed
 	}, "step done")
-	f := stepFields(t, showRun(t, admin, r.Run.ID).Steps[0])
+	f := stepFields(t, showRun(t, c.Admin, r.Run.ID).Steps[0])
 	require.Equal(t, "ok", f.Result, f.Output)
 	assert.Equal(t, 2, strings.Count(f.Output, "jobshop test-version"), f.Output)
 }

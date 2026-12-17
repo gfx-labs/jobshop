@@ -239,6 +239,47 @@ func TestWaitValidate(t *testing.T) {
 	require.ErrorIs(t, w.Validate(), domain.ErrInvalid, "reason is required")
 }
 
+func TestPlacementAndStepPolicy(t *testing.T) {
+	t.Parallel()
+	spec := domain.PlacementSpec{
+		Required:  []string{"pr:1"},
+		PreferFor: "5m",
+		Options: []domain.PlacementOption{
+			{Pool: "b", Resources: []string{"pr:1", "gpu"}, Weight: 10},
+			{Pool: "a", Weight: 50, When: "drop"},
+			{Pool: "c", Weight: 20},
+		},
+	}
+	clone := spec.Clone()
+	clone.Options[0].Pool = "mutated"
+	assert.Equal(t, "b", spec.Options[0].Pool)
+	require.NoError(t, spec.Validate())
+
+	resolved, err := domain.ResolvePlacement(spec, domain.PlacementResolver{
+		EvalWhen:         func(when string) (bool, error) { return when != "drop", nil },
+		ResolvePool:      func(pool string) (string, error) { return "p-" + pool, nil },
+		ResolveResources: func(keys []string) ([]string, error) { return keys, nil },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5*time.Minute/time.Millisecond), resolved.PreferMS)
+	assert.Equal(t, []domain.PlacementOption{
+		{Pool: "p-c", Resources: []string{"pr:1"}, Weight: 20},
+		{Pool: "p-b", Resources: []string{"pr:1", "gpu"}, Weight: 10},
+	}, resolved.Options)
+
+	argv, err := domain.ParseCommandArgv("echo hi")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sh", "-c", "echo hi"}, argv)
+	_, err = domain.ParseCommandArgv([]string{"echo", "a\x00b"})
+	require.Error(t, err)
+
+	neg := -1
+	require.Error(t, domain.ValidateStepPolicy(domain.StepPolicy{HasPlacement: true, HasPool: true}))
+	require.Error(t, domain.ValidateStepPolicy(domain.StepPolicy{MaxReviewRounds: &neg}))
+	require.Error(t, domain.ValidateStepPolicy(domain.StepPolicy{OnRequestChanges: "a", Needs: []string{"b"}}))
+	require.NoError(t, domain.ValidateStepPolicy(domain.StepPolicy{OnRequestChanges: "b", Needs: []string{"b"}}))
+}
+
 func TestIssueRef(t *testing.T) {
 	t.Parallel()
 	ref, ok := domain.ParseIssueRef("", "", "acme/widget#42")

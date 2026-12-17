@@ -121,14 +121,14 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 	testutil.WriteText(t, pack, "pools: [broken\n")
 	require.Error(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "one", prompt(c), "the running config stays")
-	items, err := c.conversations().AttentionItems(t.Context(), c.config())
+	items, err := c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, rpc.AttentionConfigInvalid, items[0].Kind)
 	assert.False(t, items[0].Since.IsZero())
 	clk.advance(time.Second) // shorter than the debounce
 	require.Error(t, c.reload())
-	after, err := c.conversations().AttentionItems(t.Context(), c.config())
+	after, err := c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	require.Len(t, after, 1)
 	assert.Equal(t, items[0].Since, after[0].Since, "a manual failure leaves the watch failure in place")
@@ -138,7 +138,7 @@ func TestConfigWatchBadPackRaisesAttention(t *testing.T) {
 `)
 	require.NoError(t, fireDebounce(t, clk, res).err)
 	assert.Equal(t, "fixed", prompt(c))
-	items, err = c.conversations().AttentionItems(t.Context(), c.config())
+	items, err = c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	assert.Empty(t, items, "a good change clears it")
 }
@@ -265,12 +265,13 @@ func TestConfigWatchRedactRules(t *testing.T) {
 // back into during a pass or an event job (JOB-104, JOB-145). The engine's
 // own code is checked by TestPassConfigInEngine in pkg/orchestration/triggers.
 var passRoots = []string{
-	"tick", "fireTriggerEvent", "signalPoolQuarantined", "signalResourceWait",
+	"tick", "fireTriggerEvent", "fireFinding", "signalPoolQuarantined", "signalResourceWait",
 	"signalIngest", "signalLinearIssues", "waitsOnQuestion", "editsHold", "runTriggers",
 }
 
-// passLoads may read the live config: tick loads it once per pass.
-var passLoads = map[string]bool{"tick": true}
+// passLoads may read the live config: tick loads it once per pass, and
+// hooksFor only resolves the compiled hook runtime matching the pass cfg.
+var passLoads = map[string]bool{"tick": true, "hooksFor": true}
 
 // liveReads are the Controller members that read the live config. Pass
 // code takes the pass's cfg instead, so a reload mid-pass cannot mix two

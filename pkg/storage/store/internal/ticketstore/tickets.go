@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/nullism/bqb"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
 
 // Backend supplies engine-specific transaction, dialect, and query behavior.
@@ -26,13 +28,43 @@ type Backend struct {
 	Bind             func(*sql.Tx) DBTX
 	Write            func(context.Context, func(*sql.Tx) error) error
 	Render           func(*bqb.Query) (string, []any, error)
-	Candidate        func(context.Context, *sql.Tx, store.ClaimNext) (string, error)
+	ListQuery        func(store.Filter, int64) (*bqb.Query, error)
+	CandidateQuery   func(store.ClaimNext, int64) *bqb.Query
+	EndedExpr        string
+	RecallSQL        string
+	RecallMatch      func([]string) []string
+	RecallRead       func(context.Context, func(DBTX) error) error
+	Maintain         func(context.Context) error
 	Constraint       func(error) error
 	LabelsForSQL     string
 	LabelsArg        func([]string) (any, error)
 	AddTicketMetaSQL string
 	Collections      CollectionDialect
 	PrecheckLeases   bool
+}
+
+// slow records a child span when a store call takes at least store.SlowCall
+// under a recording span in ctx (JOB-105). Arguments never go on a span.
+func slow(ctx context.Context, op, coll string, start time.Time, errp *error) {
+	if time.Since(start) < store.SlowCall {
+		return
+	}
+	attrs := []attribute.KeyValue{telemetry.AttrStoreOp.String(op)}
+	name := "store " + op
+	if coll != "" {
+		attrs = append(attrs, telemetry.AttrStoreColl.String(coll))
+		name = "store " + coll + "." + op
+	}
+	telemetry.RecordSlow(ctx, name, start, store.SlowCall, *errp, attrs...)
+}
+
+// Maintain runs engine-specific planner maintenance when configured.
+func (s *Core) Maintain(ctx context.Context) (err error) {
+	defer slow(ctx, "maintain", "", time.Now(), &err)
+	if s.engine.Maintain == nil {
+		return nil
+	}
+	return s.engine.Maintain(ctx)
 }
 
 // Core owns the ticket clock, ID generators, and collection registry for one store.
@@ -123,23 +155,6 @@ func notFound(err error, id string) error {
 	return err
 }
 
-func (s *Core) labelsFor(ctx context.Context, db DBTX, ids []string) ([]labelRow, error) {
-	if len(ids) == 0 {
-		return []labelRow{}, nil
-	}
-	var arg any = ids
-	if s.engine.LabelsArg != nil {
-		var err error
-		if arg, err = s.engine.LabelsArg(ids); err != nil {
-			return nil, err
-		}
-	}
-	return scanMany(ctx, db, s.engine.LabelsForSQL, func(r *sql.Rows) (labelRow, error) {
-		var l labelRow
-		return l, r.Scan(&l.TicketID, &l.Label)
-	}, arg)
-}
-
 func (s *Core) withLabels(ctx context.Context, db DBTX, ts []domain.Ticket) ([]domain.Ticket, error) {
 	if len(ts) == 0 {
 		return ts, nil
@@ -150,19 +165,30 @@ func (s *Core) withLabels(ctx context.Context, db DBTX, ts []domain.Ticket) ([]d
 		idx[t.ID] = i
 		keys[i] = t.ID
 	}
-	rows, err := s.labelsFor(ctx, db, keys)
+	var arg any = keys
+	if s.engine.LabelsArg != nil {
+		var err error
+		if arg, err = s.engine.LabelsArg(keys); err != nil {
+			return nil, err
+		}
+	}
+	err := eachQuery(ctx, db, s.engine.LabelsForSQL, func(r *sql.Rows) error {
+		var id, label string
+		if err := r.Scan(&id, &label); err != nil {
+			return err
+		}
+		i := idx[id]
+		ts[i].Labels = append(ts[i].Labels, label)
+		return nil
+	}, arg)
 	if err != nil {
 		return nil, err
-	}
-	for _, r := range rows {
-		i := idx[r.TicketID]
-		ts[i].Labels = append(ts[i].Labels, r.Label)
 	}
 	return ts, nil
 }
 
 func (s *Core) get(ctx context.Context, db DBTX, id string) (domain.Ticket, error) {
-	r, err := getTicket(ctx, db, id)
+	r, err := scanTicket(db.QueryRowContext(ctx, getTicketSQL, id))
 	if err != nil {
 		return domain.Ticket{}, notFound(err, id)
 	}
@@ -174,7 +200,8 @@ func (s *Core) get(ctx context.Context, db DBTX, id string) (domain.Ticket, erro
 }
 
 // Get returns one ticket with its labels.
-func (s *Core) Get(ctx context.Context, id string) (domain.Ticket, error) {
+func (s *Core) Get(ctx context.Context, id string) (t domain.Ticket, err error) {
+	defer slow(ctx, "get", "", time.Now(), &err)
 	return s.get(ctx, s.engine.Reader, id)
 }
 
@@ -186,7 +213,7 @@ func history(ctx context.Context, db DBTX, t domain.Ticket, at time.Time, actor,
 			return err
 		}
 	}
-	return insertHistory(ctx, db, t.ID, NS(at), actor, op, t.Revision, string(d))
+	return execSQL(ctx, db, insertHistorySQL, t.ID, NS(at), actor, op, t.Revision, string(d))
 }
 
 // mutate is the single write path for an existing ticket: load, apply fn,
@@ -332,6 +359,7 @@ func (s *Core) Classify(err error, id string) error {
 // Apply checks Unclaimed, inserts tickets, re-parents, removes and adds
 // edges in one transaction.
 func (s *Core) Apply(ctx context.Context, actor string, g store.Graph) (out []domain.Ticket, err error) {
+	defer slow(ctx, "apply", "", time.Now(), &err)
 	err = s.tx(ctx, func(db DBTX) error {
 		for _, id := range slices.Sorted(maps.Keys(g.Revisions)) {
 			t, err := s.get(ctx, db, id)
@@ -343,7 +371,7 @@ func (s *Core) Apply(ctx context.Context, actor string, g store.Graph) (out []do
 			}
 		}
 		for id, count := range g.Children {
-			n, err := countChildren(ctx, db, id)
+			n, err := scanVal[int64](ctx, db, countChildrenSQL, id)
 			if err != nil {
 				return err
 			}
@@ -376,7 +404,7 @@ func (s *Core) Apply(ctx context.Context, actor string, g store.Graph) (out []do
 			}); err != nil {
 				return err
 			}
-			if err := setParent(ctx, db, sql.NullString{String: parent, Valid: parent != ""}, id); err != nil {
+			if err := execSQL(ctx, db, setParentSQL, sql.NullString{String: parent, Valid: parent != ""}, id); err != nil {
 				return err
 			}
 		}
@@ -444,22 +472,22 @@ func (s *Core) mint(ctx context.Context, db DBTX, project, tag string) (string, 
 	}
 	return ids.Mint(g, s.prefix(project), tag, func(prefix string) (int64, error) {
 		return nextSeq(ctx, db, prefix)
-	}, func(id string) (bool, error) { return ticketExists(ctx, db, id) })
+	}, func(id string) (bool, error) { return scanVal[bool](ctx, db, ticketExistsSQL, id) })
 }
 
 // nextSeq bumps prefix's seq counter. The first use starts it past every
 // seq-shaped id already under the prefix.
 func nextSeq(ctx context.Context, db DBTX, prefix string) (int64, error) {
-	n, err := bumpSeq(ctx, db, prefix)
+	n, err := scanVal[int64](ctx, db, bumpSeqSQL, prefix)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return n, err
 	}
-	existing, err := ticketIDsWithPrefix(ctx, db, prefix+"-")
+	existing, err := scanStrings(ctx, db, ticketIDsWithPrefixSQL, prefix+"-")
 	if err != nil {
 		return 0, err
 	}
 	n = ids.SeqStart(prefix, existing)
-	return n, startSeq(ctx, db, prefix, n)
+	return n, execSQL(ctx, db, startSeqSQL, prefix, n)
 }
 
 // idTag is the kind tag in a new id: sessions get one so their ids are
@@ -483,6 +511,7 @@ func Limit(n int) int64 {
 // Holder changes (pre-assignment) are allowed only while the ticket is
 // open.
 func (s *Core) Update(ctx context.Context, actor, id string, u store.Update) (t domain.Ticket, err error) {
+	defer slow(ctx, "update", "", time.Now(), &err)
 	if u.Comment != "" && strings.TrimSpace(u.Comment) == "" {
 		return domain.Ticket{}, fmt.Errorf("%w: empty comment", domain.ErrInvalid)
 	}
@@ -523,7 +552,7 @@ func (s *Core) Update(ctx context.Context, actor, id string, u store.Update) (t 
 			t.Labels = append(t.Labels, l)
 		}
 		for _, l := range u.RemoveLabels {
-			n, err := deleteLabel(ctx, db, id, l)
+			n, err := execRows(ctx, db, deleteLabelSQL, id, l)
 			if err != nil {
 				return err
 			}
@@ -536,7 +565,7 @@ func (s *Core) Update(ctx context.Context, actor, id string, u store.Update) (t 
 			t.Labels = slices.DeleteFunc(t.Labels, func(x string) bool { return x == l })
 		}
 		if u.Comment != "" {
-			cid, err := insertComment(ctx, db, id, actor, u.Comment, NS(now))
+			cid, err := scanVal[int64](ctx, db, insertCommentSQL, id, actor, u.Comment, NS(now))
 			if err != nil {
 				return s.Classify(err, id)
 			}
@@ -567,7 +596,7 @@ func (s *Core) addEdge(ctx context.Context, db DBTX, actor string, e domain.Edge
 		return fmt.Errorf("%w: self edge on %s", domain.ErrInvalid, e.From)
 	}
 	if e.Kind.Blocking() {
-		cycle, err := blockingPathExists(ctx, db, e.From, e.To)
+		cycle, err := scanVal[bool](ctx, db, blockingPathExistsSQL, e.From, e.To)
 		if err != nil {
 			return err
 		}
@@ -576,7 +605,7 @@ func (s *Core) addEdge(ctx context.Context, db DBTX, actor string, e domain.Edge
 		}
 	}
 	now := s.now()
-	if err := insertEdge(ctx, db, e.From, e.To, string(e.Kind), NS(now)); err != nil {
+	if err := execSQL(ctx, db, insertEdgeSQL, e.From, e.To, string(e.Kind), NS(now)); err != nil {
 		return s.Classify(err, e.From)
 	}
 	t, err := s.get(ctx, db, e.From)
@@ -587,7 +616,7 @@ func (s *Core) addEdge(ctx context.Context, db DBTX, actor string, e domain.Edge
 }
 
 func (s *Core) removeEdge(ctx context.Context, db DBTX, actor string, e domain.Edge) error {
-	n, err := deleteEdge(ctx, db, e.From, e.To, string(e.Kind))
+	n, err := execRows(ctx, db, deleteEdgeSQL, e.From, e.To, string(e.Kind))
 	if err != nil {
 		return err
 	}
@@ -606,12 +635,12 @@ func (s *Core) addLabel(ctx context.Context, db DBTX, id, label string) error {
 	if label == "" {
 		return fmt.Errorf("%w: empty label", domain.ErrInvalid)
 	}
-	_, err := insertLabel(ctx, db, id, label)
-	return s.Classify(err, id)
+	return s.Classify(execSQL(ctx, db, insertLabelSQL, id, label), id)
 }
 
 // Record adds a history row without changing the ticket.
-func (s *Core) Record(ctx context.Context, actor, id, op string, diff any) error {
+func (s *Core) Record(ctx context.Context, actor, id, op string, diff any) (err error) {
+	defer slow(ctx, "record", "", time.Now(), &err)
 	return s.tx(ctx, func(db DBTX) error {
 		t, err := s.get(ctx, db, id)
 		if err != nil {
@@ -632,7 +661,7 @@ func (s *Core) graphComment(ctx context.Context, db DBTX, actor string, c store.
 		return err
 	}
 	now := s.now()
-	cid, err := insertComment(ctx, db, c.TicketID, actor, c.Body, NS(now))
+	cid, err := scanVal[int64](ctx, db, insertCommentSQL, c.TicketID, actor, c.Body, NS(now))
 	if err != nil {
 		return s.Classify(err, c.TicketID)
 	}

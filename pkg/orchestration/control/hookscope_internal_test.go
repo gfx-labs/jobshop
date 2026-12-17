@@ -47,9 +47,9 @@ func startHookRun(t *testing.T, root config.Root, accepted *liveConfig) (*Contro
 	c := &Controller{store: db, root: root, live: new(atomic.Pointer[liveConfig])}
 	c.live.Store(accepted)
 	params := rpc.RunStartParams{Workflow: "work"}
-	rp, err := c.runService().PlanRun(t.Context(), accepted.cfg, rpc.Whoami{Admin: true}, params)
+	rp, err := c.planRun(t.Context(), accepted.cfg, scope{admin: true}, params)
 	require.NoError(t, err)
-	graph, err := c.runService().BuildRun(accepted.cfg, rp, nil, "")
+	graph, err := c.buildRun(accepted.cfg, rp, nil, "")
 	require.NoError(t, err)
 	created, err := db.Apply(t.Context(), "test", graph)
 	require.NoError(t, err)

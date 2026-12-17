@@ -4,7 +4,7 @@
 //
 // The controller supplies tickets and subsystem rows through Source.
 // Actions only describes choices, so a supervisor read cannot change work.
-// pkg/conversation/service validates and applies the selected answer.
+// pkg/orchestration/control validates and applies the selected answer.
 package attention
 
 import (

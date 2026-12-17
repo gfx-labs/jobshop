@@ -16,7 +16,7 @@ import (
 
 type runCmd struct {
 	Start  runStartCmd  `cmd:"" help:"Start a workflow run: a run ticket and one step ticket per workflow step."`
-	Show   runShowCmd   `cmd:"" help:"Show a run's state, vars and steps."`
+	Show   runShowCmd   `cmd:"" set:"id_help=Run id." help:"Show a run's state, vars and steps."`
 	List   runListCmd   `cmd:"" help:"List runs, newest first."`
 	Cancel runCancelCmd `cmd:"" help:"Close a run and its open steps as cancelled."`
 	Resume runResumeCmd `cmd:"" help:"Reopen a run's step (default: the first unfinished) with failures reset."`
@@ -32,12 +32,12 @@ func (c runStartCmd) Run(g *Globals) error {
 }
 
 type runShowCmd struct {
-	ID   string `arg:"" help:"Run id."`
-	JSON bool   `help:"Print JSON."`
+	rpc.IDParams `embed:""`
+	JSON         bool `help:"Print JSON."`
 }
 
 func (c runShowCmd) Run(g *Globals) error {
-	return g.runCall(rpc.MethodRunShow, rpc.IDParams{ID: c.ID}, c.JSON)
+	return g.runCall(rpc.MethodRunShow, c.IDParams, c.JSON)
 }
 
 type runListCmd struct {
@@ -58,11 +58,7 @@ func (c runListCmd) Run(g *Globals) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(out)
-	if err != nil {
-		return err
-	}
-	return printJSON(raw)
+	return printJSON(out)
 }
 
 // briefRun is one line of `run list --brief`: what a planner pass reads,
@@ -109,14 +105,7 @@ func (c runResumeCmd) Run(g *Globals) error {
 // runCall calls a method returning rpc.RunResult and prints it as text,
 // or as JSON with asJSON.
 func (g *Globals) runCall(method string, params any, asJSON bool) error {
-	if asJSON {
-		return g.call(method, params, nil)
-	}
-	var r rpc.RunResult
-	if err := g.call(method, params, &r); err != nil {
-		return err
-	}
-	return printRun(os.Stdout, r)
+	return callOrPrint(g, method, params, asJSON, func(r rpc.RunResult) error { return printRun(os.Stdout, r) })
 }
 
 // printRun writes the run line, its vars, then one line per step: index,
@@ -238,25 +227,17 @@ func printRun(w io.Writer, r rpc.RunResult) error {
 
 type batchCmd struct {
 	Start batchStartCmd `cmd:"" help:"Start one run per issue under a batch, with ordered cross-run edges."`
-	Show  batchShowCmd  `cmd:"" help:"Show a batch's state and one line per member run."`
+	Show  batchShowCmd  `cmd:"" set:"id_help=Batch id or key." help:"Show a batch's state and one line per member run."`
 	List  batchListCmd  `cmd:"" help:"List open batches."`
 }
 
 type batchShowCmd struct {
-	ID   string `arg:"" help:"Batch id or key."`
-	JSON bool   `help:"Print JSON."`
+	rpc.IDParams `embed:""`
+	JSON         bool `help:"Print JSON."`
 }
 
 func (c batchShowCmd) Run(g *Globals) error {
-	p := rpc.IDParams{ID: c.ID}
-	if c.JSON {
-		return g.call(rpc.MethodBatchShow, p, nil)
-	}
-	var r rpc.BatchResult
-	if err := g.call(rpc.MethodBatchShow, p, &r); err != nil {
-		return err
-	}
-	return printBatch(os.Stdout, r)
+	return callOrPrint(g, rpc.MethodBatchShow, c.IDParams, c.JSON, func(r rpc.BatchResult) error { return printBatch(os.Stdout, r) })
 }
 
 type batchListCmd rpc.BatchListParams
@@ -271,14 +252,7 @@ type batchStartCmd struct {
 }
 
 func (c batchStartCmd) Run(g *Globals) error {
-	if c.JSON {
-		return g.call(rpc.MethodBatchStart, c.BatchStartParams, nil)
-	}
-	var r rpc.BatchResult
-	if err := g.call(rpc.MethodBatchStart, c.BatchStartParams, &r); err != nil {
-		return err
-	}
-	return printBatch(os.Stdout, r)
+	return callOrPrint(g, rpc.MethodBatchStart, c.BatchStartParams, c.JSON, func(r rpc.BatchResult) error { return printBatch(os.Stdout, r) })
 }
 
 // printBatch writes the batch line, its order, then one line per member

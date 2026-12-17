@@ -55,19 +55,19 @@ recovery sweeps revisit incomplete work.
 | --- | --- |
 | Lifecycle decisions and capacity | `workflow`, `scaleplan` |
 | Ticket graph, timeline and trace reads | `ticketview` |
-| PR checks and tracker reads/writes | `activity`, `tracker` |
+| PR checks and tracker reads/writes | `activity`, `linearsvc`, `threads`, `control` |
 | Learnings, local memory and expiry | `knowledgesvc` |
 | Chat routing and decision validation | `conversation`, `conversation/attention` |
-| Prompts and turns | `sessionrun` |
+| Prompts, turns, orphan scans and pruning | `control` |
 | Launch preparation and worktrees | `execution/session` |
 | Run callback scheduling | `hooks` |
 | Slow tick evidence | `tickprobe` |
 
-`scaleplan` owns drains, quarantine and scaling history. `sessionrun` tracks
-orphan scans and pruning. `workflow` serializes wait passes and coalesces
-wakes. `runtime` owns controller bootstrap, config watching, reloads and
-housekeeping schedules. Control applies the resulting writes
-and initializes each service independently in `control/services.go`.
+`scaleplan` owns drains, quarantine and scaling history. `workflow` serializes
+wait passes and coalesces wakes. `control` owns controller bootstrap, config
+watching, reloads, housekeeping schedules, session runners, prompts, orphan
+scans, pruning, run/conversation mutations and initializes each service
+independently in `control/services.go`.
 
 ## Build and inspect
 

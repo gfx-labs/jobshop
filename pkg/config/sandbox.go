@@ -311,8 +311,8 @@ func checkProfileRefs[T any](kind, section string, names []string, profiles map[
 
 func checkProfiles[T any, PT profiledConfig[T]](c *Config, section string, profiles map[string]T) error {
 	for name, s := range profiles {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: %s: name %q must match %s", c.sourceFile(section, name), section, name, namePattern)
+		if err := checkName(fmt.Sprintf("%s: %s: name", c.sourceFile(section, name), section), name); err != nil {
+			return err
 		}
 		if len(PT(&s).profileNames()) > 0 {
 			return fmt.Errorf("%s: %s.%s: a profile cannot name profiles", c.sourceFile(section, name), section, name)

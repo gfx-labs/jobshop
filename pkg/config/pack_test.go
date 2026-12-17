@@ -85,7 +85,7 @@ triggers:
 	p := c.Pools["dev"]
 	assert.Equal(t, "/src", p.Repo)
 	assert.Equal(t, 5, p.MaxSessions, "host overrides one field")
-	assert.Equal(t, "2m", p.IdleTimeout, "later instance overrides earlier")
+	assert.Equal(t, Dur("2m"), p.IdleTimeout, "later instance overrides earlier")
 	assert.Equal(t, "pack prompt\n", p.Prompt)
 	assert.Equal(t, "js", p.Project)
 	assert.Equal(t, "Plan /src", c.Triggers["t"].Ticket.Title)

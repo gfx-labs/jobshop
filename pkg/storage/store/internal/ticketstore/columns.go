@@ -46,7 +46,7 @@ func fieldColumns(fields json.RawMessage) fieldCols {
 // syncMeta rewrites ticket_meta, the lookup rows for List's meta filter,
 // from meta: one row per string value meta[pack][key].
 func (s *Core) syncMeta(ctx context.Context, db DBTX, id string, meta json.RawMessage) error {
-	if err := clearTicketMeta(ctx, db, id); err != nil {
+	if err := execSQL(ctx, db, clearTicketMetaSQL, id); err != nil {
 		return err
 	}
 	var m map[string]map[string]json.RawMessage
@@ -75,7 +75,7 @@ func (s *Core) syncMeta(ctx context.Context, db DBTX, id string, meta json.RawMe
 // syncResources rewrites ticket_resources from fields.resources (#426),
 // so the slot queries join a table instead of reading JSON.
 func syncResources(ctx context.Context, db DBTX, id string, fields json.RawMessage) error {
-	if err := clearTicketResources(ctx, db, id); err != nil {
+	if err := execSQL(ctx, db, clearTicketResourcesSQL, id); err != nil {
 		return err
 	}
 	var f struct {
@@ -85,7 +85,7 @@ func syncResources(ctx context.Context, db DBTX, id string, fields json.RawMessa
 		return nil
 	}
 	for _, k := range f.Resources {
-		if err := addTicketResource(ctx, db, id, k, domain.ResourceName(k)); err != nil {
+		if err := execSQL(ctx, db, addTicketResourceSQL, id, k, domain.ResourceName(k)); err != nil {
 			return err
 		}
 	}

@@ -1,14 +1,12 @@
 package control
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketview"
@@ -93,19 +91,13 @@ func (c *Controller) now() time.Time { return c.clk().Now() }
 // after is time.After on the controller's clock.
 func (c *Controller) after(d time.Duration) <-chan time.Time { return c.clk().After(d) }
 
-// endSession stops a session's socket, frees everything it held and removes
-// its worktree.
-func (c *Controller) endSession(ctx context.Context, cfg *config.Config, id, reason string) {
-	c.sessions().EndSession(ctx, cfg, id, reason)
-}
-
 // sessionInfoOf is sessionInfo given the session's ticket (nil if it has
 // none) and the in-progress tickets it holds.
 func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain.Ticket) rpc.SessionInfo {
 	dir := c.root.SessionDir(id)
 	info := rpc.LiveSessionInfo(id, sess, held)
 	info.Alive, info.HostPid = session.HostAlive(dir), session.HostPid(dir)
-	c.super.FillInfo(id, &info)
+	c.super.fillInfo(id, &info)
 	if info.ToolTarget != "" || info.ToolIntent != "" {
 		// A command line can carry a secret: redact as the journal is.
 		red := c.redactor(sessionEnv(dir))
@@ -125,7 +117,7 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 
 // sessionBusy reports whether the controller runs a turn on the session now.
 func (c *Controller) sessionBusy(id string) bool {
-	return c.super.Busy(id)
+	return c.super.busy(id)
 }
 
 func (c *Controller) whoami(_ context.Context, sc scope, _ struct{}) (any, error) {
@@ -210,51 +202,6 @@ func (c *Controller) ticketTrace(ctx context.Context, sc scope, p rpc.TraceParam
 
 func (c *Controller) runLinks(ctx context.Context, run domain.Ticket, steps []domain.Ticket) ([]string, string, error) {
 	return c.views().RunLinks(ctx, run, steps)
-}
-
-func (c *Controller) upsert(ctx context.Context, sc scope, p rpc.UpsertParams) (any, error) {
-	if err := requireAdmin(sc, "ticket upsert"); err != nil {
-		return nil, err
-	}
-	if p.Key == "" {
-		return nil, fmt.Errorf("%w: upsert needs a key", domain.ErrInvalid)
-	}
-	project, err := c.project(sc, p.Project)
-	if err != nil {
-		return nil, err
-	}
-	p.Project = project
-	return c.tickets().Upsert(ctx, sc.actor, p, func(ctx context.Context, p rpc.CloseParams) (domain.Ticket, error) {
-		v, err := c.closeTicket(ctx, sc, p)
-		if err != nil {
-			return domain.Ticket{}, err
-		}
-		return v.(domain.Ticket), nil
-	})
-}
-
-func (c *Controller) orphaned(ctx context.Context, cfg *config.Config, project string, limit int) ([]domain.Ticket, error) {
-	return c.tickets().Orphaned(ctx, cfg, project, limit)
-}
-
-func (c *Controller) writeKeyClaim(ctx context.Context, sc scope, p rpc.WriteKeyParams) (any, error) {
-	return c.tickets().WriteKeyClaim(ctx, sc.project, sc.actor, p)
-}
-
-func (c *Controller) writeKeyFinish(ctx context.Context, sc scope, p rpc.WriteKeyParams) (any, error) {
-	return c.tickets().WriteKeyFinish(ctx, sc.project, p)
-}
-
-func (c *Controller) secretScan(_ context.Context, _ scope, p rpc.SecretScanParams) (any, error) {
-	return c.tickets().SecretScan(p), nil
-}
-
-func (c *Controller) redactWhoami(w rpc.Whoami, what, target string, texts ...*string) {
-	c.tickets().RedactWrite(cmp.Or(w.Session, w.Actor), what, target, texts...)
-}
-
-func (c *Controller) redactWrite(sc scope, what, target string, texts ...*string) {
-	c.redactWhoami(sc.identity(), what, target, texts...)
 }
 
 func (c *Controller) reportIncidents(ctx context.Context, sc scope, p rpc.IncidentsParams) (any, error) {

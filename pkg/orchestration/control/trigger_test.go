@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -26,19 +24,7 @@ import (
 func newClock() *clock.Fake { return clock.NewFake(time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC)) }
 
 // Pools have max_sessions 0, so nothing claims: tests see raw trigger output.
-const triggerYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  dev:
-    agent: fake
-    dir: "$ROOT"
-  plan:
-    agent: fake
-    dir: "$ROOT"
-triggers:
+const triggerSection = `triggers:
   replan:
     when:
       pool: dev
@@ -56,26 +42,12 @@ triggers:
       title: Nightly review
 `
 
-// triggerController runs a controller on root with clock clk until the
-// returned stop is called.
-func triggerController(t *testing.T, root config.Root, clk *clock.Fake) func() {
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- control.Run(ctx, root, withPass(root.Dir, control.Options{Tick: time.Hour, Clock: clk}))
-	}()
-	return func() { cancel(); require.NoError(t, <-done) }
-}
-
 func TestTriggers(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, triggerYAML)
-	clk := newClock()
-	stop := triggerController(t, root, clk)
-
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("dev", "").idlePool("plan", "").with(triggerSection).root(t)
+	c := controltest.StartWith(t, root, controltest.WithClock(newClock()))
 	byTrigger := func(name string) []domain.Ticket {
-		all := listTickets(t, admin, rpc.ListParams{})
+		all := listTickets(t, c.Admin, rpc.ListParams{})
 		var out []domain.Ticket
 		for _, tk := range all {
 			if string(tk.Meta) == `{"trigger":{"name":"`+name+`"}}` {
@@ -84,10 +56,10 @@ func TestTriggers(t *testing.T) {
 		}
 		return out
 	}
-	settle := func() { pass(t, root.Dir, 3) }
+	settle := func() { c.Pass(3) }
 
 	// dev is empty: replan fires once, then waits on its open ticket.
-	passUntil(t, root.Dir, func() bool { return len(byTrigger("replan")) == 1 }, "trigger")
+	c.PassUntil(func() bool { return len(byTrigger("replan")) == 1 }, "trigger")
 	settle()
 	plans := byTrigger("replan")
 	require.Len(t, plans, 1, "no second ticket while the first is open")
@@ -97,7 +69,7 @@ func TestTriggers(t *testing.T) {
 	assert.Empty(t, byTrigger("nightly"), "cron not due before 06:00")
 
 	var infos []rpc.TriggerInfo
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTriggerList, nil, &infos))
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodTriggerList, nil, &infos))
 	require.Len(t, infos, 2)
 	assert.Equal(t, "nightly", infos[0].Name)
 	assert.False(t, infos[0].Holds)
@@ -108,56 +80,45 @@ func TestTriggers(t *testing.T) {
 	require.NotNil(t, infos[1].LastFired)
 
 	// Closing it starts the cooldown.
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: plans[0].ID}, nil))
-	clk.Advance(9 * time.Minute)
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: plans[0].ID}, nil))
+	c.Clock.Advance(9 * time.Minute)
 	settle()
 	assert.Len(t, byTrigger("replan"), 1, "still cooling down")
-	clk.Advance(2 * time.Minute)
-	passUntil(t, root.Dir, func() bool { return len(byTrigger("replan")) == 2 }, "trigger")
+	c.Clock.Advance(2 * time.Minute)
+	c.PassUntil(func() bool { return len(byTrigger("replan")) == 2 }, "trigger")
 
 	// Work in dev: the condition no longer holds after the ticket closes.
-	createTicket(t, admin, rpc.CreateParams{Title: "w", Pool: "dev"})
+	createTicket(t, c.Admin, rpc.CreateParams{Title: "w", Pool: "dev"})
 	for _, tk := range byTrigger("replan") {
-		_ = admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: tk.ID}, nil)
+		_ = c.Admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: tk.ID}, nil)
 	}
-	clk.Advance(time.Hour)
+	c.Clock.Advance(time.Hour)
 	settle()
 	assert.Len(t, byTrigger("replan"), 2, "dev has ready work")
 
 	// Cron: fires once at 06:00, not again in the same slot.
-	clk.Set(time.Date(2026, 11, 1, 6, 0, 30, 0, time.UTC))
-	passUntil(t, root.Dir, func() bool { return len(byTrigger("nightly")) == 1 }, "trigger")
+	c.Clock.Set(time.Date(2026, 11, 1, 6, 0, 30, 0, time.UTC))
+	c.PassUntil(func() bool { return len(byTrigger("nightly")) == 1 }, "trigger")
 	nightly := byTrigger("nightly")[0]
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: nightly.ID}, nil))
-	clk.Advance(time.Hour)
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: nightly.ID}, nil))
+	c.Clock.Advance(time.Hour)
 	settle()
 	assert.Len(t, byTrigger("nightly"), 1, "one ticket per slot")
 
 	// Downtime across three slots: one ticket on startup, not three.
-	stop()
-	clk.Set(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	stop = triggerController(t, root, clk)
-	defer stop()
-	admin = dial(t, root.AdminSocket())
-	passUntil(t, root.Dir, func() bool { return len(byTrigger("nightly")) == 2 }, "trigger")
+	c.Stop()
+	c.Clock.Set(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
+	c = c.Restart()
+	c.PassUntil(func() bool { return len(byTrigger("nightly")) == 2 }, "trigger")
 	for _, tk := range byTrigger("nightly") {
-		_ = admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: tk.ID}, nil)
+		_ = c.Admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: tk.ID}, nil)
 	}
 	settle()
 	assert.Len(t, byTrigger("nightly"), 2, "missed slots collapse into one")
 }
 
 // The check reads ./sha from the root: missing means green.
-const checkYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  dev:
-    agent: fake
-    dir: "$ROOT"
-triggers:
+const checkSection = `triggers:
   red:
     when:
       check: cat sha
@@ -168,15 +129,13 @@ triggers:
 
 func TestTriggerCheck(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, checkYAML)
-	clk := newClock()
-	stop := triggerController(t, root, clk)
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("dev", "").with(checkSection).root(t)
+	c := controltest.StartWith(t, root, controltest.WithClock(newClock()))
+	admin := c.Admin
 	list := func() []domain.Ticket {
 		return listTickets(t, admin, rpc.ListParams{})
 	}
-	settle := func() { pass(t, root.Dir, 3) }
+	settle := func() { c.Pass(3) }
 	setSHA := func(s string) {
 		testutil.WriteText(t, filepath.Join(root.Dir, "sha"), s+"\n")
 	}
@@ -189,7 +148,7 @@ func TestTriggerCheck(t *testing.T) {
 	assert.Equal(t, "check exited 1", infos[0].Why)
 
 	setSHA("abc")
-	passUntil(t, root.Dir, func() bool { return len(list()) == 1 }, "trigger")
+	c.PassUntil(func() bool { return len(list()) == 1 }, "trigger")
 	tk := list()[0]
 	assert.JSONEq(t, `{"trigger":{"name":"red","key":"red/abc"}}`, string(tk.Meta))
 	assert.Contains(t, tk.Body, "abc")
@@ -200,22 +159,20 @@ func TestTriggerCheck(t *testing.T) {
 	assert.Equal(t, "key abc already filed as "+tk.ID, infos[0].Why)
 
 	setSHA("def")
-	passUntil(t, root.Dir, func() bool { return len(list()) == 2 }, "trigger")
+	c.PassUntil(func() bool { return len(list()) == 2 }, "trigger")
 }
 
 // TestTicketTrace builds trigger -> plan ticket -> dev ticket the way the
 // selfdev loop does and checks that trace links all of it.
 func TestTicketTrace(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, triggerYAML)
-	clk := newClock()
-	stop := triggerController(t, root, clk)
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("dev", "").idlePool("plan", "").with(triggerSection).root(t)
+	ctrl := controltest.StartWith(t, root, controltest.WithClock(newClock()))
+	admin := ctrl.Admin
 	ctx := t.Context()
 
 	var plan domain.Ticket
-	passUntil(t, root.Dir, func() bool {
+	ctrl.PassUntil(func() bool {
 		l := listTickets(t, admin, rpc.ListParams{Pool: "plan"})
 		if len(l) == 0 {
 			return false
@@ -226,7 +183,7 @@ func TestTicketTrace(t *testing.T) {
 
 	// Planner session claims the plan ticket and files a dev ticket.
 	ps := newSession(t, admin, rpc.SessionNewParams{Agent: "fake", Pool: "plan"})
-	p := dial(t, ps.Socket)
+	p := ctrl.Dial(ps.Socket)
 	require.NoError(t, p.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: plan.ID}, nil))
 	var dev domain.Ticket
 	require.NoError(t, p.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{
@@ -234,13 +191,13 @@ func TestTicketTrace(t *testing.T) {
 	}, &dev))
 	require.NoError(t, p.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{Body: "filed https://github.com/gfx-labs/jobshop/issues/70"}, nil))
 	require.NoError(t, p.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{}, nil))
-	clk.Advance(time.Second)
+	ctrl.Clock.Advance(time.Second)
 	// Created by the planner after it closed the plan ticket: not a child.
 	require.NoError(t, p.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "later", Pool: "dev"}, nil))
 
 	// Dev session claims it and records the PR.
 	ds := newSession(t, admin, rpc.SessionNewParams{Agent: "fake", Pool: "dev"})
-	d := dial(t, ds.Socket)
+	d := ctrl.Dial(ds.Socket)
 	require.NoError(t, d.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: dev.ID}, nil))
 	require.NoError(t, d.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{Body: "PR https://github.com/gfx-labs/jobshop/pull/71 head abc"}, nil))
 
@@ -267,16 +224,7 @@ func TestTicketTrace(t *testing.T) {
 	assert.Equal(t, dev.ID, own.ID)
 }
 
-const runTriggerYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  dev:
-    agent: fake
-    dir: "$ROOT"
-workflows:
+const runTriggerSection = `workflows:
   fix:
     vars: [sha]
     steps:
@@ -294,23 +242,21 @@ triggers:
 // A check trigger with run: starts one run per check output.
 func TestTriggerRun(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, runTriggerYAML)
-	clk := newClock()
-	stop := triggerController(t, root, clk)
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("dev", "").with(runTriggerSection).root(t)
+	c := controltest.StartWith(t, root, controltest.WithClock(newClock()))
+	admin := c.Admin
 	runs := func() []domain.Ticket {
 		var out []domain.Ticket
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, rpc.RunListParams{}, &out))
 		return out
 	}
-	settle := func() { pass(t, root.Dir, 3) }
+	settle := func() { c.Pass(3) }
 	setSHA := func(s string) {
 		testutil.WriteText(t, filepath.Join(root.Dir, "sha"), s+"\nextra\n")
 	}
 
 	setSHA("abc")
-	passUntil(t, root.Dir, func() bool { return len(runs()) == 1 }, "trigger")
+	c.PassUntil(func() bool { return len(runs()) == 1 }, "trigger")
 	r := showRun(t, admin, runs()[0].ID)
 	assert.Contains(t, string(r.Run.Meta), `"key":"red/abc`)
 	require.Len(t, r.Steps, 1)
@@ -326,19 +272,10 @@ func TestTriggerRun(t *testing.T) {
 	assert.Len(t, runs(), 1, "same output does not start another run")
 
 	setSHA("def")
-	passUntil(t, root.Dir, func() bool { return len(runs()) == 2 }, "trigger")
+	c.PassUntil(func() bool { return len(runs()) == 2 }, "trigger")
 }
 
-const curateTriggerYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  learn:
-    agent: fake
-    dir: "$ROOT"
-workflows:
+const curateTriggerSection = `workflows:
   curate:
     steps:
       - {id: curate, pool: learn, title: "Curate", prompt: "Curate"}
@@ -356,11 +293,9 @@ triggers:
 // after the run closes counts only learnings newer than that run.
 func TestTriggerLearnings(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, curateTriggerYAML)
-	clk := newClock()
-	stop := triggerController(t, root, clk)
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("learn", "").with(curateTriggerSection).root(t)
+	c := controltest.StartWith(t, root, controltest.WithClock(newClock()))
+	admin := c.Admin
 	runs := func() []domain.Ticket {
 		var out []domain.Ticket
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, rpc.RunListParams{}, &out))
@@ -371,36 +306,27 @@ func TestTriggerLearnings(t *testing.T) {
 			require.NoError(t, admin.Call(t.Context(), rpc.MethodLearnAdd, rpc.LearnParams{Kind: domain.LearningFailure, Summary: fmt.Sprint("l", i)}, nil))
 		}
 	}
-	settle := func() { pass(t, root.Dir, 3) }
+	settle := func() { c.Pass(3) }
 
 	learn(2)
 	settle()
 	assert.Empty(t, runs(), "below the threshold")
 	learn(1)
-	passUntil(t, root.Dir, func() bool { return len(runs()) == 1 }, "trigger")
+	c.PassUntil(func() bool { return len(runs()) == 1 }, "trigger")
 	learn(5)
 	settle()
 	assert.Len(t, runs(), 1, "open run holds the trigger")
 
 	// Learnings recorded before the run started do not count again.
-	clk.Advance(time.Minute)
+	c.Clock.Advance(time.Minute)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunCancel, rpc.IDParams{ID: runs()[0].ID}, nil))
 	settle()
 	assert.Len(t, runs(), 1, "no new learnings since the last pass")
 	learn(3)
-	passUntil(t, root.Dir, func() bool { return len(runs()) == 2 }, "trigger")
+	c.PassUntil(func() bool { return len(runs()) == 2 }, "trigger")
 }
 
-const scopedCurateYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  learn:
-    agent: fake
-    dir: "$ROOT"
-learnings:
+const scopedCurateSection = `learnings:
   kinds: [friction, "review-*"]
 workflows:
   curate:
@@ -420,10 +346,9 @@ triggers:
 // do not fire it. learnings.kinds admits custom and glob kinds.
 func TestTriggerLearningsFiltered(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, scopedCurateYAML)
-	stop := triggerController(t, root, newClock())
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("learn", "").with(scopedCurateSection).root(t)
+	c := controltest.StartWith(t, root, controltest.WithClock(newClock()))
+	admin := c.Admin
 	runs := func() []domain.Ticket {
 		var out []domain.Ticket
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodRunList, rpc.RunListParams{}, &out))
@@ -439,26 +364,14 @@ func TestTriggerLearningsFiltered(t *testing.T) {
 	require.NoError(t, learn("review-nit", "repo:other/repo"), "another repo")
 	require.NoError(t, learn("friction", "repo:acme/widget"), "kind not in the trigger")
 	require.NoError(t, learn("failure", "global"), "scope not in the trigger")
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.Empty(t, runs(), "nothing matching yet")
 	require.NoError(t, learn("review-nit", "repo:acme/widget"))
 	require.NoError(t, learn("failure", "pool:learn"))
-	passUntil(t, root.Dir, func() bool { return len(runs()) == 1 }, "trigger")
+	c.PassUntil(func() bool { return len(runs()) == 1 }, "trigger")
 }
 
-const backoffYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  dev:
-    agent: fake
-    dir: "$ROOT"
-  plan:
-    agent: fake
-    dir: "$ROOT"
-triggers:
+const backoffSection = `triggers:
   replan:
     when:
       pool: dev
@@ -475,11 +388,9 @@ triggers:
 // the wait to the plain cooldown (JOB-229).
 func TestTriggerCooldownMax(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, backoffYAML)
-	clk := newClock()
-	stop := triggerController(t, root, clk)
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().idlePool("dev", "").idlePool("plan", "").with(backoffSection).root(t)
+	c := controltest.StartWith(t, root, controltest.WithClock(newClock()))
+	admin := c.Admin
 	plans := func() []domain.Ticket {
 		var all, out []domain.Ticket
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketList, rpc.ListParams{}, &all))
@@ -490,8 +401,8 @@ func TestTriggerCooldownMax(t *testing.T) {
 		}
 		return out
 	}
-	settle := func() { pass(t, root.Dir, 3) }
-	fires := func(n int) { passUntil(t, root.Dir, func() bool { return len(plans()) == n }, "trigger") }
+	settle := func() { c.Pass(3) }
+	fires := func(n int) { c.PassUntil(func() bool { return len(plans()) == n }, "trigger") }
 	closeNewest := func() {
 		ps := plans()
 		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: ps[len(ps)-1].ID}, nil))
@@ -503,23 +414,23 @@ func TestTriggerCooldownMax(t *testing.T) {
 
 	fires(1)
 	closeNewest()
-	clk.Advance(11 * time.Minute)
+	c.Clock.Advance(11 * time.Minute)
 	held(1, "one idle pass: 20m")
-	clk.Advance(10 * time.Minute)
+	c.Clock.Advance(10 * time.Minute)
 	fires(2)
 	closeNewest()
-	clk.Advance(31 * time.Minute)
+	c.Clock.Advance(31 * time.Minute)
 	held(2, "two idle passes: 40m")
-	clk.Advance(10 * time.Minute)
+	c.Clock.Advance(10 * time.Minute)
 	fires(3)
 	closeNewest()
-	clk.Advance(35 * time.Minute)
+	c.Clock.Advance(35 * time.Minute)
 	held(3, "capped at 40m")
 
 	// Something else appears: the wait is the plain cooldown again, which
 	// the 36m since the close already cover.
 	createTicket(t, admin, rpc.CreateParams{Title: "new work", Project: "js"})
-	clk.Advance(time.Minute)
+	c.Clock.Advance(time.Minute)
 	fires(4)
 }
 
@@ -528,20 +439,19 @@ func TestTriggerCooldownMax(t *testing.T) {
 // finishes, a reload returns, and another trigger's check runs and fires;
 // when the slow check ends, its trigger fires.
 func TestTriggerCheckOutsideTick(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	fifo := filepath.Join(root.Dir, "hold")
-	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
-	cfg := fmt.Sprintf(reloadPassYAML, os.Args[0], root.Dir, fmt.Sprintf(`  a-slow:
-    when: {check: "read x < %s", check_timeout: 5m}
+	t.Parallel()
+	root := newConfig().idlePool("dev", "").with(`triggers:
+  a-slow:
+    when: {check: "read x < $ROOT/hold", check_timeout: 5m}
     ticket: {title: slow-fired, pool: dev}
   b-fast:
     when: {check: "true"}
     ticket: {title: fast-fired, pool: dev}
-`, fifo))
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+`).root(t)
+	fifo := filepath.Join(root.Dir, "hold")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	c := startPool(t, root)
+	admin := c.Admin
 	titles := func() []string {
 		t.Helper()
 		ts := listTickets(t, admin, rpc.ListParams{Kind: domain.KindTask})
@@ -554,7 +464,7 @@ func TestTriggerCheckOutsideTick(t *testing.T) {
 	}
 
 	// Before JOB-109 this pass ran a-slow's check and never finished.
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 
 	// Opening the fifo for writing returns once the check opened it to
 	// read: it is running, and the pass above is already over.
@@ -570,39 +480,38 @@ func TestTriggerCheckOutsideTick(t *testing.T) {
 	select {
 	case w = <-opened:
 		require.NotNil(t, w, "open fifo")
-	case <-time.After(dialWait):
+	case <-time.After(controltest.DialWait):
 		t.Fatal("the slow check never started")
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, admin.Call(ctx, rpc.MethodReload, struct{}{}, nil), "reload returns while a check runs")
-	passUntil(t, root.Dir, func() bool { return slices.Contains(titles(), "fast-fired") }, "the fast trigger fires while the slow check runs")
+	c.PassUntil(func() bool { return slices.Contains(titles(), "fast-fired") }, "the fast trigger fires while the slow check runs")
 	require.NotContains(t, titles(), "slow-fired", "the slow check has not ended")
 
 	_, err := w.WriteString("go\n")
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
-	passUntil(t, root.Dir, func() bool { return slices.Contains(titles(), "slow-fired") }, "the slow trigger fires once its check ends")
+	c.PassUntil(func() bool { return slices.Contains(titles(), "slow-fired") }, "the slow trigger fires once its check ends")
 	require.Equal(t, []string{"fast-fired", "slow-fired"}, titles())
 }
 
 // TestTriggerCheckRunsOnce (JOB-109): while a trigger's check runs, later
 // passes do not start it again.
 func TestTriggerCheckRunsOnce(t *testing.T) {
-	root, start := poolRoot(t, "1m")
+	t.Parallel()
+	root := newConfig().idlePool("dev", "").with(`triggers:
+  slow:
+    when: {check: "echo x >> $ROOT/runs; read x < $ROOT/hold; exit 1", check_timeout: 5m}
+    ticket: {title: never, pool: dev}
+`).root(t)
 	fifo := filepath.Join(root.Dir, "hold")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 	runs := filepath.Join(root.Dir, "runs")
-	cfg := fmt.Sprintf(reloadPassYAML, os.Args[0], root.Dir, fmt.Sprintf(`  slow:
-    when: {check: "echo x >> %s; read x < %s; exit 1", check_timeout: 5m}
-    ticket: {title: never, pool: dev}
-`, runs, fifo))
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
+	c := startPool(t, root)
 
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	opened := make(chan *os.File, 1)
 	go func() {
 		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
@@ -615,10 +524,10 @@ func TestTriggerCheckRunsOnce(t *testing.T) {
 	select {
 	case w = <-opened:
 		require.NotNil(t, w, "open fifo")
-	case <-time.After(dialWait):
+	case <-time.After(controltest.DialWait):
 		t.Fatal("the check never started")
 	}
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	b, err := os.ReadFile(runs)
 	require.NoError(t, err)
 	require.Equal(t, "x\n", string(b), "three passes while the check ran started it once")

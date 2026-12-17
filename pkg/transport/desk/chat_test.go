@@ -153,9 +153,9 @@ func TestAttentionChatAttaches(t *testing.T) {
 	h := New(Config{ChatPool: "operator", Root: t.TempDir()}, ctl, nil).Handler()
 	w := postJSON(h, "/api/attention/chat", `{"kind":"stale","id":"js-9","title":"orphan task"}`, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var c AttentionChat
+	var c rpc.AttentionChatResult
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &c))
-	assert.Equal(t, AttentionChat{Kind: "stale", ID: "js-9", Key: "attention:stale:js-9", Session: "s7", Pool: "operator"}, c)
+	assert.Equal(t, rpc.AttentionChatResult{Kind: "stale", ID: "js-9", Key: "attention:stale:js-9", Session: "s7", Pool: "operator"}, c)
 	chats := calls(ctl, rpc.MethodAttentionChat)
 	require.Len(t, chats, 1)
 	var p rpc.AttentionChatParams

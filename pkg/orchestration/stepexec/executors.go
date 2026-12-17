@@ -44,7 +44,7 @@ func CommandConfig(sf domain.StepFields) (config.Step, bool) {
 	}
 	return config.Step{
 		ID: sf.Step, Type: config.StepCommand, Pool: spec.Pool, Run: slices.Clone(spec.Argv),
-		Timeout: spec.Timeout, RetryAfter: spec.RetryAfter, OnRestart: spec.OnRestart, Worktree: spec.Worktree,
+		Timeout: config.Dur(spec.Timeout), RetryAfter: config.Dur(spec.RetryAfter), OnRestart: spec.OnRestart, Worktree: spec.Worktree,
 	}, true
 }
 
@@ -192,7 +192,7 @@ func (e Executor) httpStep(ctx context.Context, cfg *config.Config, s config.Ste
 
 // ScriptConfig is a script step's static settings, from its fields.
 func ScriptConfig(sf domain.StepFields) config.Step {
-	s := config.Step{ID: sf.Step, Type: domain.StepScript, Pool: sf.ScriptPool, Worktree: sf.Worktree, Timeout: sf.Timeout, RetryAfter: sf.RetryAfter}
+	s := config.Step{ID: sf.Step, Type: domain.StepScript, Pool: sf.ScriptPool, Worktree: sf.Worktree, Timeout: config.Dur(sf.Timeout), RetryAfter: config.Dur(sf.RetryAfter)}
 	// The script owns its retries through start_step; a restart reruns it.
 	s.OnRestart = config.OnRestartRetry
 	return s
@@ -221,7 +221,7 @@ func (e Executor) script(ctx context.Context, cfg *config.Config, t domain.Ticke
 		return res
 	}
 	key := hooks.StepAttemptKey(t.ID, t.Fence, e.Now())
-	out, err := engine.StepAttempt(ctx, key, in.Program, sf.Script, s.TimeoutDur(), e.scriptExec(cfg, t, pl, attemptKey), in.Run, in.Step)
+	out, err := engine.StepAttempt(ctx, key, in.Program, sf.Script, s.Timeout.Or(config.DefaultStepTimeout), e.scriptExec(cfg, t, pl, attemptKey), in.Run, in.Step)
 	res.Output = out.Logs
 	if err != nil {
 		res.Result, res.Err = ResultFailed, err.Error()

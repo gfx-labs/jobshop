@@ -1,10 +1,6 @@
 package sqlite
 
 import (
-	"context"
-	"database/sql"
-	"strings"
-
 	"github.com/nullism/bqb"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -28,58 +24,28 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 	if err != nil {
 		return nil, err
 	}
-	order := f.Order
-	w := bqb.Optional("WHERE")
-	ticketstore.AddTextTerms(w, terms)
-	eq := func(col, v string) {
-		if v != "" {
-			w.And("t."+col+" = ?", v)
-		}
-	}
-	eq("project", f.Project)
-	eq("pool", f.Pool)
-	if f.Holder != "" {
-		// tickets_holder is a partial index (holder <> ''). SQLite cannot
-		// tell from a bound value that it holds, so without the literal
-		// term it walked the priority index for a holder with no tickets,
-		// 12ms a session on selfdev (#1293).
-		w.And("t.holder <> ''")
-	}
-	eq("holder", f.Holder)
-	if len(f.Holders) > 0 {
-		w.And("t.holder <> '' AND t.holder IN (?)", f.Holders)
-	}
-	eq("parent_id", f.ParentID)
-	if len(f.ParentIDs) > 0 {
-		w.And("t.parent_id IN (?)", f.ParentIDs)
-	}
-	eq("created_by", f.CreatedBy)
-	eq("f_key", f.Key)
-	eq("f_workflow", f.Workflow)
-	eq("f_state", f.State)
 	ks := ticketstore.FilterKinds(f)
-	if len(ks) > 0 {
-		w.And("t.kind IN (?)", ks)
-		if f.State != "" && len(ks) == 1 && ks[0] == string(domain.KindRun) {
-			// tickets_run_state is a partial index (kind = 'run'). A bound
-			// kind does not prove that, so a run list by state scanned
-			// every run and sorted them: 1.5ms for no row on a copy of
-			// selfdev, twice per scan trigger per tick (#1412).
-			w.And("t.kind = 'run'")
-		}
+	w := bqb.Optional("WHERE")
+	ticketstore.BaseListWhere(w, f, terms, ks, true)
+	if f.State != "" && len(ks) == 1 && ks[0] == string(domain.KindRun) {
+		// tickets_run_state is a partial index (kind = 'run'). A bound
+		// kind does not prove that, so a run list by state scanned
+		// every run and sorted them: 1.5ms for no row on a copy of
+		// selfdev, twice per scan trigger per tick (#1412).
+		w.And("t.kind = 'run'")
 	}
 	ss := ticketstore.FilterStatuses(f)
 	// Open work is a few tickets: a meta filter on it starts from them
 	// (openMeta). Otherwise a newest or oldest list starts from the
 	// meta index, which holds created_at (metaOrdered).
 	openMeta := len(metas) > 0 && len(ks) > 0 && onlyOpen(ss)
-	metaOrdered := len(metas) > 0 && !openMeta && (order == store.OrderNewest || order == store.OrderOldest)
+	metaOrdered := len(metas) > 0 && !openMeta && (f.Order == store.OrderNewest || f.Order == store.OrderOldest)
 	switch {
 	case openMeta, f.LinearIssue != "" && len(ss) > 0:
 		// tickets_kind(kind, status) needs the equality form; the
 		// <> 'closed' form below made SQLite scan tickets.
 		w.And("t.status IN (?)", ss)
-	case len(ss) == 2 && ((ss[0] == "open" && ss[1] == "in_progress") || (ss[0] == "in_progress" && ss[1] == "open")):
+	case ticketstore.IsOpenPair(ss):
 		// The same set, written as the partial indexes on open work
 		// (tickets_run_key) are, so SQLite can use them.
 		w.And("t.status <> 'closed'")
@@ -124,16 +90,9 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 				m.Pack, m.Key, m.Value)
 		}
 	}
-	repoFilter(w, f.Repo, f.RepoNotIn)
-	if f.LinearIssue != "" {
-		// Read the issue of each candidate by the ticket_meta primary key.
-		// Starting from all Linear metadata would scan closed run history.
-		w.And("UPPER((SELECT m.value FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = 'linear' AND m.mkey = 'issue')) = UPPER(?)", f.LinearIssue)
-	}
-	if f.Ready {
-		ticketstore.AddReadyFilter(w, now)
-	}
-	by, err := ticketstore.OrderClause(w, order, f.After, metaOrdered)
+	ticketstore.AddRepoFilter(w, f.Repo, f.RepoNotIn, false)
+	ticketstore.AddTailFilters(w, f, now)
+	by, err := ticketstore.OrderClause(w, f.Order, f.After, metaOrdered)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +104,7 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		from = "ticket_meta m0 CROSS JOIN tickets t ON t.id = m0.ticket_id"
 	}
 	if f.Label != "" && len(ss) == 1 && ss[0] == string(domain.StatusClosed) &&
-		order == store.OrderNewest && !metaOrdered && f.Limit > 0 && f.Limit <= 50 {
+		f.Order == store.OrderNewest && !metaOrdered && f.Limit > 0 && f.Limit <= 50 {
 		// The escalation sweep reads the latest 50 closed labelled tickets
 		// every tick. Sort only the keys, then fetch wide fields and bodies
 		// for the small bounded result. Keep broad and unbounded lists on
@@ -155,69 +114,15 @@ func listQuery(f store.Filter, now int64) (*bqb.Query, error) {
 		return bqb.New("WITH recent AS MATERIALIZED (?) SELECT "+ticketstore.TicketCols+
 			" FROM recent r CROSS JOIN tickets t ON t.id = r.id ORDER BY r.created_at DESC, r.id DESC", recent), nil
 	}
-	q := bqb.New("SELECT "+ticketstore.TicketCols+" FROM "+from+" ?", w)
-	q.Space("ORDER BY " + by)
-	if f.Limit >= 0 {
-		// CAST keeps the statement text the same for every limit: a bare
-		// bound LIMIT makes SQLite re-prepare a cached statement (#433).
-		q.Space("LIMIT CAST(? AS BIGINT)", ticketstore.Limit(f.Limit))
-	}
-	return q, nil
+	return ticketstore.SelectList(from, w, by, f.Limit), nil
 }
 
-// candidateQuery picks ClaimNext's ticket: the holder's in-progress
-// work, then tickets pre-assigned to it, then the pool queue. It uses
-// List's readiness fragments; the holder's own in-progress ticket
-// already holds its provider slots.
+// candidateQuery picks ClaimNext's ticket. ClaimNext validates that Holder is
+// nonempty; spelling it out lets SQLite use the partial tickets_holder index
+// for this OR branch and tickets_queue for the other.
 func candidateQuery(req store.ClaimNext, now int64) *bqb.Query {
-	w := bqb.New("t.project = ?", req.Project)
-	w.And("t.kind IN (?)", ticketstore.FilterKinds(store.Filter{Kinds: req.Kinds, Ready: true}))
-	queue := bqb.New("t.status = 'open' AND t.holder = '' AND t.pool = ?", req.Pool)
-	repoFilter(queue, req.Repo, req.RepoNotIn)
-	// ClaimNext validates that Holder is nonempty. Spell it out so SQLite
-	// can use the partial tickets_holder index for this OR branch and
-	// tickets_queue for the other, not scan every ticket in the project.
-	w.And(`(
-    (t.status IN ('in_progress', 'open') AND t.holder <> '' AND t.holder = ?)
-    OR (?))`, req.Holder, queue)
-	w.And("t.defer_until <= ?", now)
-	w.And(ticketstore.NotWaiting)
-	w.And(ticketstore.NotBlocked)
-	w.And(ticketstore.SlotsFree)
-	w.And("(t.status = 'in_progress' OR " + ticketstore.ProviderReady + ")")
-	return bqb.New("SELECT "+ticketstore.TicketCols+" FROM tickets t WHERE ? ORDER BY "+
-		"CASE WHEN t.status = 'in_progress' THEN 0 WHEN t.holder <> '' THEN 1 ELSE 2 END, "+
-		"t.priority, t.created_at, t.id LIMIT 1", w)
-}
-
-// repoFilter narrows w to tickets whose meta.github.repo is repo, or is
-// none of notIn (JOB-207). Case is ignored, as GitHub ignores it.
-func repoFilter(w *bqb.Query, repo string, notIn []string) {
-	const sub = "SELECT m.ticket_id FROM ticket_meta m WHERE m.pack = 'github' AND m.mkey = 'repo' AND LOWER(m.value) "
-	if repo != "" {
-		w.And("t.id IN ("+sub+"= LOWER(?))", repo)
-	}
-	if len(notIn) > 0 {
-		low := make([]string, len(notIn))
-		for i, r := range notIn {
-			low[i] = strings.ToLower(r)
-		}
-		w.And("t.id NOT IN ("+sub+"IN (?))", low)
-	}
-}
-
-// List returns tickets matching f in f.Order.
-func (s *Store) List(ctx context.Context, f store.Filter) ([]domain.Ticket, error) {
-	q, err := listQuery(f, ticketstore.NS(s.Now()))
-	if err != nil {
-		return nil, err
-	}
-	return s.ListQuery(ctx, q)
-}
-
-// claimCandidate reads ClaimNext's candidate in tx; sql.ErrNoRows means none.
-func (s *Store) claimCandidate(ctx context.Context, tx *sql.Tx, req store.ClaimNext) (string, error) {
-	return s.CandidateID(ctx, tx, candidateQuery(req, ticketstore.NS(s.Now())))
+	holder := bqb.New("(t.status IN ('in_progress', 'open') AND t.holder <> '' AND t.holder = ?)", req.Holder)
+	return ticketstore.CandidateQuery(req, now, holder, false, "")
 }
 
 // onlyOpen reports whether ss names statuses and all of them are open work.

@@ -28,16 +28,7 @@ import (
 // The action hook answers from the event: push to main is denied, merge
 // asks a human, comment is allowed by empty output, and "crash" exits 2.
 // The claim hook refuses tickets titled "forbidden".
-const hookYAML = `projects:
-  js: {}
-agents:
-  fake:
-    command: false
-pools:
-  dev:
-    agent: fake
-    dir: "$ROOT"
-hooks:
+const hookSection = `hooks:
   - on: action
     command: |
       ev=$(cat); echo "$ev" >> events.jsonl
@@ -54,15 +45,16 @@ hooks:
 
 func TestGuardHooks(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, hookYAML)
-	admin := startAdmin(t, root)
+	root := newConfig().idlePool("dev", "").with(hookSection).root(t)
+	c := controltest.StartWith(t, root)
+	admin := c.Admin
 	ctx := t.Context()
 	var bad, good domain.Ticket
 	p0, p1 := 0, 1
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "forbidden", Pool: "dev", Priority: &p0}, &bad))
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "fine", Pool: "dev", Priority: &p1}, &good))
 	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-	s := dial(t, sess.Socket)
+	s := c.Dial(sess.Socket)
 
 	// Claim: the hook refuses the first pick, which is deferred; the next
 	// claim gets the other ticket.
@@ -113,8 +105,8 @@ func TestGuardHooks(t *testing.T) {
 
 func TestGuardNoHooks(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
-	admin := startAdmin(t, root)
+	c := controltest.StartWith(t, newConfig().root(t))
+	admin := c.Admin
 	ctx := t.Context()
 	var r rpc.GuardResult
 	require.NoError(t, admin.Call(ctx, rpc.MethodGuard, rpc.GuardParams{Action: "push"}, &r))
@@ -453,14 +445,11 @@ def handle(event, args):
 // start_step fields that mirror workflow step fields (JOB-182).
 func fieldsRoot(t *testing.T, script string) config.Root {
 	t.Helper()
-	root := controltest.NewRoot(t, `pack: pack.cue
-projects: {js: {}}
-agents: {fake: {command: "false"}}
-resources:
+	root := newConfig().pack("pack.cue").noopAgent().with(`resources:
   emu: {max: 1}
   pr: {keyed: true}
   flagship: {max: 1}
-`)
+`).root(t)
 	pack := `packs: test: {
 path: "."
 prefix: ""

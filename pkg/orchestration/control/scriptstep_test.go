@@ -60,13 +60,12 @@ func TestScriptStepSandboxWorktree(t *testing.T) {
 	}
 }
 `)
-	cfg, err := os.ReadFile(root.Config())
-	require.NoError(t, err)
-	testutil.WriteFile(t, root.Config(), append(cfg, []byte("automation: {shell: true}\n")...), 0o600)
+	appendConfig(t, root, "automation: {shell: true}\n")
 
-	admin, _ := startAuto(t, root, clock.NewFake(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)))
+	c := controltest.StartWith(t, root, controltest.WithClock(clock.NewFake(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))))
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "scripted", Vars: map[string]string{"issue": "42"}})
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return showRun(t, admin, r.Run.ID).Run.Status == domain.StatusClosed
 	}, "script step did not finish the run")
 
@@ -81,7 +80,7 @@ func TestScriptStepSandboxWorktree(t *testing.T) {
 	assert.Equal(t, "pass", sf.Outcome)
 	assert.Equal(t, "42", sf.StructuredOutput["note"], "second shell call sees the first one's file")
 	assert.Equal(t, filepath.Join(root.Dir, "runs", r.Run.ID, "work"), sf.StructuredOutput["cwd"])
-	_, err = os.Stat(filepath.Join(repo, "note"))
+	_, err := os.Stat(filepath.Join(repo, "note"))
 	assert.True(t, os.IsNotExist(err), "main checkout untouched")
 
 	rf, err := domain.DecodeFields[domain.RunFields](res.Run)

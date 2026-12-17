@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,7 +18,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -27,19 +25,12 @@ import (
 
 // tracingYAML has a trigger with a check command and a Linear intake
 // scan trigger, so one pass runs an exec and an outbound HTTP call.
-const tracingYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-identities:
+const tracingYAML = baseDevPlanYAML + `identities:
   lin:
     kind: linear
     token_file: %[1]s/token
     workspace: acme
     teams: [ENG]
-pools:
-  dev: {agent: fake, dir: %[1]q}
-  plan: {agent: fake, dir: %[1]q}
 workflows:
   triage:
     vars: [signal, subject, detail]
@@ -67,11 +58,7 @@ triggers:
 // step and outbound histograms record.
 func TestTickTraces(t *testing.T) {
 	t.Parallel()
-	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
-	}))
-	t.Cleanup(gql.Close)
+	gql := newFakeLinear(t)
 
 	exp := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
@@ -79,13 +66,11 @@ func TestTickTraces(t *testing.T) {
 
 	c, _, dir := scanControllerYAML(t, tracingYAML)
 	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_SECRET\n")
-	c.minter, c.linearURL = identity.NewMinter(), gql.URL
+	gql.attach(c)
 	c.tracer = tp.Tracer("test")
-	m, err := telemetry.NewMetrics()
-	require.NoError(t, err)
+	m := testMetrics(t)
 	c.metrics = m
 	c.ctx = telemetry.WithMetrics(t.Context(), m)
-	c.store = store.Traced(c.store)
 
 	c.tick()
 
@@ -217,13 +202,7 @@ func intAttrOf(s tracetest.SpanStub, key string) int64 {
 // store calls, commands) belongs to a trace.
 func TestEventJobRootSpan(t *testing.T) {
 	t.Parallel()
-	const eventTriggerYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-pools:
-  dev: {agent: fake, dir: %[1]q}
-triggers:
+	const eventTriggerYAML = baseYAML + `triggers:
   green:
     on:
       - github: {event: workflow_run, action: completed, workflow: ci, branch: master, conclusion: success}

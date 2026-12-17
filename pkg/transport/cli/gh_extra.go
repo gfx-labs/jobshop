@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -50,22 +49,25 @@ type ghField struct {
 // buildGHExtra parses a write's args into ghExtra. stdin is what the
 // secret check already read from stdin (nil if nothing asked for it).
 func buildGHExtra(c ghCall, args []string, stdin []byte) json.RawMessage {
-	words, flags := ghWords(args)
-	e := ghExtra{Argv: args}
+	return buildGHExtraParsed(c, parseGHArgs(args), stdin)
+}
+
+func buildGHExtraParsed(c ghCall, p ghParsed, stdin []byte) json.RawMessage {
+	e := ghExtra{Argv: p.args}
 	if e.Argv == nil {
 		e.Argv = []string{}
 	}
-	if len(words) > 0 && words[0] == "api" {
+	if len(p.words) > 0 && p.words[0] == "api" {
 		e.Command = "api"
 		e.Method = c.method
 		e.Path = c.apiPath
-		e.Fields = apiFields(args, stdin)
-		if f, ok := flagValue(flags, "--input"); ok {
+		e.Fields = decodeAPIFields(p.apiFields, stdin)
+		if f, ok := flagValue(p.flags, "--input"); ok {
 			e.Input = readArg(f, stdin)
 		}
 	} else {
-		e.Command = strings.Join(words[:ghCmdLen(words)], " ")
-		fillGHEdit(&e, words, flags, args)
+		e.Command = strings.Join(p.words[:ghCmdLen(p.words)], " ")
+		fillGHEdit(&e, p.words, p.flags)
 	}
 	b, err := json.Marshal(e)
 	if err != nil {
@@ -89,7 +91,7 @@ func ghCmdLen(words []string) int {
 // and release create and edit. Short flags mean different things across
 // gh subcommands (-r is --reviewer in pr create, --rebase in pr merge),
 // so each one is read only where it is that flag.
-func fillGHEdit(e *ghExtra, words []string, flags map[string][]string, args []string) {
+func fillGHEdit(e *ghExtra, words []string, flags map[string][]string) {
 	if len(words) < 2 {
 		return
 	}
@@ -100,11 +102,11 @@ func fillGHEdit(e *ghExtra, words []string, flags map[string][]string, args []st
 	}
 	switch cmd {
 	case "pr create":
-		e.ReviewersAdded = splitList(flags["--reviewer"], shortValues(args, "-r"))
+		e.ReviewersAdded = splitList(flags["--reviewer"], flags["-r"])
 		fallthrough
 	case "issue create":
 		e.LabelsAdded = splitList(flags["--label"], flags["-l"])
-		e.AssigneesAdded = splitList(flags["--assignee"], shortValues(args, "-a"))
+		e.AssigneesAdded = splitList(flags["--assignee"], flags["-a"])
 	case "pr edit", "issue edit":
 		e.ReviewersAdded = splitList(flags["--add-reviewer"])
 		e.ReviewersRemoved = splitList(flags["--remove-reviewer"])
@@ -131,72 +133,15 @@ func splitList(vals ...[]string) []string {
 	return out
 }
 
-// shortValues is the values of a short flag that ghWords leaves alone
-// because it is a boolean in other subcommands: "-r v" and "-rv".
-func shortValues(args []string, name string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--":
-			return out
-		case a == name && i+1 < len(args):
-			out = append(out, args[i+1])
-			i++
-		case len(a) > 2 && strings.HasPrefix(a, name):
-			out = append(out, a[2:])
-		}
+// decodeAPIFields resolves -F/--field "@path" and "@-" values in argument order.
+func decodeAPIFields(raw []ghRawFlag, stdin []byte) []ghField {
+	if len(raw) == 0 {
+		return nil
 	}
-	return out
-}
-
-// apiWords is the positional words of gh api args. ghWords keeps the
-// value of -f and -F as a word (they are booleans elsewhere), so they
-// are dropped first: `gh api -f a=b repos/o/n/x` has path repos/o/n/x.
-func apiWords(args []string) []string {
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			rest = append(rest, args[i:]...)
-			break
-		}
-		if a == "-f" || a == "-F" {
-			i++
-			continue
-		}
-		rest = append(rest, a)
-	}
-	words, _ := ghWords(rest)
-	return words
-}
-
-// apiFields is the request fields of gh api args in order. -F/--field
-// values "@path" and "@-" are read like gh does.
-func apiFields(args []string, stdin []byte) []ghField {
-	var out []ghField
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			break
-		}
-		var name, val string
-		switch {
-		case a == "-f" || a == "-F" || a == "--field" || a == "--raw-field":
-			if i+1 >= len(args) {
-				continue
-			}
-			name, val = a, args[i+1]
-			i++
-		case strings.HasPrefix(a, "--field=") || strings.HasPrefix(a, "--raw-field="):
-			name, val, _ = strings.Cut(a, "=")
-		case len(a) > 2 && (strings.HasPrefix(a, "-f") || strings.HasPrefix(a, "-F")) && a[1] != '-':
-			name, val = a[:2], a[2:]
-		default:
-			continue
-		}
-		k, v, _ := strings.Cut(val, "=")
-		if p, ok := strings.CutPrefix(v, "@"); ok && (name == "-F" || name == "--field") {
+	out := make([]ghField, 0, len(raw))
+	for _, f := range raw {
+		k, v, _ := strings.Cut(f.val, "=")
+		if p, ok := strings.CutPrefix(v, "@"); ok && (f.name == "-F" || f.name == "--field") {
 			v = readArg(p, stdin)
 		}
 		out = append(out, ghField{Key: k, Value: v})
@@ -207,10 +152,7 @@ func apiFields(args []string, stdin []byte) []ghField {
 // readArg reads a file argument; "-" is stdin. An unreadable file gives
 // "": the secret check already refused the write if it could not read it.
 func readArg(path string, stdin []byte) string {
-	if path == "-" {
-		return string(stdin)
-	}
-	b, err := os.ReadFile(path)
+	b, err := readInputFile(path, bytes.NewReader(stdin))
 	if err != nil {
 		return ""
 	}
@@ -232,27 +174,6 @@ const ghKeyFlag = "--jobshop-key"
 // nothing.
 func ghKeyMarker(scoped string) string { return "<!-- jobshop-key: " + scoped + " -->" }
 
-// cutGHKey removes --jobshop-key K (or =K) from args.
-func cutGHKey(args []string) (key string, rest []string) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			return key, append(rest, args[i:]...)
-		}
-		if v, ok := strings.CutPrefix(a, ghKeyFlag+"="); ok {
-			key = v
-			continue
-		}
-		if a == ghKeyFlag && i+1 < len(args) {
-			key = args[i+1]
-			i++
-			continue
-		}
-		rest = append(rest, a)
-	}
-	return key, rest
-}
-
 // ghKeyed is a keyed write: where to look for the marker and how.
 type ghKeyed struct {
 	kind   string // "comment", "review" or "issue"
@@ -263,15 +184,14 @@ type ghKeyed struct {
 }
 
 // planGHKeyed checks a keyed call and puts the marker in its body.
-func planGHKeyed(c ghCall, repo string, args []string, scoped string, stdin io.Reader) (ghKeyed, error) {
-	words, _ := ghWords(args)
+func planGHKeyed(c ghCall, p ghParsed, repo, scoped string, stdin io.Reader) (ghKeyed, error) {
 	k := ghKeyed{repo: repo, number: c.number}
 	switch {
-	case len(words) >= 2 && words[1] == "comment" && (words[0] == "pr" || words[0] == "issue"):
+	case len(p.words) >= 2 && p.words[1] == "comment" && (p.words[0] == "pr" || p.words[0] == "issue"):
 		k.kind = "comment"
-	case len(words) >= 2 && words[0] == "pr" && words[1] == "review":
+	case len(p.words) >= 2 && p.words[0] == "pr" && p.words[1] == "review":
 		k.kind = "review"
-	case len(words) >= 2 && words[0] == "issue" && words[1] == "create":
+	case len(p.words) >= 2 && p.words[0] == "issue" && p.words[1] == "create":
 		k.kind = "issue"
 	default:
 		return k, fmt.Errorf("%s works with pr|issue comment, pr review and issue create", ghKeyFlag)
@@ -279,59 +199,27 @@ func planGHKeyed(c ghCall, repo string, args []string, scoped string, stdin io.R
 	if repo == "" || (k.kind != "issue" && k.number == "") {
 		return k, fmt.Errorf("%s needs the repo and the PR or issue number", ghKeyFlag)
 	}
-	body, rest, err := cutGHBody(args, stdin)
-	if err != nil {
-		return k, err
+	if p.bodyMissing != "" {
+		return k, fmt.Errorf("%s needs a value", p.bodyMissing)
+	}
+	var body string
+	for _, f := range p.bodyFlags {
+		if f.name == "-b" || f.name == "--body" {
+			body = f.val
+			continue
+		}
+		b, err := readInputFile(f.val, stdin)
+		if err != nil {
+			return k, err
+		}
+		body = string(b)
 	}
 	if strings.TrimSpace(body) == "" {
 		return k, fmt.Errorf("%s needs a body (-b or -F)", ghKeyFlag)
 	}
 	k.body = body + "\n\n" + ghKeyMarker(scoped)
-	k.args = append(slices.Clone(rest), "--body", k.body)
+	k.args = append(slices.Clone(p.noBodyArgs), "--body", k.body)
 	return k, nil
-}
-
-// cutGHBody removes -b/--body/-F/--body-file from args and returns the
-// body text, read from the file or stdin for -F.
-func cutGHBody(args []string, stdin io.Reader) (string, []string, error) {
-	var body string
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		name, val, hasVal := a, "", false
-		if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(a, "--") {
-			name, val, hasVal = k, v, true
-		} else if len(a) > 2 && (a[:2] == "-b" || a[:2] == "-F") {
-			name, val, hasVal = a[:2], a[2:], true
-		}
-		if !slices.Contains([]string{"-b", "--body", "-F", "--body-file"}, name) {
-			rest = append(rest, a)
-			continue
-		}
-		if !hasVal {
-			if i+1 >= len(args) {
-				return "", nil, fmt.Errorf("%s needs a value", name)
-			}
-			val = args[i+1]
-			i++
-		}
-		if name == "-b" || name == "--body" {
-			body = val
-			continue
-		}
-		var b []byte
-		var err error
-		if val == "-" {
-			b, err = io.ReadAll(stdin)
-		} else {
-			b, err = os.ReadFile(val)
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		body = string(b)
-	}
-	return body, rest, nil
 }
 
 // findMarker returns the URL of what already carries marker, "" if
@@ -360,9 +248,9 @@ func (k ghKeyed) findMarker(gh string, env []string, marker string) (string, err
 
 // runGHKeyed runs a keyed write after the guard allowed it. It returns
 // the exit code.
-func runGHKeyed(g *Globals, gh string, env []string, c ghCall, repo, key string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func runGHKeyed(g *Globals, gh string, env []string, c ghCall, p ghParsed, repo string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var w store.WriteKey
-	if err := g.call(rpc.MethodWriteKeyClaim, rpc.WriteKeyParams{Key: key, Op: "gh." + c.action}, &w); err != nil {
+	if err := g.call(rpc.MethodWriteKeyClaim, rpc.WriteKeyParams{Key: p.key, Op: "gh." + c.action}, &w); err != nil {
 		warn(stderr, "jobshop gh: write key: "+err.Error()+" (not run)")
 		return 1
 	}
@@ -370,8 +258,8 @@ func runGHKeyed(g *Globals, gh string, env []string, c ghCall, repo, key string,
 		_, _ = fmt.Fprintln(stdout, w.Result)
 		return 0
 	}
-	scoped := cmp.Or(w.Scoped, key)
-	k, err := planGHKeyed(c, repo, args, scoped, stdin)
+	scoped := cmp.Or(w.Scoped, p.key)
+	k, err := planGHKeyed(c, p, repo, scoped, stdin)
 	if err != nil {
 		warn(stderr, "jobshop gh: "+err.Error()+" (not run)")
 		return 1
@@ -400,7 +288,7 @@ func runGHKeyed(g *Globals, gh string, env []string, c ghCall, repo, key string,
 	if url == "" {
 		url = "posted" // finish needs a result; gh pr review prints nothing
 	}
-	if err := g.call(rpc.MethodWriteKeyFinish, rpc.WriteKeyParams{Key: key, Result: url}, &w); err != nil {
+	if err := g.call(rpc.MethodWriteKeyFinish, rpc.WriteKeyParams{Key: p.key, Result: url}, &w); err != nil {
 		warn(stderr, "jobshop gh: write key finish: "+err.Error())
 	}
 	return 0

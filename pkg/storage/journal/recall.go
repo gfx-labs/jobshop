@@ -46,9 +46,6 @@ type doc struct {
 	Text    string `json:"text"`
 }
 
-// putTries bounds the compare-and-set loop under races.
-const putTries = 10
-
 // Index writes d as its session's summary, replacing an older one. An
 // empty Text removes the session's record.
 func Index(ctx context.Context, st Store, d Doc) error {
@@ -67,17 +64,11 @@ func Index(ctx context.Context, st Store, d Doc) error {
 	if err != nil {
 		return err
 	}
-	for range putTries {
-		r, created, err := col.Put(ctx, store.Record{Key: d.Session, Value: b, CreatedAt: d.At})
-		if err != nil || created {
-			return err
-		}
+	_, _, err = store.Upsert(ctx, col, store.Record{Key: d.Session, Value: b, CreatedAt: d.At}, func(r *store.Record) (bool, error) {
 		r.Value = b
-		if _, err = col.Update(ctx, r); !errors.Is(err, domain.ErrConflict) {
-			return err
-		}
-	}
-	return fmt.Errorf("%w: journal %s: lost every race", domain.ErrConflict, d.Session)
+		return true, nil
+	})
+	return err
 }
 
 // snippetMax bounds a recall snippet.

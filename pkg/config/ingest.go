@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -17,7 +18,7 @@ type Ingest struct {
 	// Retention keeps dispatched, denied and failed items this long
 	// after their last update (Go duration, or Nd for days). Default 7d
 	// (JOB-63). Deliveries are deduped only within it.
-	Retention string `yaml:"retention"`
+	Retention Days `yaml:"retention"`
 	// Listen is the TCP address `jobshop ingest serve` listens on
 	// (#334). Empty: 127.0.0.1:8740.
 	Listen string `yaml:"listen"`
@@ -31,7 +32,7 @@ type Ingest struct {
 	// are redelivered (#335): a Go duration, "off", or empty for 15m.
 	// Only github-app identities have a deliveries API; with none it is
 	// off.
-	GitHubReconcile string `yaml:"github_reconcile"`
+	GitHubReconcile Dur `yaml:"github_reconcile"`
 	// Admission hooks run on pending inbox items (#348).
 	Admission []AdmissionHook `yaml:"admission"`
 	// Pollers read GitHub repos that send no webhook (#341) and write
@@ -46,12 +47,12 @@ type Ingest struct {
 	Dispatch string `yaml:"dispatch"`
 	// WorkerMissing lists external mode with no worker heartbeat for
 	// this Go duration as attention. Empty: 5m.
-	WorkerMissing string `yaml:"worker_missing"`
+	WorkerMissing Dur `yaml:"worker_missing"`
 	// BacklogAfter and BacklogMax list attention when more than
 	// BacklogMax pending items are older than BacklogAfter. Empty: 10m
 	// and 0.
-	BacklogAfter string `yaml:"backlog_after"`
-	BacklogMax   int    `yaml:"backlog_max"`
+	BacklogAfter Dur `yaml:"backlog_after"`
+	BacklogMax   int `yaml:"backlog_max"`
 }
 
 // Ingest endpoint sources.
@@ -152,13 +153,13 @@ func (c *Config) validateIngest() error {
 	if i.Dispatch != "" && i.Dispatch != IngestWorkersInternal && i.Dispatch != IngestWorkersExternal {
 		return fmt.Errorf("%s: ingest.dispatch %q must be internal or external", FileName, i.Dispatch)
 	}
-	if err := checkDurations("ingest.worker_missing", i.WorkerMissing, "ingest.backlog_after", i.BacklogAfter); err != nil {
+	if err := cmp.Or(i.WorkerMissing.check("ingest.worker_missing"), i.BacklogAfter.check("ingest.backlog_after")); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if i.BacklogMax < 0 {
 		return fmt.Errorf("%s: ingest.backlog_max must not be negative", FileName)
 	}
-	if err := checkMinDuration("ingest.github_reconcile", i.GitHubReconcile, time.Minute, "1m", true); err != nil {
+	if err := i.GitHubReconcile.checkMin("ingest.github_reconcile", time.Minute, "1m", true); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	names, paths := map[string]bool{}, map[string]string{}
@@ -232,7 +233,7 @@ type IngestPoller struct {
 	// pull_request, pull_request_review. Empty: all four.
 	Events []string `yaml:"events"`
 	// Interval between polls, default 1m, at least 10s.
-	Interval string `yaml:"interval"`
+	Interval Dur `yaml:"interval"`
 	// Identity is a github-app or github-token identity covering the
 	// repos. Empty: the identity that covers each repo.
 	Identity string `yaml:"identity"`
@@ -243,11 +244,6 @@ var PollerEvents = []string{"issues", "issue_comment", "pull_request", "pull_req
 
 // DefaultPollInterval is a poller's interval when unset.
 const DefaultPollInterval = time.Minute
-
-// Every is the poll interval.
-func (p IngestPoller) Every() time.Duration {
-	return Duration(p.Interval, DefaultPollInterval)
-}
 
 // EventSet is Events, or all of them when empty.
 func (p IngestPoller) EventSet() []string {
@@ -284,7 +280,7 @@ func (c *Config) validatePollers(endpoints map[string]bool) error {
 				return fmt.Errorf("%s: event %q must be one of %s", where, e, strings.Join(PollerEvents, ", "))
 			}
 		}
-		if err := checkMinDuration("interval", p.Interval, 10*time.Second, "10s", false); err != nil {
+		if err := p.Interval.checkMin("interval", 10*time.Second, "10s", false); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 		if p.Identity != "" {
@@ -306,12 +302,7 @@ func (c *Config) validatePollers(endpoints map[string]bool) error {
 const DefaultIngestListen = "127.0.0.1:8740"
 
 // ListenAddr is Listen or the default.
-func (i Ingest) ListenAddr() string {
-	if i.Listen == "" {
-		return DefaultIngestListen
-	}
-	return i.Listen
-}
+func (i Ingest) ListenAddr() string { return cmp.Or(i.Listen, DefaultIngestListen) }
 
 // SpoolPath is the spool database path under root.
 func (i Ingest) SpoolPath(r Root) string {
@@ -321,16 +312,12 @@ func (i Ingest) SpoolPath(r Root) string {
 	return r.Path(i.Spool)
 }
 
-// DefaultGitHubReconcile is the reconcile interval when unset.
-const DefaultGitHubReconcile = 15 * time.Minute
-
-// ReconcileEvery is the GitHub reconcile interval; 0 is off.
-func (i Ingest) ReconcileEvery() time.Duration {
-	if i.GitHubReconcile == "off" {
-		return 0
-	}
-	return Duration(i.GitHubReconcile, DefaultGitHubReconcile)
-}
+// Ingest duration defaults.
+const (
+	DefaultGitHubReconcile = 15 * time.Minute
+	DefaultWorkerMissing   = 5 * time.Minute
+	DefaultBacklogAfter    = 10 * time.Minute
+)
 
 // Ingest worker modes (#443).
 const (
@@ -345,17 +332,6 @@ func (i Ingest) External() bool { return i.Workers == IngestWorkersExternal }
 // admitted items: `jobshop ingest work --dispatch` does (#633).
 func (i Ingest) ExternalDispatch() bool { return i.Dispatch == IngestWorkersExternal }
 
-// WorkerMissingAfter is WorkerMissing or 5m.
-func (i Ingest) WorkerMissingAfter() time.Duration { return Duration(i.WorkerMissing, 5*time.Minute) }
-
-// BacklogAge is BacklogAfter or 10m.
-func (i Ingest) BacklogAge() time.Duration { return Duration(i.BacklogAfter, 10*time.Minute) }
-
-// RetentionDuration is Retention parsed, or the default.
-func (i Ingest) RetentionDuration() time.Duration {
-	return daysOr(i.Retention, DefaultInboxRetention)
-}
-
 // DefaultWriteKeyRetention is how long local write keys are kept (#415).
 const DefaultWriteKeyRetention = 48 * time.Hour
 
@@ -364,12 +340,7 @@ const DefaultWriteKeyRetention = 48 * time.Hour
 type WriteKeys struct {
 	// Retention keeps keys this long, done or pending (Go duration or
 	// Nd). Default 48h.
-	Retention string `yaml:"retention"`
-}
-
-// RetentionDuration is Retention parsed, or the default.
-func (w WriteKeys) RetentionDuration() time.Duration {
-	return daysOr(w.Retention, DefaultWriteKeyRetention)
+	Retention Days `yaml:"retention"`
 }
 
 // DefaultArtifactMaxBytes caps one artifact's attachments (#508).
@@ -384,7 +355,7 @@ type Artifacts struct {
 	MaxBytes int64 `yaml:"max_bytes"`
 	// Retention deletes an acked artifact's attachments this long after
 	// the ack (Go duration or Nd). The ticket stays. Default 90d.
-	Retention string `yaml:"retention"`
+	Retention Days `yaml:"retention"`
 }
 
 // MaxBytesOrDefault is MaxBytes, or the default when unset.
@@ -393,9 +364,4 @@ func (a Artifacts) MaxBytesOrDefault() int64 {
 		return DefaultArtifactMaxBytes
 	}
 	return a.MaxBytes
-}
-
-// RetentionDuration is Retention parsed, or the default.
-func (a Artifacts) RetentionDuration() time.Duration {
-	return daysOr(a.Retention, DefaultArtifactRetention)
 }

@@ -28,12 +28,15 @@ const (
 	recChecks = `[{"name":"build","bucket":"pass"},{"name":"lint","bucket":"pending"}]`
 )
 
-// fakePRs serves recorded PR and check responses for live wait pump tests.
+// fakePRs serves recorded PR, issue, check and workflow run responses for wait tests.
 type fakePRs struct {
 	mu      sync.Mutex
 	pr      map[string]string
 	reviews map[string][]github.Review
 	checks  map[string]string
+	issues  map[string]string
+	runs    map[string]string
+	calls   int
 }
 
 func (f *fakePRs) set(pr string, reviews []github.Review, checks string) {
@@ -45,6 +48,7 @@ func (f *fakePRs) set(pr string, reviews []github.Review, checks string) {
 func (f *fakePRs) PR(_ context.Context, repo string, n int) (github.PRInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
 	return github.ParsePR([]byte(f.pr[workflow.PRKey(repo, n)]))
 }
 
@@ -61,22 +65,42 @@ func (f *fakePRs) Checks(_ context.Context, repo string, n int, _ string, _ bool
 	return out, json.Unmarshal([]byte(f.checks[workflow.PRKey(repo, n)]), &out)
 }
 
-func (f *fakePRs) Issue(context.Context, string, int) (github.IssueInfo, error) {
-	return github.IssueInfo{}, nil
+func (f *fakePRs) Issue(_ context.Context, repo string, n int) (github.IssueInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.ParseIssue([]byte(f.issues[workflow.PRKey(repo, n)]))
 }
 
-func (f *fakePRs) Tag(context.Context, string, string) (bool, error) { return false, nil }
+func (f *fakePRs) Tag(_ context.Context, repo, tag string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.issues["tag:"+repo+"@"+tag]
+	return ok, nil
+}
 
-func (f *fakePRs) Contains(context.Context, string, string, string) (bool, error) { return false, nil }
+func (f *fakePRs) Contains(_ context.Context, _ string, sha, head string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return github.CompareContains(f.issues["compare:"+sha+"..."+head]), nil
+}
 
-func (f *fakePRs) WorkflowRuns(context.Context, string, string) ([]github.WorkflowRun, error) {
-	return nil, nil
+func (f *fakePRs) WorkflowRuns(_ context.Context, _, sha string) ([]github.WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.runs[sha] == "" {
+		return nil, nil
+	}
+	return github.ParseRunList([]byte(f.runs[sha]))
 }
 
 func waitController(t *testing.T) (*Controller, *scanClock, *fakePRs, *fakeThreads) {
 	t.Helper()
 	c, clk, threads := subController(t)
-	return c, clk, &fakePRs{pr: map[string]string{}, reviews: map[string][]github.Review{}, checks: map[string]string{}}, threads
+	prs := &fakePRs{
+		pr: map[string]string{}, reviews: map[string][]github.Review{}, checks: map[string]string{},
+		issues: map[string]string{}, runs: map[string]string{},
+	}
+	return c, clk, prs, threads
 }
 
 func sessScope(s domain.Ticket) scope {
@@ -178,8 +202,8 @@ func untilCommit(t *testing.T, c *Controller, cond func() bool, msg string) {
 }
 
 // TestReportWaitingWait (JOB-202): report waiting -q --wait files the
-// question and parks the step on it in one call across conversation/service
-// and runservice; answering the question wakes the wait and resumes the step.
+// question and parks the step on it in one call; answering the question
+// wakes the wait and resumes the step.
 func TestReportWaitingWait(t *testing.T) {
 	t.Parallel()
 	c, _, prs, threads := waitController(t)

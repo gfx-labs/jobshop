@@ -4,7 +4,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -72,8 +71,8 @@ type root struct {
 	Init     initCmd     `cmd:"" help:"Create a Jobshop root (jobshop.yaml and pack.cue) in a directory."`
 	Serve    serveCmd    `cmd:"" help:"Run the controller for the root."`
 	Shutdown shutdownCmd `cmd:"" help:"Stop the controller. Sessions keep running unless --all."`
-	Drain    drainCmd    `cmd:"" help:"Start no new sessions or tickets; running turns finish (admin)."`
-	Undrain  undrainCmd  `cmd:"" help:"Undo drain (admin)."`
+	Drain    drainCmd    `cmd:"" set:"pool_help=Drain only this pool (default: every pool and session)." help:"Start no new sessions or tickets; running turns finish (admin)."`
+	Undrain  undrainCmd  `cmd:"" set:"pool_help=Undrain only this pool (default: clear every drain)." help:"Undo drain (admin)."`
 	Reload   reloadCmd   `cmd:"" help:"Re-read jobshop.yaml and packs; keeps the old config if invalid (admin)."`
 	Gateway  gatewayCmd  `cmd:"" help:"Run an A2A gateway from jobshop.yaml (admin socket client)."`
 	Desk     deskCmd     `cmd:"" help:"Serve Jobshop Desk, the read-only dashboard (admin socket client)."`
@@ -247,19 +246,7 @@ type configResolveCmd struct {
 }
 
 func (c configResolveCmd) Run(g *Globals) error {
-	file := c.File
-	if file == "" {
-		r, err := g.root()
-		if err != nil {
-			return err
-		}
-		file = r.Config()
-	}
-	rewrite, err := pathRewrite(c.Replace)
-	if err != nil {
-		return err
-	}
-	cfg, err := config.LoadFileWith(file, rewrite)
+	cfg, err := loadConfigFlags(g, c.File, c.Replace)
 	if err != nil {
 		return err
 	}
@@ -278,9 +265,7 @@ func (c configResolveCmd) Run(g *Globals) error {
 		if err := yaml.Unmarshal(b, &resolved); err != nil {
 			return err
 		}
-		encoder := json.NewEncoder(stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(resolved)
+		return printJSON(resolved)
 	default:
 		return fmt.Errorf("unsupported config output format %q", c.Format)
 	}

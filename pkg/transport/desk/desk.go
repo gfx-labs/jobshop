@@ -136,6 +136,9 @@ func CleanBasePath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
+	if strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/\\") {
+		return ""
+	}
 	if !strings.HasSuffix(p, "/") {
 		p += "/"
 	}
@@ -402,20 +405,10 @@ func (s *Server) json(fn func(*http.Request) (any, error)) http.HandlerFunc {
 			if errors.Is(err, rpc.ErrForbidden) && !errors.Is(err, errForbidden) {
 				err = fmt.Errorf("%w: %w", errForbidden, err)
 			}
-			code := http.StatusBadGateway
-			switch {
-			case errors.Is(err, domain.ErrNotFound):
-				code = http.StatusNotFound
-			case errors.Is(err, errBadRequest), errors.Is(err, domain.ErrInvalid), errors.Is(err, domain.ErrClosed):
-				code = http.StatusBadRequest
-			case errors.Is(err, domain.ErrConflict):
-				code = http.StatusConflict
-			case errors.Is(err, errForbidden):
-				code = http.StatusForbidden
-			}
+			code, rpcCode := errorStatus(err)
 			s.log.WarnContext(ctx, "desk: api", "path", r.URL.Path, "err", err)
 			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": rpcErrCode(err)})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": rpcCode})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(v)

@@ -2,7 +2,6 @@ package control_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -26,7 +24,8 @@ import (
 // improvement rule; a matrix thread does not get it; the push hook denies
 // master and allows a branch. Uses a fixture pack, not packs/operator.
 func TestImprovementSession(t *testing.T) {
-	root, start := poolRoot(t, "1m")
+	t.Parallel()
+	root := newConfig().pack("pack.cue").fakeAgent().root(t)
 	repo := filepath.Join(root.Dir, "repo")
 	for _, args := range [][]string{
 		{"init", "-q", "-b", "master", repo},
@@ -84,12 +83,9 @@ func TestImprovementSession(t *testing.T) {
 		}
 		testutil.WriteText(t, path, strings.ReplaceAll(body, "$CHECKOUT", repo))
 	}
-	cfg := fmt.Sprintf("pack: pack.cue\nprojects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n", os.Args[0])
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
+	c := startPool(t, root)
 	ctx := t.Context()
-	admin := dial(t, root.AdminSocket())
+	admin := c.Admin
 
 	send := func(key string) rpc.SessionSendResult {
 		var res rpc.SessionSendResult
@@ -106,7 +102,7 @@ func TestImprovementSession(t *testing.T) {
 			}
 			line, _, _ := strings.Cut(string(b), "\n")
 			return json.Unmarshal([]byte(line), &p) == nil
-		}, dialWait, 50*time.Millisecond, "the agent ran in the session worktree")
+		}, controltest.DialWait, 50*time.Millisecond, "the agent ran in the session worktree")
 		return p
 	}
 
@@ -122,7 +118,7 @@ func TestImprovementSession(t *testing.T) {
 	chat := send("matrix:!room:thread")
 	assert.NotContains(t, firstPrompt(chat.Session), "This is an improvement session")
 
-	s := dial(t, filepath.Join(root.SessionDir(imp.Session), "cli.sock"))
+	s := c.Dial(filepath.Join(root.SessionDir(imp.Session), "cli.sock"))
 	guard := func(target string) rpc.GuardResult {
 		var r rpc.GuardResult
 		require.NoError(t, s.Call(ctx, rpc.MethodGuard, rpc.GuardParams{Action: "push", Target: target}, &r))
@@ -137,12 +133,6 @@ func TestImprovementSession(t *testing.T) {
 	assert.Equal(t, domain.GuardAllow, guard("fix-master-red").Decision, "a branch merely naming master")
 }
 
-// setRules rewrites the root's prompt_rules section.
-func setRules(t *testing.T, root config.Root, base []byte, rules string) {
-	t.Helper()
-	testutil.WriteFile(t, root.Config(), append(append([]byte{}, base...), []byte("prompt_rules:\n"+rules)...), 0o600)
-}
-
 // TestPromptRules runs a dev session with a global system rule, a dev-only
 // turn rule and a plan-only rule: the ticket prompt carries the matching
 // ones in order and journals their names; the pool prompt and unchanged
@@ -150,19 +140,17 @@ func setRules(t *testing.T, root config.Root, base []byte, rules string) {
 // respawn that reloads the conversation; a failed reload (new
 // conversation) sends them again; a reload that removes a rule drops it.
 func TestPromptRules(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
-	base, err := os.ReadFile(root.Config())
-	require.NoError(t, err)
-	base = []byte(strings.Replace(string(base), "    max_sessions: 1\n", "    max_sessions: 1\n    prompt: POOL-DEV\n", 1))
-	setRules(t, root, base, `  - {name: global, text: "never push to master", at: system}
+	t.Parallel()
+	rulesCfg := func(rules string) *cfgBuilder {
+		return newConfig().fakePool("dev", "prompt: POOL-DEV").with("prompt_rules:\n" + rules)
+	}
+	root := rulesCfg(`  - {name: global, text: "never push to master", at: system}
   - {name: dev-only, text: DEV-RULE, match: {pools: [dev]}}
   - {name: plan-only, text: PLAN-RULE, match: {pools: [plan]}}
   - {name: hook, command: "echo HOOK-$(cat | tr -dc a-z | head -c 0)OK"}
-`)
-	stop := start()
-	defer func() { stop() }()
-	admin := dial(t, root.AdminSocket())
-	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
+`).root(t)
+	c := startPoolReal(t, root)
+	show := func(id string) domain.Ticket { return getTicket(t, c.Admin, id).Ticket }
 	prompts := func() []string {
 		b, _ := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 		var out []string
@@ -176,8 +164,8 @@ func TestPromptRules(t *testing.T) {
 	}
 	runTicket := func(title string) {
 		t.Helper()
-		tk := createTicket(t, admin, rpc.CreateParams{Title: title, Pool: "dev"})
-		passEventually(t, root.Dir, func() bool { return show(tk.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
+		tk := createTicket(t, c.Admin, rpc.CreateParams{Title: title, Pool: "dev"})
+		c.PassEventually(func() bool { return show(tk.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	}
 
 	runTicket("first")
@@ -191,7 +179,7 @@ func TestPromptRules(t *testing.T) {
 	require.Len(t, p, 2)
 	assert.True(t, strings.HasPrefix(p[1], "You have claimed"), "pool prompt and unchanged rules not resent: %s", p[1])
 
-	sessions := openSessions(t, admin)
+	sessions := openSessions(t, c.Admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
 	sdir := root.SessionDir(id)
@@ -222,16 +210,14 @@ func TestPromptRules(t *testing.T) {
 	// session prompt: the next ready ticket, labeled, nothing claimed.
 	writeMarker(t, root, "block")
 	var next domain.Ticket
-	stop()
-	stop = start()
-	admin = dial(t, root.AdminSocket())
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "third", Pool: "dev"}, &next))
+	c = c.Restart()
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "third", Pool: "dev"}, &next))
 	var pr rpc.SessionPromptResult
 	// Right after the restart the session can briefly show neither a held
 	// nor a ready ticket (a message turn); wait for the ticket turn (#230).
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		pr = rpc.SessionPromptResult{}
-		return admin.Call(t.Context(), rpc.MethodSessionPrompt, rpc.SessionPromptParams{ID: id}, &pr) == nil && pr.Turn == "ticket"
+		return c.Admin.Call(t.Context(), rpc.MethodSessionPrompt, rpc.SessionPromptParams{ID: id}, &pr) == nil && pr.Turn == "ticket"
 	}, "ticket turn after restart")
 	assert.Equal(t, next.ID, pr.Ticket)
 	var srcs []string
@@ -245,20 +231,17 @@ func TestPromptRules(t *testing.T) {
 	assert.Contains(t, pr.Text, "=== pool (unchanged, not sent) ===\n")
 	assert.Contains(t, pr.Text, "=== rule:dev-only (unchanged, not sent) ===\n")
 	assert.Contains(t, pr.Text, "=== ticket ===\nYou have claimed Jobshop ticket "+next.ID)
-	sess := dial(t, filepath.Join(sdir, "cli.sock"))
+	sess := c.Dial(filepath.Join(sdir, "cli.sock"))
 	assert.ErrorIs(t, sess.Call(t.Context(), rpc.MethodSessionPrompt, rpc.SessionPromptParams{ID: id}, nil), rpc.ErrForbidden)
 
 	// Respawn whose session/load fails: a new conversation gets everything
 	// again. (A load that works keeps the record: see the turn above.)
 	writeMarker(t, root, "loadfail")
 	pid := hostPidOf(t, sdir)
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id, Now: true}, nil))
-	passEventually(t, root.Dir, func() bool {
-		p := hostPidOf(t, sdir)
-		return p != 0 && p != pid && hostRunning(sdir)
-	}, "condition not met after supervisor passes")
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id, Now: true}, nil))
+	waitRespawn(t, c, sdir, pid)
 	writeMarker(t, root, "go")
-	passEventually(t, root.Dir, func() bool { return show(next.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { return show(next.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	p = prompts()
 	last := p[len(p)-1]
 	assert.Contains(t, last, next.ID)
@@ -268,8 +251,8 @@ func TestPromptRules(t *testing.T) {
 
 	// Reload without dev-only: the next turn no longer has it.
 	require.NoError(t, os.Remove(filepath.Join(root.Dir, "block")))
-	setRules(t, root, base, "  - {name: global, text: \"never push to master\", at: system}\n")
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
+	rulesCfg("  - {name: global, text: \"never push to master\", at: system}\n").write(t, root)
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	runTicket("fourth")
 	p = prompts()
 	last = p[len(p)-1]
@@ -280,7 +263,7 @@ func TestPromptRules(t *testing.T) {
 
 	// config show lists the rules.
 	var cs rpc.ConfigShowResult
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodConfigShow, struct{}{}, &cs))
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodConfigShow, struct{}{}, &cs))
 	rules, _ := cs.Config["prompt_rules"].([]any)
 	require.Len(t, rules, 1)
 	assert.Equal(t, "global", rules[0].(map[string]any)["name"])

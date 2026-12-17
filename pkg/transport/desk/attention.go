@@ -19,19 +19,6 @@ import (
 // attention:<kind>:<id>, which the controller usually started when the
 // item arrived. <root>/desk/attention.json holds acknowledged items.
 
-// AttentionChat is POST /api/attention/chat's body and result.
-type AttentionChat struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Key     string `json:"key,omitempty"`
-	Session string `json:"session,omitempty"`
-	// Pool is where the chat runs; sends by Key go there.
-	Pool string `json:"pool,omitempty"`
-	// Started is set when this call started the chat; a pre-started chat
-	// is only attached to.
-	Started bool `json:"started,omitempty"`
-}
-
 // attentionState is <root>/desk/attention.json.
 type attentionState struct {
 	Focus map[string]time.Time `json:"focus,omitempty"`
@@ -77,7 +64,7 @@ func (s *Server) attentionChat(r *http.Request) (any, error) {
 	if b.Kind == "" || b.ID == "" || strings.ContainsAny(b.Kind+b.ID, " \n") {
 		return nil, fmt.Errorf("%w: kind and id are required", errBadRequest)
 	}
-	return rpc.Call[AttentionChat](r.Context(), s.ctl, rpc.MethodAttentionChat, b)
+	return rpc.Call[rpc.AttentionChatResult](r.Context(), s.ctl, rpc.MethodAttentionChat, b)
 }
 
 // SessionEvents is GET /api/session/<id>/events?before=<seq>&limit=<n>:

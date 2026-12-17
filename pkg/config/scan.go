@@ -1,11 +1,14 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // DefaultScanMaxRuns is a scan trigger's max_runs when unset.
@@ -31,13 +34,13 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 	if err := checkTriggerOn(tr); err != nil {
 		return err
 	}
-	if err := checkDurations("when: check_timeout", w.CheckTimeout); err != nil {
+	if err := w.CheckTimeout.check("when: check_timeout"); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
 	for i, s := range w.Scan {
-		if !namePattern.MatchString(s.Signal) {
-			return fmt.Errorf("when.scan[%d]: signal must match %s", i, namePattern)
+		if !pack.NamePattern.MatchString(s.Signal) {
+			return fmt.Errorf("when.scan[%d]: signal must match %s", i, pack.NamePattern)
 		}
 		if seen[s.Signal] {
 			return fmt.Errorf("when.scan: signal %s listed twice", s.Signal)
@@ -64,7 +67,7 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 		case s.Script == "" && (s.Poll != "" || len(s.Args) > 0):
 			return fmt.Errorf("when.scan: %s: poll and args are for script signals and %s", s.Signal, SignalLinearIssueNoRun)
 		}
-		if err := checkDurations("when.scan: "+s.Signal+" poll", s.Poll); err != nil {
+		if err := s.Poll.check("when.scan: " + s.Signal + " poll"); err != nil {
 			return err
 		}
 		if len(tr.On) > 0 && s.Check != "" {
@@ -79,14 +82,14 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 			return fmt.Errorf("when.scan: repo is only for %s", SignalIssueNoRun)
 		}
 		if s.After != "" {
-			if err := checkNonNegativeDuration("when.scan: "+s.Signal+" after", s.After); err != nil {
+			if err := s.After.checkNonNeg("when.scan: " + s.Signal + " after"); err != nil {
 				return err
 			}
 		} else if builtin && s.Signal != SignalPoolQuarantined {
 			return fmt.Errorf("when.scan: %s needs after", s.Signal)
 		}
 	}
-	if err := checkNonNegativeDuration("cooldown", tr.Cooldown); err != nil {
+	if err := tr.Cooldown.checkNonNeg("cooldown"); err != nil {
 		return err
 	}
 	if tr.CooldownMax != "" {
@@ -117,8 +120,8 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 	}
 	r := tr.Run
 	if r.KeyPrefix != "" {
-		if !namePattern.MatchString(r.KeyPrefix) {
-			return fmt.Errorf("run: key_prefix must match %s", namePattern)
+		if !pack.NamePattern.MatchString(r.KeyPrefix) {
+			return fmt.Errorf("run: key_prefix must match %s", pack.NamePattern)
 		}
 		if r.Key != "" {
 			return errors.New("run: set key or key_prefix, not both")
@@ -129,14 +132,8 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 		return err
 	}
 	for k, v := range fields {
-		vs, err := refs(v)
-		if err != nil {
-			return fmt.Errorf("run: %s: %w", k, err)
-		}
-		for _, ref := range vs {
-			if !slices.Contains(ScanVars, ref) {
-				return fmt.Errorf("run: %s uses %s; only %v are available", k, placeholder(ref), ScanVars)
-			}
+		if err := checkAllowedVars("run: "+k, v, ScanVars); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -146,16 +143,13 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 // trigger with on: references only {{.event.<field>}}: it is rendered
 // when the signal runs. Without on: it is run as written.
 func checkSignalCheckTemplate(s ScanSignal) error {
-	vs, err := refs(s.Check)
-	if err != nil {
-		return fmt.Errorf("when.scan: %s check: %w", s.Signal, err)
-	}
-	for _, v := range vs {
+	where := fmt.Sprintf("when.scan: %s check", s.Signal)
+	return checkTemplateVars(where, s.Check, func(v string) error {
 		if v != EventVar {
-			return fmt.Errorf("when.scan: %s check uses %s; only %s is available", s.Signal, placeholder(v), placeholder(EventVar+".<field>"))
+			return fmt.Errorf("%s uses %s; only %s is available", where, pack.Placeholder(v), pack.Placeholder(EventVar+".<field>"))
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // checkLinearSignal validates a linear_issue_no_run entry: the controller
@@ -170,10 +164,7 @@ func checkLinearSignal(s ScanSignal) error {
 	if s.Team != "" && !linearTeamPattern.MatchString(s.Team) {
 		return fmt.Errorf("when.scan: %s team %q is not a Linear team key like ENG", s.Signal, s.Team)
 	}
-	if err := checkDurations("when.scan: "+s.Signal+" poll", s.Poll); err != nil {
-		return err
-	}
-	return checkNonNegativeDuration("when.scan: "+s.Signal+" grace", s.Grace)
+	return cmp.Or(s.Poll.check("when.scan: "+s.Signal+" poll"), s.Grace.checkNonNeg("when.scan: "+s.Signal+" grace"))
 }
 
 var linearTeamPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)

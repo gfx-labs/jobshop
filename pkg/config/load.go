@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,15 +114,15 @@ func (c *Config) defaultProjects() {
 func (c *Config) checkProjects() error {
 	seen := map[string]string{}
 	for name, p := range c.Projects {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: project name %q must match %s", c.sourceFile("projects", name), name, namePattern)
+		if err := checkName(c.sourceFile("projects", name)+": project name", name); err != nil {
+			return err
 		}
 		if p.Prefix == "" {
 			p.Prefix = name
 			c.Projects[name] = p
 		}
-		if !namePattern.MatchString(p.Prefix) {
-			return fmt.Errorf("%s: project %s: prefix %q must match %s", c.sourceFile("projects", name), name, p.Prefix, namePattern)
+		if err := checkName(fmt.Sprintf("%s: project %s: prefix", c.sourceFile("projects", name), name), p.Prefix); err != nil {
+			return err
 		}
 		if other, dup := seen[p.Prefix]; dup {
 			return fmt.Errorf("%s: projects %s and %s share prefix %q", c.sourceFile("projects", name), other, name, p.Prefix)
@@ -137,8 +138,8 @@ func (c *Config) checkProjects() error {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	for name, i := range c.Identities {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: identity name %q must match %s", FileName, name, namePattern)
+		if err := checkName(FileName+": identity name", name); err != nil {
+			return err
 		}
 		if err := checkIdentity(i); err != nil {
 			return fmt.Errorf("%s: identity %s: %w", FileName, name, err)
@@ -167,8 +168,8 @@ func (c *Config) checkProfilesAndAgents() error {
 		return err
 	}
 	for name, a := range c.Agents {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: agent name %q must match %s", c.sourceFile("agents", name), name, namePattern)
+		if err := checkName(c.sourceFile("agents", name)+": agent name", name); err != nil {
+			return err
 		}
 		if a.Command == "" {
 			return fmt.Errorf("%s: agent %s: command is required", c.sourceFile("agents", name), name)
@@ -190,8 +191,8 @@ func (c *Config) checkProfilesAndAgents() error {
 
 func (c *Config) checkPools() error {
 	for name, p := range c.Pools {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("%s: pool name %q must match %s", c.sourceFile("pools", name), name, namePattern)
+		if err := checkName(c.sourceFile("pools", name)+": pool name", name); err != nil {
+			return err
 		}
 		if p.Project == "" {
 			p.Project = c.DefaultProject
@@ -265,7 +266,11 @@ func (c *Config) checkPools() error {
 		if p.MaxTickets > 0 && p.Chat() {
 			return fmt.Errorf("%s: pool %s: max_tickets does not apply to chat pools", c.sourceFile("pools", name), name)
 		}
-		if err := checkDurations("idle_timeout", p.IdleTimeout, "turn_timeout", p.TurnTimeout, "scale_down_after", p.ScaleDownAfter); err != nil {
+		if err := cmp.Or(
+			p.IdleTimeout.check("idle_timeout"),
+			p.TurnTimeout.check("turn_timeout"),
+			p.ScaleDownAfter.check("scale_down_after"),
+		); err != nil {
 			return fmt.Errorf("%s: pool %s: %w", c.sourceFile("pools", name), name, err)
 		}
 		c.Pools[name] = p
@@ -303,15 +308,13 @@ func (c *Config) checkRuntime() error {
 	if err := c.Redact.compile(); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
-	if err := checkDays(
-		"ingest.retention", c.Ingest.Retention, "14d, 72h",
-		"write_keys.retention", c.WriteKeys.Retention, "48h, 2d",
-		"artifacts.retention", c.Artifacts.Retention, "90d",
-		"sessions.prune_after", c.Sessions.PruneAfter, "30d",
+	if err := cmp.Or(
+		c.Ingest.Retention.check("ingest.retention", "14d, 72h"),
+		c.WriteKeys.Retention.check("write_keys.retention", "48h, 2d"),
+		c.Artifacts.Retention.check("artifacts.retention", "90d"),
+		c.Sessions.PruneAfter.check("sessions.prune_after", "30d"),
+		c.Reload.Debounce.check("reload.debounce"),
 	); err != nil {
-		return fmt.Errorf("%s: %w", FileName, err)
-	}
-	if err := checkDurations("reload.debounce", c.Reload.Debounce); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if c.Artifacts.MaxBytes < 0 {
@@ -332,12 +335,12 @@ func (c *Config) checkRuntime() error {
 		c.Warnings = append(c.Warnings, FileName+": "+w)
 	}
 	if s := c.Subscriptions; s != nil {
-		if err := checkDurations("interval", s.Interval, "resume_window", s.ResumeWindow); err != nil {
+		if err := cmp.Or(s.Interval.check("interval"), s.ResumeWindow.check("resume_window")); err != nil {
 			return fmt.Errorf("%s: subscriptions: %w", FileName, err)
 		}
 	}
 	if a := c.Activity; a != nil {
-		if err := checkDurations("interval", a.Interval, "window", a.Window); err != nil {
+		if err := cmp.Or(a.Interval.check("interval"), a.Window.check("window")); err != nil {
 			return fmt.Errorf("%s: activity: %w", FileName, err)
 		}
 		if a.MaxItems < 0 {
@@ -374,10 +377,8 @@ func (c *Config) checkAutomationReferences() error {
 			return fmt.Errorf("%s: learnings.kinds: %w", FileName, err)
 		}
 	}
-	if s := strings.TrimSpace(c.Learnings.ExpireAfter); s != "" {
-		if d, err := parseDays(s); err != nil || d < 0 {
-			return fmt.Errorf("%s: learnings.expire_after %q must be a duration (30m, 14d) or 0", FileName, s)
-		}
+	if err := c.Learnings.ExpireAfter.checkNonNeg("learnings.expire_after"); err != nil {
+		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if err := c.checkResources(); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
@@ -386,7 +387,7 @@ func (c *Config) checkAutomationReferences() error {
 }
 
 func (c *Config) checkAttention() error {
-	if err := checkDurations("attention.resource_wait", c.Attention.ResourceWait); err != nil {
+	if err := c.Attention.ResourceWait.check("attention.resource_wait"); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if c.Attention.PrestartMax < 0 {
@@ -397,8 +398,8 @@ func (c *Config) checkAttention() error {
 			return fmt.Errorf("%s: attention.prestart_pool %q is not a chat pool (type: chat)", FileName, p)
 		}
 	}
-	if w := c.Attention.OrphanAge; w != "" && w != "off" && Duration(w, 0) == 0 {
-		return fmt.Errorf("%s: attention.orphan_age %q must be a positive duration or off", FileName, w)
+	if err := c.Attention.OrphanAge.checkOrOff("attention.orphan_age"); err != nil {
+		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	return nil
 }

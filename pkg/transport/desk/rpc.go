@@ -141,17 +141,17 @@ func (s *Server) deskConfig(r *http.Request) (config.Desk, error) {
 	return rpc.Call[config.Desk](r.Context(), s.ctl, rpc.MethodDeskConfig, struct{}{})
 }
 
-// rpcErrCode is the error code in an /api/rpc error body.
-func rpcErrCode(err error) string {
+// errorStatus maps an error to its HTTP status and JSON error code.
+func errorStatus(err error) (int, string) {
 	switch {
 	case errors.Is(err, errForbidden):
-		return "forbidden"
+		return http.StatusForbidden, "forbidden"
 	case errors.Is(err, domain.ErrNotFound):
-		return "not_found"
+		return http.StatusNotFound, "not_found"
 	case errors.Is(err, errBadRequest), errors.Is(err, domain.ErrInvalid), errors.Is(err, domain.ErrClosed):
-		return "invalid"
+		return http.StatusBadRequest, "invalid"
 	case errors.Is(err, domain.ErrConflict):
-		return "conflict"
+		return http.StatusConflict, "conflict"
 	}
-	return "internal"
+	return http.StatusBadGateway, "internal"
 }

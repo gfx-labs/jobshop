@@ -8,7 +8,6 @@ package writekey
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -37,10 +36,6 @@ type value struct {
 type Store interface {
 	Collection(ctx context.Context, spec store.CollectionSpec) (store.Collection, error)
 }
-
-// maxTries bounds the read-update loop of Finish against concurrent
-// writers of the same key.
-const maxTries = 10
 
 // Claim returns the write stored under key, inserting it pending when
 // new. A key reused for another op is ErrInvalid.
@@ -79,33 +74,25 @@ func Finish(ctx context.Context, st Store, key, result string) (store.WriteKey, 
 	if err != nil {
 		return store.WriteKey{}, err
 	}
-	for range maxTries {
-		r, err := col.Get(ctx, key)
-		if err != nil {
-			return store.WriteKey{}, err
-		}
+	r, err := store.UpdateCAS(ctx, col, key, func(r *store.Record) (bool, error) {
 		if r.State == Done {
-			return fromRecord(r)
+			return false, nil
 		}
 		var v value
 		if err := json.Unmarshal(r.Value, &v); err != nil {
-			return store.WriteKey{}, err
+			return false, err
 		}
 		v.Result = result
 		if r.Value, err = json.Marshal(v); err != nil {
-			return store.WriteKey{}, err
+			return false, err
 		}
 		r.State = Done
-		r, err = col.Update(ctx, r)
-		if errors.Is(err, domain.ErrConflict) {
-			continue // another writer finished or touched it; reread
-		}
-		if err != nil {
-			return store.WriteKey{}, err
-		}
-		return fromRecord(r)
+		return true, nil
+	})
+	if err != nil {
+		return store.WriteKey{}, err
 	}
-	return store.WriteKey{}, fmt.Errorf("%w: write key %q: finish lost every race", domain.ErrConflict, key)
+	return fromRecord(r)
 }
 
 // Prune deletes keys created before before, done or pending (#415): the

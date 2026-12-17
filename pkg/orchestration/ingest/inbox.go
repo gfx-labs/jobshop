@@ -188,32 +188,26 @@ func existing(ctx context.Context, col store.Collection, it domain.InboxItem) (d
 
 // nextID takes the next id from the counter.
 func nextID(ctx context.Context, ids store.Collection) (int64, error) {
-	for range inboxTries {
-		r, err := ids.Get(ctx, "next")
-		if errors.Is(err, domain.ErrNotFound) {
-			if _, _, err := ids.Put(ctx, store.Record{Key: "next", Value: json.RawMessage(`{"next":1}`)}); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
+	var id int64
+	_, created, err := store.Upsert(ctx, ids, store.Record{Key: "next", Value: json.RawMessage(`{"next":2}`)}, func(r *store.Record) (bool, error) {
 		var v idValue
 		if err := json.Unmarshal(r.Value, &v); err != nil {
-			return 0, fmt.Errorf("inbox id counter: %w", err)
+			return false, fmt.Errorf("inbox id counter: %w", err)
 		}
-		id := max(v.Next, 1)
+		id = max(v.Next, 1)
+		var err error
 		if r.Value, err = json.Marshal(idValue{Next: id + 1}); err != nil {
-			return 0, err
+			return false, err
 		}
-		_, err = ids.Update(ctx, r)
-		if errors.Is(err, domain.ErrConflict) {
-			continue
-		}
-		return id, err
+		return true, nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	return 0, fmt.Errorf("%w: inbox id counter: lost every race", domain.ErrConflict)
+	if created {
+		return 1, nil
+	}
+	return id, nil
 }
 
 // InboxClaim leases the oldest item in one of states whose lease is empty or
@@ -283,32 +277,24 @@ func update(ctx context.Context, st store.Store, id int64, fn func(*store.Record
 	if err != nil {
 		return domain.InboxItem{}, err
 	}
-	for range inboxTries {
-		r, err := col.Get(ctx, inboxKey(id))
-		if err != nil {
-			return domain.InboxItem{}, err
-		}
+	r, err := store.UpdateCAS(ctx, col, inboxKey(id), func(r *store.Record) (bool, error) {
 		var v inboxValue
 		if err := json.Unmarshal(r.Value, &v); err != nil {
-			return domain.InboxItem{}, fmt.Errorf("inbox item %d: %w", id, err)
+			return false, fmt.Errorf("inbox item %d: %w", id, err)
 		}
-		if err := fn(&r, &v); err != nil {
-			return domain.InboxItem{}, err
+		if err := fn(r, &v); err != nil {
+			return false, err
 		}
 		r.LeaseUntil = time.Time{}
 		if r.Value, err = json.Marshal(v); err != nil {
-			return domain.InboxItem{}, err
+			return false, err
 		}
-		r, err = col.Update(ctx, r)
-		if errors.Is(err, domain.ErrConflict) {
-			continue
-		}
-		if err != nil {
-			return domain.InboxItem{}, conflict(err)
-		}
-		return fromInbox(r)
+		return true, nil
+	})
+	if err != nil {
+		return domain.InboxItem{}, conflict(err)
 	}
-	return domain.InboxItem{}, fmt.Errorf("%w: inbox item %d: lost every race", domain.ErrConflict, id)
+	return fromInbox(r)
 }
 
 // conflict reports a lost lease as ErrConflict, as the inbox always has.

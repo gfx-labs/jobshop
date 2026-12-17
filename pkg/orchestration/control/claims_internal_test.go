@@ -19,7 +19,7 @@ import (
 // reason that is a real timer pass.
 func TestReleaseGuard(t *testing.T) {
 	t.Parallel()
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	c := fixtureController(t, config.Root{Dir: t.TempDir()}, &config.Config{}, clk, nil)
 	ctx := t.Context()
 	until := clk.Now().Add(30 * time.Minute)

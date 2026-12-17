@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
@@ -23,14 +21,15 @@ import (
 // TestReportIncidents lists a step with a failed attempt and its last
 // comment; a zero window falls back to 24h.
 func TestReportIncidents(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "7"}})
 	s0 := r.Steps[0]
 	closeStep(t, admin, s0.ID, "failed")
 
 	var res rpc.IncidentsResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReportIncidents, rpc.IncidentsParams{}, &res))
-	require.WithinDuration(t, time.Now().Add(-24*time.Hour), res.Since, time.Minute)
+	require.WithinDuration(t, c.Clock.Now().Add(-24*time.Hour), res.Since, time.Minute)
 	require.Len(t, res.Steps, 1)
 	st := res.Steps[0]
 	require.Equal(t, s0.ID, st.ID)
@@ -49,7 +48,7 @@ func TestReportIncidents(t *testing.T) {
 // /rate_limit with the status in *rate (the probe). A workflow with one
 // retrying step runs in dev; escalations go to ops, which starts no
 // sessions.
-func outageRoot(t *testing.T, rate *atomic.Int32) (config.Root, func() func()) {
+func outageRoot(t *testing.T, rate *atomic.Int32) config.Root {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/rate_limit" {
@@ -60,32 +59,15 @@ func outageRoot(t *testing.T, rate *atomic.Int32) (config.Root, func() func()) {
 		_, _ = w.Write([]byte(`{"message":"Bad credentials"}`))
 	}))
 	t.Cleanup(srv.Close)
-	root, start := poolRoot(t, "1m")
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-identities:
+	return newConfig().
+		fakePool("dev", "identities: [gh]").
+		idlePool("ops", "").
+		with(fmt.Sprintf(`identities:
   gh:
     kind: github-token
-    token_file: {type: command, command: "cat %s/token"}
+    token_file: {type: command, command: "cat $ROOT/token"}
     repos: ["acme/*"]
     api_url: %q
-pools:
-  dev:
-    project: js
-    agent: fake
-    max_sessions: 1
-    idle_timeout: 1m
-    dir: %q
-    identities: [gh]
-  ops:
-    project: js
-    agent: fake
-    max_sessions: 0
-    dir: %q
 workflows:
   pr:
     vars: [issue]
@@ -93,10 +75,8 @@ workflows:
     repo: acme/widget
     escalate_pool: ops
     steps:
-      - {id: implement, pool: dev, retries: 3, prompt: "do it", title: "Implement #{{.issue}}"}
-`, os.Args[0], root.Dir, srv.URL, root.Dir, root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-	return root, start
+      - {id: implement, pool: dev, retries: 3, prompt: "do it", title: "Implement #{{.issue}}"}`, srv.URL)).
+		root(t)
 }
 
 func attentionOf(t *testing.T, admin *rpc.Client, kind string) []rpc.AttentionItem {
@@ -118,13 +98,13 @@ func attentionOf(t *testing.T, admin *rpc.Client, kind string) []rpc.AttentionIt
 // paused steps stay unclaimed, and when the provider recovers the probe
 // lifts the pause and the steps run, with no undefer.
 func TestHostOutagePausesPool(t *testing.T) {
+	t.Parallel()
 	var rate atomic.Int32
 	rate.Store(http.StatusUnauthorized)
-	root, start := outageRoot(t, &rate)
+	root := outageRoot(t, &rate)
 	writeMarker(t, root, "mint")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 	status := func() rpc.PoolStatusResult {
 		st := poolStatus(t, admin)
 		return st
@@ -135,7 +115,7 @@ func TestHostOutagePausesPool(t *testing.T) {
 		r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": issue}})
 		steps = append(steps, r.Steps[0].ID)
 	}
-	passEventually(t, root.Dir, func() bool { return status().Outages["dev"].Identity == "gh" }, "dev paused by the outage")
+	c.PassEventually(func() bool { return status().Outages["dev"].Identity == "gh" }, "dev paused by the outage")
 
 	out := status().Outages["dev"]
 	assert.Contains(t, out.Reason, "secret command", "the pause names the failure")
@@ -144,7 +124,7 @@ func TestHostOutagePausesPool(t *testing.T) {
 	assert.Empty(t, status().Quarantined)
 
 	// Paused: nothing is claimed, however many passes run.
-	pass(t, root.Dir, 5)
+	c.Pass(5)
 	for _, id := range steps {
 		got := getTicket(t, admin, id)
 		assert.Equal(t, domain.StatusOpen, got.Ticket.Status, "paused steps stay open")
@@ -161,17 +141,17 @@ func TestHostOutagePausesPool(t *testing.T) {
 	// The provider recovers but the API still refuses the token: the
 	// probe fails and the pause holds.
 	testutil.WriteText(t, filepath.Join(root.Dir, "token"), "ghp_x\n")
-	advance(t, root.Dir, 2*time.Minute)
-	passEventually(t, root.Dir, func() bool { return strings.Contains(status().Outages["dev"].Reason, "401") }, "probe sees the 401")
-	pass(t, root.Dir, 3)
+	c.Clock.Advance(2 * time.Minute)
+	c.PassEventually(func() bool { return strings.Contains(status().Outages["dev"].Reason, "401") }, "probe sees the 401")
+	c.Pass(3)
 	assert.Contains(t, status().Outages, "dev", "a failed probe keeps the pause")
 	assert.Equal(t, domain.StatusOpen, getTicket(t, admin, steps[0]).Ticket.Status)
 
 	// The API accepts it: the next probe lifts the pause and both steps run.
 	rate.Store(http.StatusOK)
-	advance(t, root.Dir, 2*time.Minute)
-	passEventually(t, root.Dir, func() bool { return len(status().Outages) == 0 }, "probe lifts the pause")
-	passEventually(t, root.Dir, func() bool {
+	c.Clock.Advance(2 * time.Minute)
+	c.PassEventually(func() bool { return len(status().Outages) == 0 }, "probe lifts the pause")
+	c.PassEventually(func() bool {
 		for _, id := range steps {
 			if getTicket(t, admin, id).Ticket.Status != domain.StatusClosed {
 				return false
@@ -191,25 +171,25 @@ func TestHostOutagePausesPool(t *testing.T) {
 // reasons, with the host's credentials fine, still counts attempts and
 // escalates at the limit.
 func TestStepFailureWithoutOutage(t *testing.T) {
+	t.Parallel()
 	var rate atomic.Int32
 	rate.Store(http.StatusOK)
-	root, start := outageRoot(t, &rate)
+	root := outageRoot(t, &rate)
 	testutil.WriteText(t, filepath.Join(root.Dir, "token"), "ghp_x\n")
 	writeMarker(t, root, "mint")
 	writeMarker(t, root, "failclose")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "9"}})
 	step := r.Steps[0].ID
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		return getTicket(t, admin, step).Ticket.Status == domain.StatusClosed
 	}, "the step fails to its limit")
 	got := getTicket(t, admin, step)
 	assert.Equal(t, "failed", got.Ticket.Resolution)
 	assert.Equal(t, 3, failures(t, got.Ticket))
-	passEventually(t, root.Dir, func() bool { return len(escalations(t, admin, r.Run.ID)) == 1 }, "the run escalates")
+	c.PassEventually(func() bool { return len(escalations(t, admin, r.Run.ID)) == 1 }, "the run escalates")
 	st := poolStatus(t, admin)
 	assert.Empty(t, st.Outages, "its own failure is no host outage")
 }

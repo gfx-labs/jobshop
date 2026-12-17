@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -20,17 +19,6 @@ import (
 
 // singleUse is a pool config with max_tickets; hostMax 0 is no host limit.
 type singleUse struct{ sessions, tickets, minSessions, hostMax int }
-
-func writeSingleUseConfig(t *testing.T, root config.Root, c singleUse) {
-	t.Helper()
-	limits := ""
-	if c.hostMax > 0 {
-		limits = fmt.Sprintf("limits:\n  max_sessions: %d\n", c.hostMax)
-	}
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\n%spools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: %d\n    max_tickets: %d\n    min_sessions: %d\n    idle_timeout: 1m\n    dir: %q\n",
-		os.Args[0], limits, c.sessions, c.tickets, c.minSessions, root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-}
 
 func sessionFields(t *testing.T, tk domain.Ticket) domain.SessionFields {
 	t.Helper()
@@ -41,48 +29,53 @@ func sessionFields(t *testing.T, tk domain.Ticket) domain.SessionFields {
 
 // harness is a started single-use controller and helpers to drive it.
 type harness struct {
-	t     *testing.T
-	root  config.Root
-	admin *rpc.Client
+	t *testing.T
+	c *controltest.Controller
 }
 
-func newHarness(t *testing.T, c singleUse) *harness {
+func newHarness(t *testing.T, cfg singleUse) *harness {
 	t.Helper()
-	root, start := poolRoot(t, "1m")
-	writeSingleUseConfig(t, root, c)
-	stop := start()
-	t.Cleanup(stop)
-	return &harness{t: t, root: root, admin: dial(t, root.AdminSocket())}
+	t.Parallel()
+	b := newConfig().fakePool("dev", fmt.Sprintf("max_sessions: %d\nmax_tickets: %d\nmin_sessions: %d", cfg.sessions, cfg.tickets, cfg.minSessions))
+	if cfg.hostMax > 0 {
+		b.with(fmt.Sprintf("limits:\n  max_sessions: %d", cfg.hostMax))
+	}
+	return &harness{t: t, c: startPool(t, b.root(t))}
 }
 
 func (h *harness) file(name string, body []byte) {
 	h.t.Helper()
-	testutil.WriteFile(h.t, filepath.Join(h.root.Dir, name), body, 0o600)
+	testutil.WriteFile(h.t, filepath.Join(h.c.Root.Dir, name), body, 0o600)
 }
 
 func (h *harness) exists(name string) bool {
-	_, err := os.Stat(filepath.Join(h.root.Dir, name))
+	_, err := os.Stat(filepath.Join(h.c.Root.Dir, name))
 	return err == nil
 }
 
 func (h *harness) create(title string) domain.Ticket {
 	h.t.Helper()
-	return createTicket(h.t, h.admin, rpc.CreateParams{Title: title, Pool: "dev"})
+	return createTicket(h.t, h.c.Admin, rpc.CreateParams{Title: title, Pool: "dev"})
 }
 
 func (h *harness) show(id string) domain.Ticket {
 	h.t.Helper()
-	return getTicket(h.t, h.admin, id).Ticket
+	return getTicket(h.t, h.c.Admin, id).Ticket
 }
 
 func (h *harness) sessions(status domain.Status) []domain.Ticket {
 	h.t.Helper()
-	return listTickets(h.t, h.admin, rpc.ListParams{Kind: domain.KindSession, Status: status})
+	return listTickets(h.t, h.c.Admin, rpc.ListParams{Kind: domain.KindSession, Status: status})
 }
 
 func (h *harness) until(cond func() bool, msg string) {
 	h.t.Helper()
-	passEventually(h.t, h.root.Dir, cond, msg)
+	h.c.PassEventually(cond, msg)
+}
+
+func (h *harness) waitClosed(id string) {
+	h.t.Helper()
+	waitTicketClosed(h.t, h.c, id)
 }
 
 // parkNext makes the next turn park its ticket with a resume wait.
@@ -114,13 +107,13 @@ func (h *harness) parkedSession(ticket string) string {
 
 func (h *harness) clearWait(ticket string) {
 	h.t.Helper()
-	require.NoError(h.t, h.admin.Call(h.t.Context(), rpc.MethodWaitClear, rpc.WaitClearParams{ID: ticket, Reason: "checks green"}, nil))
+	require.NoError(h.t, h.c.Admin.Call(h.t.Context(), rpc.MethodWaitClear, rpc.WaitClearParams{ID: ticket, Reason: "checks green"}, nil))
 }
 
 func (h *harness) pools() rpc.PoolScale {
 	h.t.Helper()
 	var res rpc.PoolStatusResult
-	require.NoError(h.t, h.admin.Call(h.t.Context(), rpc.MethodPoolList, struct{}{}, &res))
+	require.NoError(h.t, h.c.Admin.Call(h.t.Context(), rpc.MethodPoolList, struct{}{}, &res))
 	require.Len(h.t, res.Pools, 1)
 	return res.Pools[0]
 }
@@ -144,8 +137,8 @@ func countSessions(ss []domain.Ticket, resolution string) int {
 func TestMaxTicketsEndsSession(t *testing.T) {
 	h := newHarness(t, singleUse{sessions: 1, tickets: 1})
 	a, b := h.create("a"), h.create("b")
-	waitClosed(t, h.root, h.admin, a.ID)
-	waitClosed(t, h.root, h.admin, b.ID)
+	h.waitClosed(a.ID)
+	h.waitClosed(b.ID)
 	h.until(func() bool { return countSessions(h.sessions(domain.StatusClosed), "ticket_limit") >= 2 }, "both single-use sessions end")
 	for _, s := range h.sessions(domain.StatusClosed) {
 		assert.Equal(t, 1, sessionFields(t, s).Tickets, "session %s closed one ticket", s.ID)
@@ -158,8 +151,8 @@ func TestMaxTicketsEndsSession(t *testing.T) {
 func TestMaxTicketsUnsetKeepsSession(t *testing.T) {
 	h := newHarness(t, singleUse{sessions: 1})
 	a, b := h.create("a"), h.create("b")
-	waitClosed(t, h.root, h.admin, a.ID)
-	waitClosed(t, h.root, h.admin, b.ID)
+	h.waitClosed(a.ID)
+	h.waitClosed(b.ID)
 	assert.Equal(t, h.show(a.ID).Holder, h.show(b.ID).Holder, "one session worked both")
 	assert.Len(t, h.sessions(domain.StatusOpen), 1)
 	assert.Empty(t, h.sessions(domain.StatusClosed))
@@ -173,7 +166,7 @@ func TestMaxTicketsReleaseDoesNotCount(t *testing.T) {
 	a := h.create("a")
 	// The first turn releases the ticket; the same session claims it again
 	// and closes it, then ends at its one closed ticket.
-	waitClosed(t, h.root, h.admin, a.ID)
+	h.waitClosed(a.ID)
 	h.until(func() bool { return countSessions(h.sessions(domain.StatusClosed), "ticket_limit") == 1 }, "the session ends ticket_limit")
 	closed := h.sessions(domain.StatusClosed)
 	require.Len(t, closed, 1)
@@ -201,16 +194,16 @@ func TestMaxTicketsParkResume(t *testing.T) {
 	p := h.pools()
 	assert.Equal(t, 1, p.Parked)
 	assert.Equal(t, 1, p.Open, "the parked session is in no slot count")
-	info := sessionInfo(t, h.admin, a)
+	info := sessionInfo(t, h.c.Admin, a)
 	assert.True(t, info.Suspended)
 	assert.Equal(t, x.ID, info.Parked)
 
 	// Let Y's session finish, so there is room, then end X's wait.
 	h.file("go", nil)
-	waitClosed(t, h.root, h.admin, y.ID)
+	h.waitClosed(y.ID)
 	h.clearWait(x.ID)
 	assert.Equal(t, a, h.show(x.ID).Holder, "the wait hands X back to A")
-	waitClosed(t, h.root, h.admin, x.ID)
+	h.waitClosed(x.ID)
 	h.until(func() bool { return h.show(a).Status == domain.StatusClosed }, "A ends")
 	got := h.show(a)
 	assert.Equal(t, "ticket_limit", got.Resolution)
@@ -238,15 +231,15 @@ func TestMaxTicketsResumeOverCap(t *testing.T) {
 
 	// The scaler does not cordon the resumed session as surplus, and
 	// starts no third session while over the cap.
-	pass(t, h.root.Dir, 3)
+	h.c.Pass(3)
 	assert.Empty(t, sessionFields(t, h.show(a)).Cordoned, "not cordoned as surplus")
 	h.create("z")
-	pass(t, h.root.Dir, 3)
+	h.c.Pass(3)
 	assert.Len(t, h.sessions(domain.StatusOpen), 2, "no new session while over the cap")
 
 	h.file("go", nil)
-	waitClosed(t, h.root, h.admin, x.ID)
-	waitClosed(t, h.root, h.admin, y.ID)
+	h.waitClosed(x.ID)
+	h.waitClosed(y.ID)
 }
 
 // TestMaxTicketsTwoResumesOneOverCap (JOB-189): two waits end while the
@@ -270,7 +263,7 @@ func TestMaxTicketsTwoResumesOneOverCap(t *testing.T) {
 	h.clearWait(x1.ID)
 	h.clearWait(x2.ID)
 	h.until(func() bool { return !sessionFields(t, h.show(a1)).Suspended }, "the older wait resumes")
-	pass(t, h.root.Dir, 3)
+	h.c.Pass(3)
 	assert.True(t, sessionFields(t, h.show(a2)).Suspended, "the second stays suspended")
 	assert.Len(t, h.sessions(domain.StatusOpen), 3, "B, the resumed A1 and the suspended A2, and nothing new")
 	p := h.pools()
@@ -279,8 +272,8 @@ func TestMaxTicketsTwoResumesOneOverCap(t *testing.T) {
 
 	// A1 finishes; the next slot goes to A2, before a new session for Z.
 	h.file("go", nil)
-	waitClosed(t, h.root, h.admin, x1.ID)
-	waitClosed(t, h.root, h.admin, x2.ID)
+	h.waitClosed(x1.ID)
+	h.waitClosed(x2.ID)
 	assert.Equal(t, a2, h.show(x2.ID).Holder)
 }
 
@@ -296,12 +289,12 @@ func TestMaxTicketsResumeAtHostLimit(t *testing.T) {
 	y := h.create("y")
 	h.until(func() bool { return h.show(y.ID).Status == domain.StatusInProgress }, "B works Y at the host limit")
 	h.clearWait(x.ID)
-	pass(t, h.root.Dir, 3)
+	h.c.Pass(3)
 	assert.True(t, sessionFields(t, h.show(a)).Suspended, "no host slot, so A stays suspended")
 
 	h.file("go", nil)
-	waitClosed(t, h.root, h.admin, y.ID)
-	waitClosed(t, h.root, h.admin, x.ID)
+	h.waitClosed(y.ID)
+	h.waitClosed(x.ID)
 }
 
 // TestMaxTicketsParkedGone (JOB-189): a parked session whose ticket was
@@ -311,7 +304,7 @@ func TestMaxTicketsParkedGone(t *testing.T) {
 	h.parkNext()
 	x := h.create("x")
 	a := h.parkedSession(x.ID)
-	require.NoError(t, h.admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: x.ID, Comment: "done by hand"}, nil))
+	require.NoError(t, h.c.Admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: x.ID, Comment: "done by hand"}, nil))
 	h.until(func() bool { return h.show(a).Status == domain.StatusClosed }, "A ends")
 	assert.Equal(t, "parked_gone", h.show(a).Resolution)
 }
@@ -324,10 +317,8 @@ func TestMaxTicketsParkedNotIdle(t *testing.T) {
 	x := h.create("x")
 	a := h.parkedSession(x.ID)
 	// idle_timeout is 1m; run the fake clock well past it.
-	clk := fakeClock(h.root.Dir)
-	require.NotNil(t, clk)
-	clk.Advance(10 * time.Minute)
-	pass(t, h.root.Dir, 3)
+	h.c.Clock.Advance(10 * time.Minute)
+	h.c.Pass(3)
 	got := h.show(a)
 	assert.Equal(t, domain.StatusOpen, got.Status, "still parked after idle_timeout")
 	assert.True(t, sessionFields(t, got).Suspended)
@@ -353,7 +344,7 @@ func TestMaxTicketsWarmReplaced(t *testing.T) {
 	h.until(func() bool { return len(h.sessions(domain.StatusOpen)) == 1 }, "one warm session")
 	warm := h.sessions(domain.StatusOpen)[0].ID
 	a := h.create("a")
-	waitClosed(t, h.root, h.admin, a.ID)
+	h.waitClosed(a.ID)
 	h.until(func() bool { return h.show(warm).Status == domain.StatusClosed }, "the used session ends")
 	h.until(func() bool {
 		open := h.sessions(domain.StatusOpen)

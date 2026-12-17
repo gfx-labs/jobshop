@@ -1,17 +1,13 @@
 package postgres_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/postgres"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
 // TestInboxMigrate: 00008 (#579) copies the inbox into the collection
@@ -27,25 +23,7 @@ func TestInboxMigrate(t *testing.T) {
 		VALUES (40, 'github', 'd40', 'issue_comment', 5000, '{"x":1}', '{"ok":true}', 'admitted', '[{"name":"h"}]', 'w', 9000, 2, 6000, 'nk')`)
 	require.NoError(t, err)
 	require.NoError(t, postgres.Migrate(ctx, db))
-	check := func(wantNew int64) {
-		t.Helper()
-		it, err := ingest.InboxGet(ctx, s, 40)
-		require.NoError(t, err)
-		assert.Equal(t, domain.InboxAdmitted, it.State)
-		assert.JSONEq(t, `{"x":1}`, string(it.Payload))
-		assert.JSONEq(t, `{"ok":true}`, string(it.Admitted))
-		assert.Equal(t, "w", it.Holder)
-		assert.EqualValues(t, 2, it.Attempts)
-		assert.Equal(t, time.UnixMilli(5000).UTC(), it.ReceivedAt)
-		_, dup, err := ingest.InboxPut(ctx, s, domain.InboxItem{Source: "github", DeliveryID: "other", NaturalKey: "nk"})
-		require.NoError(t, err)
-		assert.True(t, dup)
-		n, dup, err := ingest.InboxPut(ctx, s, domain.InboxItem{Source: "github", DeliveryID: fmt.Sprint("new", wantNew), Payload: json.RawMessage(`{}`)})
-		require.NoError(t, err)
-		assert.False(t, dup)
-		assert.Equal(t, wantNew, n.ID)
-	}
-	check(41)
+	storetest.CheckMigratedInbox(t, s, "nk", 41)
 
 	require.NoError(t, postgres.MigrateDownTo(ctx, db, 7))
 	var n int
@@ -57,5 +35,5 @@ func TestInboxMigrate(t *testing.T) {
 	_, err = db.ExecContext(ctx, "DELETE FROM inbox WHERE id = 42")
 	require.NoError(t, err)
 	require.NoError(t, postgres.Migrate(ctx, db))
-	check(42)
+	storetest.CheckMigratedInbox(t, s, "nk", 42)
 }

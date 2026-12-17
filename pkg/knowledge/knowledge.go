@@ -17,7 +17,6 @@ package knowledge
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 
@@ -76,24 +75,4 @@ func putNext(ctx context.Context, col store.Collection, state, what string, valu
 		id++ // taken by a concurrent add
 	}
 	return store.Record{}, false, fmt.Errorf("%w: %s: lost every id race", domain.ErrConflict, what)
-}
-
-// casUpdate reads the record at key, lets fn change it and writes it back,
-// again from the read when another writer got there first.
-func casUpdate(ctx context.Context, col store.Collection, key, what string, fn func(*store.Record) error) (store.Record, error) {
-	for range maxTries {
-		r, err := col.Get(ctx, key)
-		if err != nil {
-			return store.Record{}, err
-		}
-		if err := fn(&r); err != nil {
-			return store.Record{}, err
-		}
-		r, err = col.Update(ctx, r)
-		if errors.Is(err, domain.ErrConflict) {
-			continue
-		}
-		return r, err
-	}
-	return store.Record{}, fmt.Errorf("%w: %s: lost every race", domain.ErrConflict, what)
 }

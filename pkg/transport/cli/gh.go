@@ -89,37 +89,117 @@ type ghCall struct {
 	apiPath  string // gh api endpoint
 }
 
-// words splits args into positional words, skipping flags and their
-// values, and collects the flag values jobshop gh needs.
-func ghWords(args []string) (words []string, flags map[string][]string) {
-	flags = map[string][]string{}
+// ghRawFlag is one flag occurrence in argument order (for gh api fields and
+// keyed body stripping).
+type ghRawFlag struct {
+	name string
+	val  string
+}
+
+// ghParsed holds everything extracted in a single subcommand-aware pass over
+// gh arguments.
+type ghParsed struct {
+	args         []string            // args without jobshop-only flags
+	noBodyArgs   []string            // args without jobshop-only or body flags
+	words        []string            // positional words (subcommand + positionals)
+	flags        map[string][]string // flag name -> values in order
+	apiFields    []ghRawFlag         // -f/-F/--field/--raw-field in order (api)
+	bodyFlags    []ghRawFlag         // -b/--body/-F/--body-file in order (non-api)
+	bodyMissing  string              // body flag that lacked a value
+	key          string              // --jobshop-key value
+	allowSecrets bool                // --allow-secret-findings
+}
+
+func takesGHValue(flag string, words []string) bool {
+	if ghFlagsWithValue[flag] {
+		return true
+	}
+	if len(words) > 0 && words[0] == "api" {
+		return flag == "-f"
+	}
+	if len(words) >= 2 && words[1] == "create" {
+		if words[0] == "pr" {
+			return flag == "-r" || flag == "-a"
+		}
+		if words[0] == "issue" {
+			return flag == "-a"
+		}
+	}
+	return false
+}
+
+// parseGHArgs scans gh arguments once: strips jobshop-only flags, collects
+// positional words and flag values with subcommand awareness (-f for api,
+// -r/-a for create), and captures ordered api fields and body flags.
+func parseGHArgs(args []string) ghParsed {
+	p := ghParsed{flags: map[string][]string{}}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			words = append(words, args[i+1:]...)
+			p.args = append(p.args, args[i:]...)
+			p.noBodyArgs = append(p.noBodyArgs, args[i:]...)
+			p.words = append(p.words, args[i+1:]...)
 			break
 		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			words = append(words, a)
+		if a == allowSecretsFlag {
+			p.allowSecrets = true
 			continue
 		}
-		if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(a, "--") {
-			flags[k] = append(flags[k], v)
+		if v, ok := strings.CutPrefix(a, ghKeyFlag+"="); ok {
+			p.key = v
 			continue
 		}
-		// -Rowner/name and -XPOST: a short flag with its value attached.
-		if len(a) > 2 && a[1] != '-' && ghFlagsWithValue[a[:2]] {
-			flags[a[:2]] = append(flags[a[:2]], a[2:])
-			continue
-		}
-		if ghFlagsWithValue[a] && i+1 < len(args) {
-			flags[a] = append(flags[a], args[i+1])
+		if a == ghKeyFlag && i+1 < len(args) {
+			p.key = args[i+1]
 			i++
 			continue
 		}
-		flags[a] = append(flags[a], "")
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			p.words = append(p.words, a)
+			p.args = append(p.args, a)
+			p.noBodyArgs = append(p.noBodyArgs, a)
+			continue
+		}
+		var name, val string
+		var hasVal, next bool
+		switch {
+		case strings.HasPrefix(a, "--") && strings.Contains(a, "="):
+			name, val, _ = strings.Cut(a, "=")
+			hasVal = true
+		case len(a) > 2 && a[1] != '-' && takesGHValue(a[:2], p.words):
+			name, val, hasVal = a[:2], a[2:], true
+		case takesGHValue(a, p.words):
+			name = a
+			if i+1 < len(args) {
+				val, hasVal, next = args[i+1], true, true
+			}
+		default:
+			name = a
+		}
+		p.args = append(p.args, a)
+		if next {
+			p.args = append(p.args, val)
+			i++
+		}
+		p.flags[name] = append(p.flags[name], val)
+		isAPI := len(p.words) > 0 && p.words[0] == "api"
+		if isAPI && hasVal && (name == "-f" || name == "-F" || name == "--field" || name == "--raw-field") {
+			p.apiFields = append(p.apiFields, ghRawFlag{name, val})
+		}
+		if !isAPI && (name == "-b" || name == "--body" || name == "-F" || name == "--body-file") {
+			if hasVal {
+				p.bodyFlags = append(p.bodyFlags, ghRawFlag{name, val})
+			} else if p.bodyMissing == "" {
+				p.bodyMissing = name
+			}
+			continue
+		}
+		p.noBodyArgs = append(p.noBodyArgs, a)
+		if next {
+			p.noBodyArgs = append(p.noBodyArgs, val)
+		}
 	}
-	return words, flags
+	return p
 }
 
 func flagValue(flags map[string][]string, names ...string) (string, bool) {
@@ -137,26 +217,29 @@ var ghNumber = regexp.MustCompile(`^(?:#?(\d+)|https://github\.com/[^/]+/[^/]+/(
 // ghWrites, or is `api` with a method other than GET (explicit, or POST
 // implied by -f/-F/--field/--raw-field/--input).
 func classifyGH(args []string) ghCall {
-	words, flags := ghWords(args)
+	return classifyGHParsed(parseGHArgs(args))
+}
+
+func classifyGHParsed(p ghParsed) ghCall {
 	var c ghCall
-	c.repo, _ = flagValue(flags, "-R", "--repo")
+	c.repo, _ = flagValue(p.flags, "-R", "--repo")
 	c.repo = normRepo(c.repo)
-	if len(words) == 0 {
+	if len(p.words) == 0 {
 		return c
 	}
-	if words[0] == "api" {
-		method, ok := flagValue(flags, "-X", "--method")
+	if p.words[0] == "api" {
+		method, ok := flagValue(p.flags, "-X", "--method")
 		if !ok {
 			method = "GET"
 			for _, f := range []string{"-f", "-F", "--field", "--raw-field", "--input"} {
-				if _, has := flags[f]; has {
+				if _, has := p.flags[f]; has {
 					method = "POST"
 				}
 			}
 		}
 		c.method = strings.ToUpper(method)
-		if aw := apiWords(args); len(aw) > 1 {
-			c.apiPath = aw[1]
+		if len(p.words) > 1 {
+			c.apiPath = p.words[1]
 		}
 		// The repo picks the identity token, so a GET needs it too: the
 		// controller's waits run gh api outside any clone (#686).
@@ -169,9 +252,9 @@ func classifyGH(args []string) ghCall {
 		return c
 	}
 	for _, w := range ghWrites {
-		if len(words) >= len(w.cmd) && slices.Equal(words[:len(w.cmd)], w.cmd) {
+		if len(p.words) >= len(w.cmd) && slices.Equal(p.words[:len(w.cmd)], w.cmd) {
 			c.action = w.action
-			rest := words[len(w.cmd):]
+			rest := p.words[len(w.cmd):]
 			if len(rest) > 0 {
 				if m := ghNumber.FindStringSubmatch(rest[0]); m != nil {
 					c.number = m[1] + m[2]
@@ -180,10 +263,10 @@ func classifyGH(args []string) ghCall {
 					}
 				}
 			}
-			c.body, _ = flagValue(flags, "-b", "--body")
-			if words[0] == "pr" || words[0] == "issue" {
+			c.body, _ = flagValue(p.flags, "-b", "--body")
+			if p.words[0] == "pr" || p.words[0] == "issue" {
 				// -F is --body-file for pr and issue (it is a field for api).
-				c.bodyFile, _ = flagValue(flags, "-F", "--body-file")
+				c.bodyFile, _ = flagValue(p.flags, "-F", "--body-file")
 			}
 			return c
 		}
@@ -261,17 +344,16 @@ func runGH(g *Globals, args []string, stdin io.Reader, stdout, stderr io.Writer)
 		warn(stderr, err.Error())
 		return 1
 	}
-	key, args := cutGHKey(args)
-	allow, args := cutAllowSecrets(args)
-	c := classifyGH(args)
+	p := parseGHArgs(args)
+	c := classifyGHParsed(p)
 	var extra json.RawMessage // parsed write arguments for hooks (JOB-113)
-	if key != "" && c.action == "" {
+	if p.key != "" && c.action == "" {
 		warn(stderr, "jobshop gh: "+ghKeyFlag+" is only for writes (not run)")
 		return 1
 	}
 	if c.action != "" {
 		// Scan what the write sends before the guard and gh see it (#574).
-		texts, in, err := ghOutText(args, stdin)
+		texts, in, err := ghOutTextParsed(p, stdin)
 		if err != nil {
 			warn(stderr, "jobshop gh: "+err.Error()+" (not run)")
 			return 1
@@ -279,23 +361,12 @@ func runGH(g *Globals, args []string, stdin io.Reader, stdout, stderr io.Writer)
 		if in != nil {
 			stdin = bytes.NewReader(in)
 		}
-		extra = buildGHExtra(c, args, in)
-		found, err := secretFindings(g, texts)
-		if err != nil {
-			warn(stderr, "jobshop gh: "+err.Error()+" (not run)")
+		extra = buildGHExtraParsed(c, p, in)
+		if err := checkOut(g, "jobshop gh", p.allowSecrets, texts...); err != nil {
+			warn(stderr, err.Error())
 			return 1
 		}
-		if found != "" {
-			if !allow {
-				warn(stderr, "jobshop gh: refused, the text looks like it holds a secret; remove it and retry (not run):\n"+strings.TrimRight(found, "\n"))
-				return 1
-			}
-			if err := allowSecrets(g); err != nil {
-				warn(stderr, "jobshop gh: "+err.Error()+" (not run)")
-				return 1
-			}
-		}
-	} else if allow {
+	} else if p.allowSecrets {
 		warn(stderr, "jobshop gh: "+allowSecretsFlag+" is only for writes (not run)")
 		return 1
 	}
@@ -314,6 +385,14 @@ func runGH(g *Globals, args []string, stdin io.Reader, stdout, stderr io.Writer)
 	if c.number != "" {
 		target += "#" + c.number
 	}
+	record := func(decision string, code int) {
+		// Only the command words are kept, not flag values, so a body or token
+		// passed as a flag does not land in the feed.
+		recordActivity(g, "jobshop gh", rpc.ActivityRecordParams{
+			Action: c.action, Repo: repo, Target: target, Decision: decision, ExitCode: code,
+			Command: "gh " + strings.Join(p.words, " "),
+		}, stderr)
+	}
 	if c.action != "" {
 		detail := c.body
 		if detail == "" && c.bodyFile != "" && c.bodyFile != "-" {
@@ -321,28 +400,20 @@ func runGH(g *Globals, args []string, stdin io.Reader, stdout, stderr io.Writer)
 				detail = string(b)
 			}
 		}
-		var r rpc.GuardResult
-		// No controller, no answer: a write fails closed.
-		if err := g.call(rpc.MethodGuard, rpc.GuardParams{Action: c.action, Target: target, Detail: detail, Extra: extra}, &r); err != nil {
-			warn(stderr, fmt.Sprintf("jobshop gh: guard %s: %v (not run)", c.action, err))
-			return 1
-		}
-		if r.Decision != domain.GuardAllow {
-			msg := fmt.Sprintf("jobshop gh: guard %s %s: %s: %s (not run)", c.action, target, r.Decision, r.Reason)
-			if r.Ticket != "" {
-				msg += "; waiting on " + r.Ticket
+		if dec, err := checkGuard(g, "jobshop gh", "not run", rpc.GuardParams{Action: c.action, Target: target, Detail: detail, Extra: extra}); err != nil {
+			warn(stderr, err.Error())
+			if dec != "" {
+				record(dec, 1)
 			}
-			warn(stderr, msg)
-			recordGH(g, c.action, repo, target, r.Decision, 1, args, stderr)
 			return 1
 		}
 	}
-	if key != "" {
-		code := runGHKeyed(g, gh, env, c, repo, key, args, stdin, stdout, stderr)
-		recordGH(g, c.action, repo, target, domain.GuardAllow, code, args, stderr)
+	if p.key != "" {
+		code := runGHKeyed(g, gh, env, c, p, repo, stdin, stdout, stderr)
+		record(domain.GuardAllow, code)
 		return code
 	}
-	cmd := exec.Command(gh, args...)
+	cmd := exec.Command(gh, p.args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = stdin, stdout, stderr, env
 	code := 0
 	if err := cmd.Run(); err != nil {
@@ -354,24 +425,9 @@ func runGH(g *Globals, args []string, stdin io.Reader, stdout, stderr io.Writer)
 		code = ee.ExitCode()
 	}
 	if c.action != "" {
-		recordGH(g, c.action, repo, target, domain.GuardAllow, code, args, stderr)
+		record(domain.GuardAllow, code)
 	}
 	return code
-}
-
-// recordGH adds the call to the activity feed. A failure only warns: the
-// call already happened (or was refused) and must report its own result.
-// Only the command words are kept, not flag values, so a body or token
-// passed as a flag does not land in the feed.
-func recordGH(g *Globals, action, repo, target, decision string, code int, args []string, stderr io.Writer) {
-	words, _ := ghWords(args)
-	err := g.call(rpc.MethodActivityRecord, rpc.ActivityRecordParams{
-		Action: action, Repo: repo, Target: target, Decision: decision, ExitCode: code,
-		Command: "gh " + strings.Join(words, " "),
-	}, &struct{}{})
-	if err != nil {
-		warn(stderr, "jobshop gh: activity record: "+err.Error())
-	}
 }
 
 // warn writes a line to stderr; there is nowhere to report a failed write.

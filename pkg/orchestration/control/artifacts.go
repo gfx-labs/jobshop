@@ -17,7 +17,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/conversation/question"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -88,7 +87,7 @@ func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.Artifa
 	masked := false
 	for i, f := range am.Files {
 		fp := filepath.Join(c.artifactDir(id), f.Name)
-		m, err := ticketservice.RedactFile(c.redactor(nil), fp)
+		m, err := redactFile(c.redactor(nil), fp)
 		if err != nil {
 			_ = os.RemoveAll(c.artifactDir(id))
 			return nil, err
@@ -101,7 +100,7 @@ func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.Artifa
 		masked = masked || m
 	}
 	if masked {
-		c.tickets().RecordRedacted(sc.actor, "artifact", id)
+		c.recordRedacted(sc.actor, "artifact", id)
 	}
 	c.redactWrite(sc, "artifact", id, &title, &p.Body)
 	meta, err := json.Marshal(map[string]rpc.ArtifactMeta{artifactMetaPack: am})
@@ -255,7 +254,7 @@ func (c *Controller) pruneArtifacts(ctx context.Context, cfg *config.Config) {
 	if !c.cleanup.ArtifactsDue(now) {
 		return
 	}
-	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.RetentionDuration()))
+	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.Retention.Or(config.DefaultArtifactRetention)))
 	c.logPrune(ctx, "artifact prune", "artifacts pruned", "artifacts", int64(n), err)
 }
 
@@ -280,7 +279,7 @@ func (c *Controller) pruneArtifactsBefore(ctx context.Context, cutoff time.Time)
 		for i := range am.Files {
 			am.Files[i].Pruned = true
 		}
-		if _, err := c.tickets().SetPackMeta(ctx, "controller", t.ID, artifactMetaPack, am); err != nil {
+		if _, err := c.setPackMeta(ctx, "controller", t.ID, artifactMetaPack, am); err != nil {
 			errs = append(errs, err)
 			continue
 		}

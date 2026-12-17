@@ -85,8 +85,7 @@ func (s *Service) Signal(ctx context.Context, cfg *config.Config, sig config.Sca
 
 // graceOf is sig.Grace; empty is off.
 func graceOf(sig config.ScanSignal) time.Duration {
-	d, _ := time.ParseDuration(sig.Grace)
-	return d
+	return sig.Grace.Or(0)
 }
 
 // HasOpenRun rechecks the store just before a triage run starts: the

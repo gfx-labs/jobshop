@@ -74,10 +74,6 @@ func (c *Controller) heldClaim(ctx context.Context, sc scope, id string) (store.
 	return claimOf(t), nil
 }
 
-func (c *Controller) heldClaimWhoami(ctx context.Context, w rpc.Whoami, id string) (store.Claim, error) {
-	return c.heldClaim(ctx, scopeOf(w), id)
-}
-
 // grantedClaim is the claim on id for a session whose pool holds the
 // ticket-release grant, when the ticket is held by another session of its
 // project. It returns notHolder otherwise.
@@ -134,7 +130,7 @@ func (c *Controller) claim(ctx context.Context, sc scope, p rpc.ClaimParams) (an
 			// claim a ticket pre-assigned to it by id.
 			return nil, fmt.Errorf("%w: session %s is cordoned", domain.ErrNoWork, holder)
 		}
-		r.Ticket, r.Claim, err = c.store.ClaimNext(ctx, c.claimNext(c.config(), pool, c.sessionRepo(ctx, holder), store.ClaimNext{
+		r.Ticket, r.Claim, err = c.store.ClaimNext(ctx, claimNext(c.config(), pool, c.sessionRepo(ctx, holder), store.ClaimNext{
 			Project: proj, Pool: pool, Holder: holder, Lease: c.leaseDur(),
 		}))
 		if err == nil && len(held) == 0 {
@@ -279,7 +275,7 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 		if p.Output != nil || p.Outcome != "" {
 			return nil, fmt.Errorf("%w: request_changes accepts findings, not a successful result", domain.ErrInvalid)
 		}
-		t, err := c.conversations().CloseRequestChanges(ctx, cfg, sc.identity(), id, cl, p.Comment)
+		t, err := c.closeRequestChanges(ctx, cfg, sc, id, cl, p.Comment)
 		if err != nil {
 			return nil, err
 		}

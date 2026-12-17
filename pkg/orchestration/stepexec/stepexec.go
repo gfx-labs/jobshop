@@ -154,7 +154,7 @@ func (e Executor) Run(ctx context.Context, a Attempt) Result {
 	if err != nil {
 		return Result{Result: ResultFailed, Err: err.Error()}
 	}
-	actx, cancel := context.WithTimeout(ctx, a.Step.TimeoutDur())
+	actx, cancel := context.WithTimeout(ctx, a.Step.Timeout.Or(config.DefaultStepTimeout))
 	defer cancel()
 	switch a.Step.Type {
 	case config.StepCommand:

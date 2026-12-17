@@ -5,7 +5,6 @@ package control
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -15,32 +14,24 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/sandbox"
-	idgen "github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/writekey"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
-
-// Options tune a controller. Zero values use defaults.
-type Options runtime.Options
 
 // Controller serves one Jobshop root.
 type Controller struct {
@@ -51,7 +42,7 @@ type Controller struct {
 	opt      Options
 	log      *slog.Logger
 	// incidents keeps recent WARN/ERROR lines for report.incidents.
-	incidents *runtime.IncidentLog
+	incidents *incidentLog
 
 	metrics *telemetry.Metrics
 	// metricsServing is set before the first tick, only when /metrics is listening.
@@ -60,8 +51,8 @@ type Controller struct {
 	started        time.Time // base for cron triggers that never fired
 	ctx            context.Context
 	cancel         context.CancelFunc
-	configWatch    runtime.WatchState
-	super          *sessionmanager.Supervisor
+	configWatch    watchState
+	super          sessionSupervisor
 	sessionSocksMu sync.Mutex
 	sessionSocks   map[string]context.CancelFunc
 	draining       atomic.Bool
@@ -69,7 +60,7 @@ type Controller struct {
 	// outages are identities that cannot get credentials (JOB-194), by
 	// identity name; see outage.go. Memory only: a restart probes again.
 	outages outage.Tracker
-	cleanup runtime.Schedule
+	cleanup housekeepingSchedule
 	// commentMu makes commentOnce's check and add one step: the resume
 	// hook and the sweep can settle the same escalation at once.
 	commentMu sync.Mutex
@@ -80,6 +71,10 @@ type Controller struct {
 	// scanHook, if set, runs at the end of each scan_sessions substep
 	// with its name (tests move a fake clock there, JOB-221).
 	scanHook func(substep string)
+	// hostAlive and ruleCmd let internal tests inject fakes; nil uses
+	// session.HostAlive and runRuleCommand.
+	hostAlive func(string) bool
+	ruleCmd   ruleCommandFunc
 	// gitMu serializes git commands on pool repos: concurrent fetches in
 	// one repo fail on the remote-ref lock.
 	gitMu sync.Mutex
@@ -89,10 +84,18 @@ type Controller struct {
 	probe   *tickprobe.Probe
 	cgroups sandbox.Cgroups
 	// minter caches identity tokens (#200).
-	minter *identity.Minter
+	minter  *identity.Minter
+	clients apiClients
 	// linearURL is the Linear GraphQL endpoint for identity check; "" is
 	// linear.DefaultAPIURL (tests set a fake).
 	linearURL string
+	// activitySrc and threadSrcOverride let internal tests inject fake sources.
+	activitySrc       activity.Source
+	threadSrcOverride threads.Source
+	upsertMu          sync.Mutex
+	orphanMu          sync.Mutex
+	orphanWarned      map[string]string
+	reconcileAt       time.Time
 	// tickMu serializes supervisor passes: the tick and the event paths
 	// that run part of one (trigger events, a Linear issue webhook). A
 	// pass reads the config once at its start (JOB-104), so reload does
@@ -100,7 +103,9 @@ type Controller struct {
 	tickMu tickprobe.PassLock
 	// runMu serializes run start (key dedup) and run state changes.
 	runMu sync.Mutex
-	auto  stepexec.Reservations
+	// chatMu serializes named chat planning and writes.
+	chatMu sync.Mutex
+	auto   stepexec.Reservations
 	// events fans store changes out to events.subscribe.
 	events *eventstream.Hub
 	waits  workflow.WaitPump
@@ -111,99 +116,9 @@ type Controller struct {
 	offWake chan struct{}
 }
 
-// Run opens the root, serves until ctx ends or a shutdown request, and
-// cleans up. It holds an exclusive lock so one root has one controller.
-func Run(ctx context.Context, root config.Root, opt Options) error {
-	return runtime.Run(ctx, root, runtime.Options(opt), runtimeHost{&Controller{root: root}})
-}
-
-type runtimeHost struct{ c *Controller }
-
-func (h runtimeHost) Open(ctx context.Context, opt runtime.Options, cfg *config.Config, snapshot runtime.Snapshot) (io.Closer, error) {
-	c := h.c
-	c.opt = Options(opt)
-	c.live = new(atomic.Pointer[liveConfig])
-	c.live.Store(liveSnapshot(snapshot))
-	c.events = eventstream.New(eventstream.DefaultEventBuffer)
-	st, err := runtime.OpenStore(ctx, c.root, cfg.Store, runtime.StoreOptions{Now: opt.Clock.Now, OnCommit: c.events.Kick, Prefix: func(p string) string {
-		// Follows reloads, so a project added later gets its prefix.
-		return c.config().Prefix(p)
-	}, IDs: func(p string) idgen.Spec {
-		return c.config().IDSpec(p)
-	}})
-	if err != nil {
-		return nil, err
-	}
-	var dbPath string
-	ss, ok := st.(*sqlite.Store)
-	if ok {
-		dbPath = c.root.DB()
-	}
-	c.probe = tickprobe.New(tickprobe.DefaultThreshold, dbPath, ss)
-	// Calls over store.SlowCall add a span under the step that made them
-	// (JOB-105).
-	c.store = store.Traced(st)
-	// Resource caps gate claims (#400); reload re-syncs them.
-	if err := c.store.SetResources(ctx, domain.ResourceConfig{Caps: cfg.ResourceCaps(), Providers: cfg.ResourceProviders()}); err != nil {
-		_ = c.store.Close()
-		return nil, err
-	}
-
-	return c.store, nil
-}
-
-func (h runtimeHost) Bind(ctx context.Context, env runtime.Environment) (runtime.Server, error) {
-	c := h.c
-	c.ctx, c.cancel = env.Context, env.Cancel
-	c.log, c.incidents, c.metrics = env.Log, env.Incidents, env.Metrics
-	c.tracer, c.opt.Tracer = env.Tracer, env.Tracer
-	c.cgroups = sandbox.Cgroups{Setup: sandbox.Setup, Log: c.log}
-	c.super, c.minter = sessionmanager.NewSupervisor(), identity.NewMinter()
-	c.backgroundChecks, c.offWake = true, env.Wake
-	c.hookEngine().Remember(c.live.Load().runtime)
-	// The stream starts at the current end of history. Older rows are replay only.
-	last, err := store.LastSeq(ctx, c.store)
-	if err != nil {
-		return runtime.Server{}, err
-	}
-	c.events.StartAt(last)
-	c.started = c.now()
-	return runtime.Server{
-		Started: c.started, Group: &c.wg, Watch: &c.configWatch, Config: c.config,
-		LoadScale: c.loadScale, StartGroups: c.cgroups.Start,
-		Background: []func(){
-			func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) }, c.pumpSubscriptions,
-			func() { c.waits.Run(c.ctx, c.waitHost(liveGitHubWait{c}, c.threadSrc())) },
-			func() { c.activitySvc().Run(c.ctx, c.activitySource()) },
-			c.pumpDrain, func() { c.tickets().PumpReconcile(c.ctx) }, c.pumpPollers,
-			func() { c.queue().RunPass(c.ctx, c.tickets().IngestPass) }, func() { c.shipper().Run(c.ctx) },
-			func() { c.probe.Monitor(c.ctx) },
-		},
-		StartAdmin:     func(ln net.Listener) { c.start(ln, scope{admin: true, actor: "admin"}) },
-		MetricsServing: func() { c.metricsServing = true }, ServeLinear: func() error { return c.linearSvc().Serve() },
-		List: c.store.List, SetReadOnly: c.super.SetReadOnly, OpenSession: c.openSession, StartRunner: c.startRunner,
-		ReapOrphans: c.reapOrphans, PreflightPools: c.preflightPools,
-		Tick: c.tick, Housekeeping: c.housekeeping, Reload: c.reloadWith, CloseSpool: func() { c.queue().CloseSpool() },
-	}, nil
-}
-
-func (c *Controller) tick() {
-	pass := runtime.Pass{
-		Tracing: c.tracing(), Lock: &c.tickMu, Finish: c.finishTick, Draining: c.draining.Load,
-		Load:       func() (*config.Config, time.Duration) { lc := c.live.Load(); return lc.cfg, lc.lease },
-		Expire:     func(ctx context.Context) ([]string, error) { return c.store.Expire(ctx, "controller", "", "") },
-		StepEvents: c.stepEvents, ProviderPass: c.providerPass, ProbeOutages: c.probeOutages, RunTriggers: c.runTriggers,
-		PlaceSteps: c.placeSteps, Supervise: c.supervise, RunAutoSteps: c.runAutoSteps, ReportOrphans: c.tickets().ReportOrphans,
-		SweepRuns: c.sweepRuns, KickHooks: c.kickHooks, SweepDerived: c.sweepDerived,
-		SweepEscalationChats: c.sweepEscalationChats, SweepAttentionChats: c.sweepAttentionChats,
-		SweepBatches: c.sweepBatches, SweepLinearAsks: c.sweepLinearAsks, SweepLinearAgentSessions: c.sweepLinearAgentSessions,
-	}
-	pass.Tick(c.ctx)
-}
-
 // start serves ln until the controller stops or the returned func is called.
 func (c *Controller) start(ln net.Listener, sc scope) context.CancelFunc {
-	return runtime.StartSocket(c.ctx, &c.wg, c.log, ln, func(ctx context.Context, nc net.Conn, gate *rpc.Gate) *acp.Connection {
+	return startSocket(c.ctx, &c.wg, c.log, ln, func(ctx context.Context, nc net.Conn, gate *rpc.Gate) *acp.Connection {
 		caller := sc
 		caller.peer = &peer{}
 		caller.peer.conn = acp.NewConnection(c.handler(ctx, caller), nc, gate)
@@ -226,7 +141,7 @@ func (c *Controller) openSession(t domain.Ticket) error {
 	if _, ok := c.sessionSocks[t.ID]; ok {
 		return nil
 	}
-	ln, err := runtime.Listen(c.socketPath(t.ID))
+	ln, err := listenSocket(c.socketPath(t.ID))
 	if err != nil {
 		return err
 	}
@@ -401,26 +316,6 @@ func init() {
 	}
 }
 
-func (c *Controller) housekeeping() {
-	work := runtime.Housekeeping{
-		Tracing: c.tracing(), Schedule: &c.cleanup, Now: c.now, Config: c.config,
-		ScanSessions: c.scanSessions, PruneSessions: c.pruneSessions, PruneSync: c.pruneSync,
-		PruneArtifacts: c.pruneArtifacts, ExpireLearnings: c.expireLearnings, CompressJournals: c.maybeCompressJournals,
-		PruneInbox: func(ctx context.Context, before time.Time) (int64, error) {
-			return ingest.InboxPrune(ctx, c.store, before)
-		},
-		PruneWriteKeys: func(ctx context.Context, before time.Time) (int64, error) {
-			return writekey.Prune(ctx, c.store, before)
-		},
-		Maintain: c.store.Maintain,
-	}
-	work.Run(c.ctx)
-}
-
-func (c *Controller) logPrune(ctx context.Context, failure, success, key string, n int64, err error) {
-	runtime.LogPrune(ctx, c.log, failure, success, key, n, err)
-}
-
 // wakePass asks the serve loop for a supervisor pass now, not at the next
 // tick (JOB-193). The channel holds one wake, so wakes that arrive before
 // the loop takes one, or while a pass runs, cost one further pass in all.
@@ -433,18 +328,6 @@ func notify(ch chan<- struct{}) {
 	case ch <- struct{}{}:
 	default:
 	}
-}
-
-func (c *Controller) tracing() runtime.Tracing {
-	return runtime.Tracing{Tracer: c.tracer, Metrics: c.metrics, Ticks: &c.ticks, Log: c.log, Probe: c.probe}
-}
-
-func (c *Controller) rootSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	return c.tracing().RootSpan(ctx, name, attrs...)
-}
-
-func (c *Controller) passStep(ctx context.Context, cfg *config.Config, name string, fn runtime.Step) {
-	c.tracing().PassStep(ctx, cfg, name, fn)
 }
 
 var stepHTTP = stepexec.StepHTTP()

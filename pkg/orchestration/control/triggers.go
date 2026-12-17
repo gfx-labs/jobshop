@@ -3,8 +3,11 @@ package control
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -91,7 +95,7 @@ func (h triggerHost) Fire(ctx context.Context, cfg *config.Config, name string, 
 }
 
 func (h triggerHost) FireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s triggers.Finding) (domain.Ticket, bool, error) {
-	return h.c.tracker().FireFinding(ctx, cfg, name, tr, s)
+	return h.c.fireFinding(ctx, cfg, name, tr, s)
 }
 
 func (h triggerHost) QuarantinedPools(cfg *config.Config) []triggers.Finding {
@@ -157,8 +161,111 @@ func (c *Controller) waitsOnQuestion(ctx context.Context, t domain.Ticket) bool 
 	return err == nil && q.Status != domain.StatusClosed
 }
 
+// The webhook runs the same trigger pass, under the same lock, as the tick.
+func (c *Controller) webhookTriggers(ctx context.Context) {
+	unlock := c.tickMu.Acquire(ctx, c.metrics, "webhook", "")
+	defer unlock()
+	if !c.draining.Load() {
+		c.passStep(ctx, c.config(), "run_triggers", c.runTriggers)
+	}
+}
+
+// fireTriggerEvent fires tr; ev is the event that fired it, nil for a
+// poll. Its fields are the event template var (empty on a poll).
 func (c *Controller) fireTriggerEvent(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, key string, ev triggers.Event) (domain.Ticket, error) {
-	return c.tracker().FireTriggerEvent(ctx, cfg, name, tr, key, ev)
+	a, err := triggers.PlanEvent(cfg, name, tr, key, ev)
+	if err != nil {
+		return domain.Ticket{}, err
+	}
+	if a.Run != nil {
+		run, _, err := c.startTriggerRun(ctx, cfg, *a.Run, a.Meta)
+		return run, err
+	}
+	t, err := store.Create(ctx, c.store, "controller", a.Ticket)
+	if err != nil || a.Command == nil {
+		return t, err
+	}
+	// The open record holds the trigger, so the command runs outside the
+	// tick (JOB-103) and closes or flags the record when it ends. Its
+	// timeout is the command's own, logged as a failure on the record.
+	timeout := a.Command.Timeout
+	c.offCalls().Go("command\x00"+t.ID, "trigger_command", timeout+time.Minute, false, func(ctx context.Context) any {
+		c.finishCommand(ctx, name, t, a.Command.Script, timeout)
+		return nil
+	})
+	return t, nil
+}
+
+// fireFinding starts the trigger's workflow for one finding with key
+// <key_prefix>:<signal>:<subject>, or the trigger's run key filled with
+// the scan vars. existing is true when an open run already had that key
+// (one started by hand or by another run, JOB-33).
+func (c *Controller) fireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, f triggers.Finding) (run domain.Ticket, existing bool, err error) {
+	p, m, err := triggers.PlanFinding(cfg, name, tr, f, func(workflow, key string) (string, error) {
+		return c.findingTitle(ctx, cfg, tr, f, workflow, key)
+	})
+	if err != nil {
+		return domain.Ticket{}, false, err
+	}
+	if tr.ScanStart(f.Signal) == "" {
+		// The finding rides on the run so the learning can be written when
+		// the run ends badly (JOB-224); a run that finishes done teaches nothing.
+		detail := strings.TrimSpace(f.Detail)
+		if len(detail) > 200 {
+			detail = detail[:200] + "..."
+		}
+		m["signal"], m["subject"], m["detail"] = f.Signal, f.Subject, detail
+	}
+	return c.startTriggerRun(ctx, cfg, p, m)
+}
+
+// finishCommand runs a trigger command and closes its record, or marks
+// it needs-human with the output when the command fails.
+func (c *Controller) finishCommand(ctx context.Context, name string, t domain.Ticket, script string, timeout time.Duration) {
+	out, runErr := c.runTriggerCommand(ctx, script, timeout)
+	if runErr == nil {
+		if out != "" {
+			_, _ = store.AddComment(ctx, c.store, "controller", t.ID, "Output:\n```\n"+out+"\n```")
+		}
+		c.log.InfoContext(ctx, "trigger command ran", "trigger", name, "ticket", t.ID)
+		if _, err := store.Close(ctx, c.store, "controller", t.ID, nil, "done"); err != nil && c.ctx.Err() == nil {
+			c.log.ErrorContext(ctx, "trigger command close", "trigger", name, "ticket", t.ID, "err", err)
+		}
+		return
+	}
+	c.log.ErrorContext(ctx, "trigger command failed", "trigger", name, "ticket", t.ID, "err", runErr)
+	body := fmt.Sprintf("Command failed: %v\n\nOutput:\n```\n%s\n```\nThe trigger fires again once this ticket is closed.", runErr, out)
+	_, _ = store.AddComment(ctx, c.store, "controller", t.ID, body)
+	if _, err := c.store.Update(ctx, "controller", t.ID, store.Update{AddLabels: []string{triggers.NeedsHumanLabel}}); err != nil && c.ctx.Err() == nil {
+		c.log.ErrorContext(ctx, "trigger command flag", "trigger", name, "ticket", t.ID, "err", err)
+	}
+}
+
+// triggerOutputMax bounds the command output kept on the ticket.
+const triggerOutputMax = 8 << 10
+
+// runTriggerCommand runs script with sh in the root dir and returns its
+// combined output, trimmed to its tail.
+func (c *Controller) runTriggerCommand(ctx context.Context, script string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd, done := telemetry.ExecContext(ctx, "trigger-command", "sh", "-c", script)
+	cmd.Dir = c.root.Dir
+	b, err := cmd.CombinedOutput()
+	done(err)
+	out := strings.TrimSpace(string(b))
+	if len(out) > triggerOutputMax {
+		out = "..." + out[len(out)-triggerOutputMax:]
+	}
+	if ctx.Err() != nil {
+		c.offCalls().CheckTimeout(ctx, "trigger_command", "command", timeout)
+		return out, fmt.Errorf("timed out after %s", timeout)
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return out, fmt.Errorf("exit %d", exit.ExitCode())
+	}
+	return out, err
 }
 
 // A pre-existing run only holds this trigger if it already carries its meta.

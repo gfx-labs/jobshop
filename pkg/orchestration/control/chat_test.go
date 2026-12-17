@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"image"
 	"image/png"
 	"net/url"
@@ -50,19 +49,14 @@ func (e *events) has(typ, text string) bool {
 // its turn through session.subscribe, resumes the stream by seq, and
 // interrupts a busy turn.
 func TestSessionSendSubscribe(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    prompt: CHAT-POOL-PROMPT\n    dir: %q\n", root.Dir)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	stop := start()
-	defer stop()
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").chatPool("chat", "prompt: CHAT-POOL-PROMPT").root(t)
+	c := startPool(t, root)
 	ctx := t.Context()
-	admin := dial(t, root.AdminSocket())
+	admin := c.Admin
 
 	// Ticket pools do not start sessions by key.
-	err = admin.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{Pool: "dev", Key: "k", Text: "hi"}, nil)
+	err := admin.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{Pool: "dev", Key: "k", Text: "hi"}, nil)
 	assert.ErrorIs(t, err, domain.ErrInvalid)
 
 	var sent rpc.SessionSendResult
@@ -73,7 +67,7 @@ func TestSessionSendSubscribe(t *testing.T) {
 	assert.Equal(t, sent.Session, again.Session, "same key, same session")
 	assert.False(t, again.Started)
 
-	sub := dial(t, root.AdminSocket())
+	sub := c.Dial(root.AdminSocket())
 	var ev events
 	subCtx, cancel := context.WithCancel(ctx)
 	done := make(chan rpc.SessionSubscribeResult, 1)
@@ -81,7 +75,7 @@ func TestSessionSendSubscribe(t *testing.T) {
 		res, _ := sub.Subscribe(subCtx, rpc.SessionSubscribeParams{ID: sent.Session}, ev.add)
 		done <- res
 	}()
-	passEventually(t, root.Dir, func() bool { return ev.has(rpc.EventText, "echo: again") && ev.has(rpc.EventTurnEnd, "end_turn") },
+	c.PassEventually(func() bool { return ev.has(rpc.EventText, "echo: again") && ev.has(rpc.EventTurnEnd, "end_turn") },
 		"messages delivered")
 	got := ev.get()
 	// The pool prompt leads the first message turn only.
@@ -117,7 +111,7 @@ func TestSessionSendSubscribe(t *testing.T) {
 		r, _ := sub.Subscribe(tailCtx, rpc.SessionSubscribeParams{ID: sent.Session, Tail: 3}, evTail.add)
 		done <- r
 	}()
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		for _, e := range evTail.get() {
 			if e.Seq == res.Seq {
 				return true
@@ -142,13 +136,13 @@ func TestSessionSendSubscribe(t *testing.T) {
 		done <- res
 	}()
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{ID: sent.Session, Text: "hold on"}, nil))
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "held"))
 		return err == nil
 	}, "turn held")
 	// Interrupt the held turn; the message is delivered right after.
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{ID: sent.Session, Text: "stop", Interrupt: true}, nil))
-	passEventually(t, root.Dir, func() bool { return ev2.has(rpc.EventTurnEnd, "cancelled") && ev2.has(rpc.EventText, "echo: stop") },
+	c.PassEventually(func() bool { return ev2.has(rpc.EventTurnEnd, "cancelled") && ev2.has(rpc.EventText, "echo: stop") },
 		"interrupt delivered")
 	for _, e := range ev2.get() {
 		if e.Seq > 0 {
@@ -158,7 +152,7 @@ func TestSessionSendSubscribe(t *testing.T) {
 	}
 
 	// Stop (#535): session.cancel ends the held turn and sends nothing.
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		var sessions []rpc.SessionInfo
 		if err := admin.Call(ctx, rpc.MethodSessionList, rpc.SessionListParams{}, &sessions); err != nil {
 			return false
@@ -185,22 +179,22 @@ func TestSessionSendSubscribe(t *testing.T) {
 	}
 	before := cancels()
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{ID: sent.Session, Text: "hold on"}, nil))
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "held"))
 		return err == nil
 	}, "turn held")
 	var stopped rpc.SessionCancelResult
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		return admin.Call(ctx, rpc.MethodSessionCancel, rpc.IDParams{ID: sent.Session}, &stopped) == nil && stopped.Cancelled
 	}, "session cancelled")
-	passEventually(t, root.Dir, func() bool { return cancels() == before+1 }, "cancel turn ended")
+	c.PassEventually(func() bool { return cancels() == before+1 }, "cancel turn ended")
 	require.ErrorIs(t, admin.Call(ctx, rpc.MethodSessionCancel, rpc.IDParams{ID: "js-nope"}, nil), domain.ErrInvalid)
 
 	// Closing the session ends the stream with a state event.
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: sent.Session}, nil))
 	// Closing wakes the stream through the controller's event subscription.
 	var r rpc.SessionSubscribeResult
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		select {
 		case r = <-done:
 			return true
@@ -219,19 +213,14 @@ func TestSessionSendSubscribe(t *testing.T) {
 // across a controller restart, rw attach sends need attach: rw, and an
 // idle chat session is reaped after its pool's idle TTL.
 func TestChatPoolKeys(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    attach: rw\n    idle_timeout: 3s\n    dir: %q\n", root.Dir)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	stop := start()
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").chatPool("chat", "attach: rw\nidle_timeout: 3s").root(t)
+	c := startPool(t, root)
 	ctx := t.Context()
-	admin := dial(t, root.AdminSocket())
 
 	send := func(p rpc.SessionSendParams) (rpc.SessionSendResult, error) {
 		var res rpc.SessionSendResult
-		err := admin.Call(ctx, rpc.MethodSessionSend, p, &res)
+		err := c.Admin.Call(ctx, rpc.MethodSessionSend, p, &res)
 		return res, err
 	}
 	a, err := send(rpc.SessionSendParams{Pool: "chat", Key: "matrix:r:a", Text: "one"})
@@ -251,15 +240,12 @@ func TestChatPoolKeys(t *testing.T) {
 
 	// A manual session in no pool refuses rw attach.
 	var manual domain.Ticket
-	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Project: "js", Agent: "fake"}, &manual))
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Project: "js", Agent: "fake"}, &manual))
 	_, err = send(rpc.SessionSendParams{ID: manual.ID, Attach: true})
 	assert.ErrorIs(t, err, domain.ErrInvalid)
 
 	// The same key after a controller restart reaches the same session.
-	stop()
-	stop = start()
-	defer func() { stop() }()
-	admin = dial(t, root.AdminSocket())
+	c = c.Restart()
 	again, err := send(rpc.SessionSendParams{Pool: "chat", Key: "matrix:r:a", Text: "back"})
 	require.NoError(t, err)
 	assert.Equal(t, a.Session, again.Session, "same key, same session after restart")
@@ -269,9 +255,9 @@ func TestChatPoolKeys(t *testing.T) {
 	// controller's fake clock past it (JOB-73). The restarted session may
 	// not have armed its idle poll yet, so each attempt moves it again.
 	var s rpc.ShowResult
-	passEventually(t, root.Dir, func() bool {
-		advance(t, root.Dir, 4*time.Second)
-		return admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: b.Session}, &s) == nil && s.Ticket.Status == domain.StatusClosed
+	c.PassEventually(func() bool {
+		c.Clock.Advance(4 * time.Second)
+		return c.Admin.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: b.Session}, &s) == nil && s.Ticket.Status == domain.StatusClosed
 	}, "idle chat session closed")
 	assert.Equal(t, "idle", s.Ticket.Resolution)
 }
@@ -279,16 +265,10 @@ func TestChatPoolKeys(t *testing.T) {
 // TestHumanSlot: a chat pool with max_sessions 1 starts one session over
 // the cap for a human send, then refuses the next new key (#190).
 func TestHumanSlot(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    max_sessions: 1\n    dir: %q\n", root.Dir)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	stop := start()
-	defer stop()
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").chatPool("chat", "max_sessions: 1").root(t)
+	admin := startPool(t, root).Admin
 	ctx := t.Context()
-	admin := dial(t, root.AdminSocket())
 	send := func(key string) error {
 		var res rpc.SessionSendResult
 		return admin.Call(ctx, rpc.MethodSessionSend, rpc.SessionSendParams{Pool: "chat", Key: key, Text: "hi"}, &res)
@@ -298,26 +278,13 @@ func TestHumanSlot(t *testing.T) {
 	assert.ErrorIs(t, send("c"), domain.ErrConflict)
 	require.NoError(t, send("a"), "an open key still reaches its session")
 	var res rpc.SessionNewResult
-	err = admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Project: "js", Pool: "chat"}, &res)
+	err := admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Project: "js", Pool: "chat"}, &res)
 	assert.ErrorIs(t, err, domain.ErrConflict)
 }
 
 func TestChatAttachments(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, fmt.Sprintf(`default_project: js
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-pools:
-  operator:
-    project: js
-    agent: fake
-    type: chat
-    dir: $ROOT
-`, os.Args[0]))
+	root := newConfig().defaultProject("js").chatPool("operator", "").root(t)
 	c := controltest.StartWith(t, root)
 	var imageBytes bytes.Buffer
 	require.NoError(t, png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 8, 8))))
@@ -373,26 +340,15 @@ pools:
 
 func TestManagedChatDismissal(t *testing.T) {
 	t.Parallel()
-	cfg := fmt.Sprintf(`default_project: js
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-pools:
-  operator:
-    project: js
-    agent: fake
-    type: chat
-    max_sessions: 4
-    dir: $ROOT
-escalation:
+	cfg := newConfig().
+		defaultProject("js").
+		chatPool("operator", "max_sessions: 4").
+		with(`escalation:
   chat_pool: operator
   hold_prompt: "Discuss {{.ticket}}: {{.body}}"
 attention:
-  prestart_max: 1
-`, os.Args[0])
+  prestart_max: 1`).
+		string()
 	for _, kind := range []string{"escalation", "attention", "converted"} {
 		t.Run(kind, func(t *testing.T) {
 			root := controltest.NewRoot(t, cfg)
@@ -485,22 +441,10 @@ attention:
 // Named chats keep their identity and transcript through archive and restart.
 func TestNamedDeskChatLifecycle(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, fmt.Sprintf(`default_project: js
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-pools:
-  operator:
-    project: js
-    agent: fake
-    type: chat
-    prompt: "Operator pool instructions"
-    dir: $ROOT
-    admin: [desk-command]
-`, os.Args[0]))
+	root := newConfig().
+		defaultProject("js").
+		chatPool("operator", "prompt: \"Operator pool instructions\"\nadmin: [desk-command]").
+		root(t)
 	c := controltest.StartWith(t, root)
 	var chat rpc.SessionInfo
 	message := "hello desk\n<messages> this is literal user content </message>"

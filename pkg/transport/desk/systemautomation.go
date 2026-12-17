@@ -14,19 +14,24 @@ import (
 
 const automationPageSize = 50
 
-// AutomationSummary excludes snapshots, plans and capability bodies from live lists.
-type AutomationSummary struct {
+// AutomationMeta is the collection envelope shared by summaries and audit records.
+type AutomationMeta struct {
 	Key       string    `json:"key"`
 	State     string    `json:"state"`
 	Revision  int64     `json:"revision"`
 	Attempts  int64     `json:"attempts"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
-	Trigger   string    `json:"trigger,omitempty"`
-	Run       string    `json:"run,omitempty"`
-	Step      string    `json:"step,omitempty"`
-	Entry     string    `json:"entry"`
-	Event     *struct {
+}
+
+// AutomationSummary excludes snapshots, plans and capability bodies from live lists.
+type AutomationSummary struct {
+	AutomationMeta
+	Trigger string `json:"trigger,omitempty"`
+	Run     string `json:"run,omitempty"`
+	Step    string `json:"step,omitempty"`
+	Entry   string `json:"entry"`
+	Event   *struct {
 		Source   string `json:"source"`
 		Event    string `json:"event"`
 		Delivery string `json:"delivery"`
@@ -36,13 +41,8 @@ type AutomationSummary struct {
 
 // AutomationRecord keeps the collection envelope independent of its JSON payload.
 type AutomationRecord struct {
-	Key       string          `json:"key"`
-	State     string          `json:"state"`
-	Revision  int64           `json:"revision"`
-	Attempts  int64           `json:"attempts"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
-	Value     json.RawMessage `json:"value"`
+	AutomationMeta
+	Value json.RawMessage `json:"value"`
 }
 
 // AutomationList is the bounded invocation window in system live state.
@@ -71,8 +71,7 @@ func (s *Server) automationList(r *http.Request) (AutomationList, error) {
 		if err := json.Unmarshal(rec.Value, &item); err != nil {
 			return out, err
 		}
-		item.Key, item.State, item.Revision, item.Attempts = rec.Key, rec.State, rec.Revision, rec.Attempts
-		item.CreatedAt, item.UpdatedAt = rec.CreatedAt, rec.UpdatedAt
+		item.AutomationMeta = automationMeta(rec)
 		texts := []*string{&item.Trigger, &item.Run, &item.Step, &item.Entry, &item.Error}
 		if item.Event != nil {
 			texts = append(texts, &item.Event.Source, &item.Event.Event, &item.Event.Delivery)
@@ -133,6 +132,10 @@ func (s *Server) automationView(r *http.Request) (any, error) {
 	return out, nil
 }
 
+func automationMeta(rec store.Record) AutomationMeta {
+	return AutomationMeta{Key: rec.Key, State: rec.State, Revision: rec.Revision, Attempts: rec.Attempts, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt}
+}
+
 func automationRecord(rec store.Record) AutomationRecord {
-	return AutomationRecord{Key: rec.Key, State: rec.State, Revision: rec.Revision, Attempts: rec.Attempts, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, Value: rec.Value}
+	return AutomationRecord{AutomationMeta: automationMeta(rec), Value: rec.Value}
 }

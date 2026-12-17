@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/domain"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -48,8 +48,8 @@ type Action struct {
 	// NeedsResources are resource keys the step holds while in progress,
 	// like a workflow step's needs_resources (#400). Placement replaces
 	// pool and needs_resources with weighted pool options (#409).
-	NeedsResources []string         `json:"needs_resources,omitempty"`
-	Placement      *ActionPlacement `json:"placement,omitempty"`
+	NeedsResources []string              `json:"needs_resources,omitempty"`
+	Placement      *domain.PlacementSpec `json:"placement,omitempty"`
 	// RetryAfter (Go duration) is the wait after a script step returns
 	// result(not_yet=True) or a command step exits 75.
 	RetryAfter string `json:"retry_after,omitempty"`
@@ -98,7 +98,7 @@ func cloneAction(a Action) Action {
 	a.Needs = slices.Clone(a.Needs)
 	a.Labels = slices.Clone(a.Labels)
 	a.NeedsResources = slices.Clone(a.NeedsResources)
-	a.Placement = clonePlacement(a.Placement)
+	a.Placement = a.Placement.Clone()
 	a.MaxReviewRounds = clonePtr(a.MaxReviewRounds)
 	a.Priority = clonePtr(a.Priority)
 	return a
@@ -171,6 +171,12 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 		if a.Retries < 0 || a.Retries > 100 {
 			return nil, errors.New("start_step: retries must be between 0 and 100")
 		}
+		if needs != nil {
+			var ok bool
+			if a.Needs, ok = nonemptyStrings(needs); !ok || slices.Contains(a.Needs, a.ID) {
+				return nil, errors.New("start_step: needs must contain nonempty other step ids")
+			}
+		}
 		if err := a.checkStepFields(placement, needsResources, maxReviewRounds, limit); err != nil {
 			return nil, err
 		}
@@ -205,15 +211,6 @@ func constructAction(t *starlark.Thread, fn *starlark.Builtin, args starlark.Tup
 			return nil, fmt.Errorf("%s: %w", a.Kind, convertErr)
 		}
 		*pair.target = value.(map[string]any)
-	}
-	if ok := false; needs != nil {
-		if a.Needs, ok = nonemptyStrings(needs); !ok || slices.Contains(a.Needs, a.ID) {
-			return nil, errors.New("start_step: needs must contain nonempty other step ids")
-		}
-	}
-	if a.OnRequestChanges != "" && !slices.Contains(a.Needs, a.OnRequestChanges) {
-		// A direct need: the reviewer reopens blocked behind it.
-		return nil, fmt.Errorf("start_step: on_request_changes %q must be a step this agent step needs directly", a.OnRequestChanges)
 	}
 	data, err := json.Marshal(a)
 	if err != nil {
@@ -302,7 +299,7 @@ func checkStartStep(a *Action, t *starlark.Thread, script, run starlark.Value, h
 	hasScript := script != nil && script != starlark.None
 	hasRun := run != nil && run != starlark.None
 	switch a.Type {
-	case "command":
+	case domain.StepCommand:
 		if hasScript || a.Prompt != "" || a.PromptFile != "" || hasSchema {
 			return errors.New("start_step: command excludes prompt, prompt_file, script and output_schema")
 		}
@@ -316,12 +313,10 @@ func checkStartStep(a *Action, t *starlark.Thread, script, run starlark.Value, h
 		if a.Run, err = commandRun(run); err != nil {
 			return fmt.Errorf("start_step: %w", err)
 		}
-		switch a.OnRestart {
-		case "", "retry", "fail":
-		default:
-			return fmt.Errorf("start_step: on_restart %q must be retry or fail", a.OnRestart)
+		if err := domain.ValidateOnRestart(a.OnRestart); err != nil {
+			return fmt.Errorf("start_step: %w", err)
 		}
-	case "", "agent":
+	case "", domain.StepAgent:
 		if hasRun || a.OnRestart != "" {
 			return errors.New("start_step: run and on_restart need type=\"command\"")
 		}
@@ -351,30 +346,18 @@ func checkStartStep(a *Action, t *starlark.Thread, script, run starlark.Value, h
 	default:
 		return fmt.Errorf("start_step: type %q must be agent or command", a.Type)
 	}
-	if a.Timeout != "" {
-		if d, err := time.ParseDuration(a.Timeout); err != nil || d <= 0 {
-			return errors.New("start_step: timeout must be a positive duration")
-		}
+	if _, err := domain.ParsePositiveDuration("timeout", a.Timeout); err != nil {
+		return fmt.Errorf("start_step: %w", err)
 	}
 	return nil
 }
 
-// errNULRun: a NUL byte cannot be passed to exec, so reject it here instead of
-// failing when the step starts.
-var errNULRun = errors.New("run must not contain NUL bytes")
-
-// commandRun normalizes a command step's run to a string or a []string argv.
-// Like a workflow step, the string is a shell command and the list is exec'd
-// directly. Only the executable must be nonblank, later arguments may be empty.
+// commandRun unpacks a Starlark command step's run (shell string or argv list)
+// and validates it through domain.ParseCommandArgv.
 func commandRun(v starlark.Value) (any, error) {
 	if s, ok := starlark.AsString(v); ok {
-		if strings.TrimSpace(s) == "" {
-			return nil, errors.New("run must be nonempty")
-		}
-		if strings.ContainsRune(s, 0) {
-			return nil, errNULRun
-		}
-		return s, nil
+		_, err := domain.ParseCommandArgv(s)
+		return s, err
 	}
 	var items starlark.Indexable
 	switch v := v.(type) {
@@ -383,22 +366,13 @@ func commandRun(v starlark.Value) (any, error) {
 	default:
 		return nil, errors.New("run must be a string or a list of strings")
 	}
-	if items.Len() == 0 {
-		return nil, errors.New("run must be nonempty")
-	}
 	argv := make([]string, items.Len())
 	for i := range argv {
 		s, ok := starlark.AsString(items.Index(i))
 		if !ok {
 			return nil, errors.New("run must be a string or a list of strings")
 		}
-		if strings.ContainsRune(s, 0) {
-			return nil, errNULRun
-		}
 		argv[i] = s
 	}
-	if strings.TrimSpace(argv[0]) == "" {
-		return nil, errors.New("run executable must be nonblank")
-	}
-	return argv, nil
+	return argv, domain.ValidateCommandArgv(argv)
 }

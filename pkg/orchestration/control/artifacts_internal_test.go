@@ -30,7 +30,7 @@ func newArtifactHarness(t *testing.T, maxBytes int64) *artifactHarness {
 	t.Helper()
 	dir := t.TempDir()
 	root := config.Root{Dir: dir}
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	cfg := &config.Config{DefaultProject: "js", Artifacts: config.Artifacts{MaxBytes: maxBytes}}
 	c := fixtureController(t, root, cfg, clk, nil)
 	run := storetest.CreateRun(t, c.store, "work", "", nil)
@@ -115,7 +115,7 @@ func TestDeliverAckAndPrune(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, ls.([]rpc.Artifact), 1)
 
-	ret := h.c.config().Artifacts.RetentionDuration()
+	ret := h.c.config().Artifacts.Retention.Or(config.DefaultArtifactRetention)
 	n, err := h.c.pruneArtifactsBefore(ctx, h.clk.Now().Add(-ret))
 	require.NoError(t, err)
 	assert.Zero(t, n)

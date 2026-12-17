@@ -1,9 +1,7 @@
 package sqlite_test
 
 import (
-	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,6 +10,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
 // TestInboxMigrate: rows in the old inbox table are in the inbox
@@ -33,35 +32,15 @@ func TestInboxMigrate(t *testing.T) {
 		t.Helper()
 		s := openAt(t, path, sqlite.Options{})
 		defer func() { _ = s.Close() }()
-		it, err := ingest.InboxGet(ctx, s, 40)
-		require.NoError(t, err)
-		assert.Equal(t, "d40", it.DeliveryID)
+		it := storetest.CheckMigratedInbox(t, s, "github:comment:a/b:c1:t", 41)
 		assert.Equal(t, "gh-app", it.Endpoint)
-		assert.Equal(t, "github:comment:a/b:c1:t", it.NaturalKey)
-		assert.Equal(t, "issue_comment", it.Kind)
 		assert.Equal(t, "a/b", it.RepoOrTeam)
 		assert.EqualValues(t, 7, it.Number)
 		assert.Equal(t, "c1", it.CommentID)
-		assert.Equal(t, domain.InboxAdmitted, it.State)
-		assert.JSONEq(t, `{"x":1}`, string(it.Payload))
-		assert.JSONEq(t, `{"ok":true}`, string(it.Admitted))
-		assert.JSONEq(t, `[{"name":"h"}]`, string(it.HookResults))
-		assert.Equal(t, "w", it.Holder)
-		assert.Equal(t, time.UnixMilli(9000).UTC(), it.LeaseUntil)
-		assert.EqualValues(t, 2, it.Attempts)
-		assert.Equal(t, time.UnixMilli(5000).UTC(), it.ReceivedAt)
 		other, err := ingest.InboxGet(ctx, s, 12)
 		require.NoError(t, err)
 		assert.Nil(t, other.Admitted)
 		assert.JSONEq(t, `[]`, string(other.HookResults))
-
-		_, dup, err := ingest.InboxPut(ctx, s, domain.InboxItem{Source: "github", DeliveryID: "poll:x", NaturalKey: "github:comment:a/b:c1:t"})
-		require.NoError(t, err)
-		assert.True(t, dup, "natural key of a migrated row")
-		n, dup, err := ingest.InboxPut(ctx, s, domain.InboxItem{Source: "github", DeliveryID: "new", Payload: json.RawMessage(`{}`)})
-		require.NoError(t, err)
-		assert.False(t, dup)
-		assert.EqualValues(t, 41, n.ID, "past the highest id")
 		pend, err := ingest.InboxList(ctx, s, store.InboxFilter{State: domain.InboxPending})
 		require.NoError(t, err)
 		assert.Len(t, pend, 2)

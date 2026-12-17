@@ -11,8 +11,8 @@
 // and which attention chats to end. It reads tickets through store.Store
 // or from values the caller passes, and it never writes.
 //
-// The controller runs pkg/conversation/service to apply these rules and
-// write tickets. It supplies live session operations and grant checks.
+// The controller applies these rules and writes tickets in
+// pkg/orchestration/control.
 package conversation
 
 import (

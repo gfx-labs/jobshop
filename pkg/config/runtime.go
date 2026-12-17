@@ -2,14 +2,18 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // DefaultJournalLagMax is when unshipped journal frames become an
@@ -23,7 +27,7 @@ type Journal struct {
 	VictoriaLogs *VictoriaLogs `yaml:"victorialogs"`
 	// LagMax is the oldest unshipped frame age that raises attention
 	// journal-lag (Go duration). Default 10m.
-	LagMax string `yaml:"lag_max"`
+	LagMax Days `yaml:"lag_max"`
 	// Compress compresses closed sessions' journals with zstd (#631).
 	Compress JournalCompress `yaml:"compress"`
 }
@@ -33,15 +37,9 @@ type Journal struct {
 type JournalCompress struct {
 	// After is how long after a session closed its journal is compressed
 	// (Go duration or Nd). Empty: off.
-	After string `yaml:"after"`
+	After Days `yaml:"after"`
 	// Level is the zstd level, 1-22. 0: 3.
 	Level int `yaml:"level"`
-}
-
-// AfterDuration is After parsed; 0 means off.
-func (j JournalCompress) AfterDuration() time.Duration {
-	d, _ := parseDays(j.After)
-	return d
 }
 
 // Sessions configures closed session directories (#1324). Host-only.
@@ -50,13 +48,7 @@ type Sessions struct {
 	// pruned to the journal, spec and exit files (Go duration or Nd). A
 	// dir with a live host or an open ticket is never touched. Empty:
 	// off, nothing is removed.
-	PruneAfter string `yaml:"prune_after"`
-}
-
-// PruneAfterDuration is PruneAfter parsed; 0 means off.
-func (s Sessions) PruneAfterDuration() time.Duration {
-	d, _ := parseDays(s.PruneAfter)
-	return d
+	PruneAfter Days `yaml:"prune_after"`
 }
 
 // VictoriaLogs is one VictoriaLogs instance.
@@ -72,81 +64,147 @@ type VictoriaLogs struct {
 
 // HeaderValues returns Headers with ${VAR} expanded by getenv.
 func (v VictoriaLogs) HeaderValues(getenv func(string) string) map[string]string {
-	h := make(map[string]string, len(v.Headers))
-	for k, x := range v.Headers {
-		h[k] = os.Expand(x, getenv)
-	}
-	return h
-}
-
-// LagMaxDuration is LagMax parsed, or the default.
-func (j Journal) LagMaxDuration() time.Duration {
-	return daysOr(j.LagMax, DefaultJournalLagMax)
+	return expandValues(v.Headers, getenv)
 }
 
 func (j Journal) check() error {
-	if err := checkDays("journal.lag_max", j.LagMax, "10m", "journal.compress.after", j.Compress.After, "24h"); err != nil {
+	if err := cmp.Or(
+		j.LagMax.check("journal.lag_max", "10m"),
+		j.Compress.After.check("journal.compress.after", "24h"),
+	); err != nil {
 		return err
 	}
 	if l := j.Compress.Level; l < 0 || l > 22 {
 		return fmt.Errorf("journal.compress.level %d must be 1-22 (0: 3)", l)
 	}
 	if v := j.VictoriaLogs; v != nil {
-		u, err := url.Parse(v.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("journal.victorialogs.url %q must be an http(s) URL", v.URL)
+		if _, err := checkHTTPURL("journal.victorialogs.url", v.URL); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// checkDurations validates optional positive Go durations passed as field, value pairs.
-func checkDurations(pairs ...string) error {
-	for i := 0; i < len(pairs); i += 2 {
-		if v := pairs[i+1]; v != "" && Duration(v, 0) == 0 {
-			return fmt.Errorf("%s %q must be a positive duration", pairs[i], v)
-		}
-	}
-	return nil
-}
+// Dur is an optional Go duration string (e.g. "30s", "10m").
+type Dur string
 
-func checkNonNegativeDuration(field, value string) error {
-	if value == "" {
-		return nil
-	}
-	if d, err := time.ParseDuration(value); err != nil || d < 0 {
-		return fmt.Errorf("%s %q must be a non-negative duration", field, value)
-	}
-	return nil
-}
-
-func checkMinDuration(field, value string, minDur time.Duration, minLabel string, allowOff bool) error {
-	if value == "" || (allowOff && value == "off") {
-		return nil
-	}
-	if d, err := time.ParseDuration(value); err != nil || d < minDur {
-		suffix := ""
-		if allowOff {
-			suffix = ", or off"
-		}
-		return fmt.Errorf("%s %q must be a duration of at least %s%s", field, value, minLabel, suffix)
-	}
-	return nil
-}
-
-func daysOr(value string, fallback time.Duration) time.Duration {
-	if d, err := parseDays(value); err == nil && d > 0 {
-		return d
+// Or parses d as a positive duration, returning fallback when unset or invalid.
+func (d Dur) Or(fallback time.Duration) time.Duration {
+	if v, err := time.ParseDuration(string(d)); err == nil && v > 0 {
+		return v
 	}
 	return fallback
 }
 
-// checkDays validates optional positive Go-or-Nd durations passed as field, value, examples triples.
-func checkDays(triples ...string) error {
-	for i := 0; i < len(triples); i += 3 {
-		if v := triples[i+1]; v != "" && daysOr(v, 0) == 0 {
-			return fmt.Errorf("%s %q must be a positive duration (e.g. %s)", triples[i], v, triples[i+2])
+// OrOff parses d, returning 0 when d == "off" and fallback when unset.
+func (d Dur) OrOff(fallback time.Duration) time.Duration {
+	if d == "off" {
+		return 0
+	}
+	return d.Or(fallback)
+}
+
+func (d Dur) check(field string) error {
+	if d != "" && d.Or(0) == 0 {
+		return fmt.Errorf("%s %q must be a positive duration", field, d)
+	}
+	return nil
+}
+
+func (d Dur) checkNonNeg(field string) error {
+	if d == "" {
+		return nil
+	}
+	if v, err := time.ParseDuration(string(d)); err != nil || v < 0 {
+		return fmt.Errorf("%s %q must be a non-negative duration", field, d)
+	}
+	return nil
+}
+
+func (d Dur) checkOrOff(field string) error {
+	if d != "" && d != "off" && d.Or(0) == 0 {
+		return fmt.Errorf("%s %q must be a positive duration or off", field, d)
+	}
+	return nil
+}
+
+func (d Dur) checkMin(field string, minDur time.Duration, minLabel string, allowOff bool) error {
+	if d == "" || (allowOff && d == "off") {
+		return nil
+	}
+	if v, err := time.ParseDuration(string(d)); err != nil || v < minDur {
+		suffix := ""
+		if allowOff {
+			suffix = ", or off"
 		}
+		return fmt.Errorf("%s %q must be a duration of at least %s%s", field, d, minLabel, suffix)
+	}
+	return nil
+}
+
+// Days is an optional duration string accepting Go durations or "Nd" day counts.
+type Days string
+
+// Or parses d as a positive duration (Go duration or Nd), returning fallback when unset or invalid.
+func (d Days) Or(fallback time.Duration) time.Duration {
+	if v, err := parseDays(string(d)); err == nil && v > 0 {
+		return v
+	}
+	return fallback
+}
+
+// OrZero parses d as a non-negative duration (Go duration or Nd), returning
+// fallback when unset or invalid (preserving explicit 0).
+func (d Days) OrZero(fallback time.Duration) time.Duration {
+	if s := strings.TrimSpace(string(d)); s != "" {
+		if v, err := parseDays(s); err == nil && v >= 0 {
+			return v
+		}
+	}
+	return fallback
+}
+
+func (d Days) check(field, example string) error {
+	if d != "" && d.Or(0) == 0 {
+		return fmt.Errorf("%s %q must be a positive duration (e.g. %s)", field, d, example)
+	}
+	return nil
+}
+
+func (d Days) checkNonNeg(field string) error {
+	if s := strings.TrimSpace(string(d)); s != "" {
+		if v, err := parseDays(s); err != nil || v < 0 {
+			return fmt.Errorf("%s %q must be a duration (30m, 14d) or 0", field, s)
+		}
+	}
+	return nil
+}
+
+// checkHTTPURL parses raw and verifies it is an absolute http or https URL with a host.
+func checkHTTPURL(where, raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("%s %q must be an http or https URL", where, raw)
+	}
+	return u, nil
+}
+
+// checkGlobs validates path.Match globs. When nonEmpty is true, empty entries are rejected.
+func checkGlobs(where string, globs []string, nonEmpty bool) error {
+	for _, g := range globs {
+		if nonEmpty && g == "" {
+			return fmt.Errorf("%s: bad glob %q", where, g)
+		}
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("%s: bad glob %q: %w", where, g, err)
+		}
+	}
+	return nil
+}
+
+func checkName(where, v string) error {
+	if !pack.NamePattern.MatchString(v) {
+		return fmt.Errorf("%s %q must match %s", where, v, pack.NamePattern)
 	}
 	return nil
 }
@@ -196,12 +254,7 @@ const (
 func (l Limits) Systemd() bool { return l.CgroupDriver == CgroupDriverSystemd }
 
 // Slice is SessionsSlice or its default.
-func (l Limits) Slice() string {
-	if l.SessionsSlice == "" {
-		return DefaultSessionsSlice
-	}
-	return l.SessionsSlice
-}
+func (l Limits) Slice() string { return cmp.Or(l.SessionsSlice, DefaultSessionsSlice) }
 
 // checkDriver validates the driver and slice. It returns a warning when
 // limits.cgroup sets values the controller cannot apply with systemd:
@@ -253,18 +306,12 @@ type HostCgroup struct {
 
 // SessionsWeight is SessionsCPUWeight or its default.
 func (h HostCgroup) SessionsWeight() int {
-	if h.SessionsCPUWeight == 0 {
-		return DefaultSessionsWeight
-	}
-	return h.SessionsCPUWeight
+	return cmp.Or(h.SessionsCPUWeight, DefaultSessionsWeight)
 }
 
 // ControllerWeight is ControllerCPUWeight or its default.
 func (h HostCgroup) ControllerWeight() int {
-	if h.ControllerCPUWeight == 0 {
-		return DefaultControllerWeight
-	}
-	return h.ControllerCPUWeight
+	return cmp.Or(h.ControllerCPUWeight, DefaultControllerWeight)
 }
 
 // SessionsCPUMax is SessionsCPU as a cpu.max value, "max" when unset.
@@ -370,12 +417,7 @@ type ReloadConfig struct {
 	Watch bool `yaml:"watch"`
 	// Debounce waits this long after the last change (Go duration).
 	// Default 2s.
-	Debounce string `yaml:"debounce,omitempty"`
-}
-
-// DebounceDuration is Debounce parsed, or the default.
-func (r ReloadConfig) DebounceDuration() time.Duration {
-	return Duration(r.Debounce, DefaultReloadDebounce)
+	Debounce Dur `yaml:"debounce,omitempty"`
 }
 
 // Store drivers (#493).
@@ -397,12 +439,7 @@ type Store struct {
 }
 
 // DriverName is Driver, or sqlite when unset.
-func (s Store) DriverName() string {
-	if s.Driver == "" {
-		return StoreSQLite
-	}
-	return s.Driver
-}
+func (s Store) DriverName() string { return cmp.Or(s.Driver, StoreSQLite) }
 
 func (s Store) check() error {
 	switch s.DriverName() {
@@ -502,9 +539,9 @@ func FindRoot(explicit, start string) (Root, error) {
 // to MaxBackoff (default 30s); a Retry-After header replaces it, capped
 // the same way. The hook's timeout bounds each try.
 type HTTPRetry struct {
-	Attempts   int    `yaml:"attempts"`
-	Backoff    string `yaml:"backoff"`
-	MaxBackoff string `yaml:"max_backoff"`
+	Attempts   int `yaml:"attempts"`
+	Backoff    Dur `yaml:"backoff"`
+	MaxBackoff Dur `yaml:"max_backoff"`
 }
 
 // Tries is the number of tries, at least one.
@@ -512,7 +549,7 @@ func (r HTTPRetry) Tries() int { return max(r.Attempts, 1) }
 
 // Wait is the backoff before try n (1-based, n >= 2).
 func (r HTTPRetry) Wait(n int) time.Duration {
-	d := Duration(r.Backoff, time.Second)
+	d := r.Backoff.Or(time.Second)
 	limit := r.Limit()
 	for i := 2; i < n && d < limit; i++ {
 		d *= 2
@@ -521,7 +558,7 @@ func (r HTTPRetry) Wait(n int) time.Duration {
 }
 
 // Limit is the longest wait between tries.
-func (r HTTPRetry) Limit() time.Duration { return Duration(r.MaxBackoff, 30*time.Second) }
+func (r HTTPRetry) Limit() time.Duration { return r.MaxBackoff.Or(30 * time.Second) }
 
 // Budget is the most time all tries can take with per-try timeout t.
 func (r HTTPRetry) Budget(t time.Duration) time.Duration {
@@ -536,7 +573,7 @@ func (r HTTPRetry) check() error {
 	if r.Attempts < 0 || r.Attempts > 20 {
 		return fmt.Errorf("retry.attempts %d must be 0 to 20", r.Attempts)
 	}
-	return checkDurations("retry.backoff", r.Backoff, "retry.max_backoff", r.MaxBackoff)
+	return cmp.Or(r.Backoff.check("retry.backoff"), r.MaxBackoff.check("retry.max_backoff"))
 }
 
 // checkHookURL checks a hook's url, secret_file and retry: exactly one of
@@ -554,9 +591,8 @@ func checkHookURL(command, u string, secret Secret, retry HTTPRetry) error {
 		}
 		return nil
 	}
-	p, err := url.Parse(u)
-	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
-		return fmt.Errorf("url %q must be an http or https URL", u)
+	if _, err := checkHTTPURL("url", u); err != nil {
+		return err
 	}
 	if secret.IsZero() {
 		return errors.New("secret_file is required with url")

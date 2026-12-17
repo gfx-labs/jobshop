@@ -34,16 +34,24 @@ func (g *Globals) call(method string, params, out any) error {
 	return g.callTimeout(30*time.Second, method, params, out)
 }
 
+// socketPath resolves the RPC socket: explicit flag/env, else the root's admin socket.
+func (g *Globals) socketPath() (string, error) {
+	if g.Socket != "" {
+		return g.Socket, nil
+	}
+	r, err := g.root()
+	if err != nil {
+		return "", err
+	}
+	return r.AdminSocket(), nil
+}
+
 // callTimeout is call with its own deadline, for slow methods such as
 // journal.backfill.
 func (g *Globals) callTimeout(timeout time.Duration, method string, params, out any) error {
-	sock := g.Socket
-	if sock == "" {
-		r, err := g.root()
-		if err != nil {
-			return err
-		}
-		sock = r.AdminSocket()
+	sock, err := g.socketPath()
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -64,14 +72,46 @@ func (g *Globals) callTimeout(timeout time.Duration, method string, params, out 
 	return printJSON(res)
 }
 
-func printJSON(raw json.RawMessage) error {
-	var body bytes.Buffer
-	if err := json.Indent(&body, raw, "", "  "); err != nil {
+// printJSON writes v as indented JSON followed by a newline to stdout.
+// A json.RawMessage is indented in place without round-tripping through Go values.
+func printJSON(v any) error {
+	if raw, ok := v.(json.RawMessage); ok {
+		var body bytes.Buffer
+		if err := json.Indent(&body, raw, "", "  "); err != nil {
+			return err
+		}
+		body.WriteByte('\n')
+		_, err := body.WriteTo(stdout)
 		return err
 	}
-	body.WriteByte('\n')
-	_, err := body.WriteTo(stdout)
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	_, err = stdout.Write(b)
 	return err
+}
+
+// callOrPrint calls method and either prints raw JSON (when asJSON is true)
+// or decodes the result into R and passes it to render.
+func callOrPrint[R any](g *Globals, method string, params any, asJSON bool, render func(R) error) error {
+	if asJSON {
+		return g.call(method, params, nil)
+	}
+	var res R
+	if err := g.call(method, params, &res); err != nil {
+		return err
+	}
+	return render(res)
+}
+
+// readInputFile reads in when path is "" or "-", else the named file.
+func readInputFile(path string, in io.Reader) ([]byte, error) {
+	if path == "" || path == "-" {
+		return io.ReadAll(in)
+	}
+	return os.ReadFile(path)
 }
 
 // exitCode maps errors to stable exit codes so agents can branch on them.
@@ -187,20 +227,18 @@ func (c reloadCmd) Run(g *Globals) error {
 	return g.callTimeout(c.Timeout, rpc.MethodReload, struct{}{}, nil)
 }
 
-type drainCmd struct {
-	Pool string `help:"Drain only this pool (default: every pool and session)."`
-}
+type drainCmd rpc.DrainParams
 
 func (c drainCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodDrain, rpc.DrainParams{Pool: c.Pool}, nil)
+	return g.call(rpc.MethodDrain, rpc.DrainParams(c), nil)
 }
 
-type undrainCmd struct {
-	Pool string `help:"Undrain only this pool (default: clear every drain)."`
-}
+type undrainCmd rpc.DrainParams
 
 func (c undrainCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodDrain, rpc.DrainParams{Pool: c.Pool, Undrain: true}, nil)
+	p := rpc.DrainParams(c)
+	p.Undrain = true
+	return g.call(rpc.MethodDrain, p, nil)
 }
 
 type sendCmd struct {
@@ -241,12 +279,12 @@ func (c sendCmd) Run(g *Globals) error {
 }
 
 type shutdownCmd struct {
-	All  bool          `help:"Also end every session (stops agents and hosts)."`
-	Wait time.Duration `default:"2m" help:"How long to wait for the controller to exit."`
+	rpc.ShutdownParams `embed:""`
+	Wait               time.Duration `default:"2m" help:"How long to wait for the controller to exit."`
 }
 
 func (c shutdownCmd) Run(g *Globals) error {
-	if err := g.call(rpc.MethodShutdown, rpc.ShutdownParams{All: c.All}, &struct{}{}); err != nil {
+	if err := g.call(rpc.MethodShutdown, c.ShutdownParams, &struct{}{}); err != nil {
 		return err
 	}
 	r, err := g.root()
@@ -285,20 +323,23 @@ type configCheckCmd struct {
 	Replace []string `help:"OLD=NEW: read packs whose path starts with OLD from NEW instead, e.g. the new commit's checkout." placeholder:"OLD=NEW"`
 }
 
-func (c configCheckCmd) Run(g *Globals) error {
-	file := c.File
+func loadConfigFlags(g *Globals, file string, replace []string) (*config.Config, error) {
 	if file == "" {
 		r, err := g.root()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		file = r.Config()
 	}
-	rewrite, err := pathRewrite(c.Replace)
+	rewrite, err := pathRewrite(replace)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	cfg, err := config.LoadFileWith(file, rewrite)
+	return config.LoadFileWith(file, rewrite)
+}
+
+func (c configCheckCmd) Run(g *Globals) error {
+	cfg, err := loadConfigFlags(g, c.File, c.Replace)
 	if err != nil {
 		return err
 	}
@@ -348,31 +389,26 @@ type poolShowCmd struct {
 }
 
 func (c poolShowCmd) Run(g *Globals) error {
-	if c.JSON {
-		return g.call(rpc.MethodPoolShow, c.PoolShowParams, nil)
-	}
-	var res rpc.PoolShowResult
-	if err := g.call(rpc.MethodPoolShow, c.PoolShowParams, &res); err != nil {
-		return err
-	}
-	fmt.Printf("pool %s: agent %s, project %s, labels %s\n", res.Pool, res.Agent, cmp.Or(res.Project, "-"), cmp.Or(strings.Join(res.Labels, " "), "-"))
-	if !c.Sandbox {
+	return callOrPrint(g, rpc.MethodPoolShow, c.PoolShowParams, c.JSON, func(res rpc.PoolShowResult) error {
+		fmt.Printf("pool %s: agent %s, project %s, labels %s\n", res.Pool, res.Agent, cmp.Or(res.Project, "-"), cmp.Or(strings.Join(res.Labels, " "), "-"))
+		if !c.Sandbox {
+			return nil
+		}
+		for _, sec := range []struct {
+			name    string
+			entries []config.MergedEntry
+		}{{"sandbox", res.Sandbox}, {"isolation", res.Isolation}} {
+			if len(sec.entries) == 0 {
+				fmt.Printf("%s: none\n", sec.name)
+				continue
+			}
+			fmt.Printf("%s:\n", sec.name)
+			for _, e := range sec.entries {
+				fmt.Printf("  %-22s %-40s %s\n", e.Field, e.Value, e.Source)
+			}
+		}
 		return nil
-	}
-	for _, sec := range []struct {
-		name    string
-		entries []config.MergedEntry
-	}{{"sandbox", res.Sandbox}, {"isolation", res.Isolation}} {
-		if len(sec.entries) == 0 {
-			fmt.Printf("%s: none\n", sec.name)
-			continue
-		}
-		fmt.Printf("%s:\n", sec.name)
-		for _, e := range sec.entries {
-			fmt.Printf("  %-22s %-40s %s\n", e.Field, e.Value, e.Source)
-		}
-	}
-	return nil
+	})
 }
 
 type poolScaleCmd struct {
@@ -463,7 +499,7 @@ func (c reportCIFailuresCmd) Run() error {
 	if err != nil {
 		return err
 	}
-	return printOut(rep)
+	return printJSON(rep)
 }
 
 type attentionCmd struct{}
@@ -485,11 +521,7 @@ func (c guardCmd) Run(g *Globals) error {
 	if err := g.call(rpc.MethodGuard, rpc.GuardParams(c), &r); err != nil {
 		return err
 	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	if err := printJSON(b); err != nil {
+	if err := printJSON(r); err != nil {
 		return err
 	}
 	if r.Decision != domain.GuardAllow {
