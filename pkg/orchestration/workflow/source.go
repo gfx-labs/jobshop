@@ -21,6 +21,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 )
 
@@ -90,6 +91,7 @@ func (r RunState) Ended() bool {
 type Sources struct {
 	GitHub    Source
 	Linear    LinearSource
+	Trackers  *issuetracker.Registry
 	Runs      RunSource
 	Questions QuestionSource
 	Replies   ReplySource

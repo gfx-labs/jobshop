@@ -9,13 +9,19 @@ import (
 // Text is the message for a delivery of cs on th.
 func Text(th Thread, cs []Comment) string {
 	var b strings.Builder
-	switch {
-	case th.Linear != "":
-		fmt.Fprintf(&b, "New on Linear issue %s%s:\n", th.Linear, linearHeader(cs))
-	case th.PR:
+	switch p := th.ProviderName(); {
+	case p == "linear":
+		key := th.Linear
+		if key == "" {
+			key = th.Ref
+		}
+		fmt.Fprintf(&b, "New on Linear issue %s%s:\n", key, issueHeader(cs))
+	case p == "github" && th.PR:
 		fmt.Fprintf(&b, "New on GitHub PR %s:\n", th.Key())
-	default:
+	case p == "github":
 		fmt.Fprintf(&b, "New on GitHub issue %s:\n", th.Key())
+	default:
+		fmt.Fprintf(&b, "New on %s issue %s%s:\n", p, th.displayRef(), issueHeader(cs))
 	}
 	for _, cm := range cs {
 		body := cm.Body
@@ -35,9 +41,9 @@ func Text(th Thread, cs []Comment) string {
 	return b.String()
 }
 
-// linearHeader is ` "<title>" (<state>)` from the newest comment that
+// issueHeader is ` "<title>" (<state>)` from the newest comment that
 // carries the issue's title, "" when none does (an older inbox row).
-func linearHeader(cs []Comment) string {
+func issueHeader(cs []Comment) string {
 	for i := len(cs) - 1; i >= 0; i-- {
 		if cs[i].Title == "" {
 			continue
@@ -60,7 +66,7 @@ func DeliveryAuthor(th Thread, cs []Comment) string {
 			return th.AuthorPrefix() + severalAuthors
 		}
 	}
-	if cs[0].Linear && cs[0].Handle != "" {
+	if cs[0].Handle != "" {
 		return th.AuthorPrefix() + cs[0].Handle
 	}
 	return th.AuthorPrefix() + cs[0].Author

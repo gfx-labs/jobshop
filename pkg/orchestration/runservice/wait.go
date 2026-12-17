@@ -229,6 +229,7 @@ func (c *Live) WaitHost(src workflow.Source, issues workflow.LinearSource, repli
 		Sources: workflow.Sources{
 			GitHub:    src,
 			Linear:    issues,
+			Trackers:  c.Trackers,
 			Runs:      tickets,
 			Questions: tickets,
 			Replies:   replies,

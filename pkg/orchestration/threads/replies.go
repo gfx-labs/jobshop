@@ -22,10 +22,17 @@ type Replies struct {
 
 // Reply implements waitengine.ReplySource.
 func (r Replies) Reply(ctx context.Context, cd domain.WaitCond, since time.Time) (bool, string, error) {
-	th := Thread{Linear: cd.Thread}
-	if repo, num, ok := strings.Cut(cd.Thread, "#"); ok {
+	var th Thread
+	if ref, ok := domain.ParseIssueRef(cd.Provider, cd.Scope, cd.Thread); ok {
+		th = ThreadFromIssueRef(ref)
+		if th.ProviderName() == "github" {
+			th.PR = true
+		}
+	} else if repo, num, ok := strings.Cut(cd.Thread, "#"); ok {
 		n, _ := strconv.Atoi(num)
 		th = Thread{Repo: repo, Number: n, PR: true}
+	} else {
+		th = Thread{Linear: cd.Thread}
 	}
 	cs, err := r.Src.Comments(ctx, th, since)
 	if err != nil {
@@ -35,7 +42,7 @@ func (r Replies) Reply(ctx context.Context, cd domain.WaitCond, since time.Time)
 		if !cm.At.After(since) || r.E.Ignored(cm) {
 			continue
 		}
-		if cd.From != "" && !strings.EqualFold(cd.From, cm.Author) && (!cm.Linear || !r.E.LinearMatch(cd.From, cm)) {
+		if cd.From != "" && !strings.EqualFold(cd.From, cm.Author) && (!cm.hasRichIdentity() || !r.E.LinearMatch(cd.From, cm)) {
 			continue
 		}
 		return true, fmt.Sprintf("%s replied on %s", cm.Author, cd.Thread), nil

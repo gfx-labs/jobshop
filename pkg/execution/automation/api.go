@@ -50,13 +50,18 @@ type JevOptions struct {
 // Options grants host capabilities. Shell runs as the controller OS user and is
 // not an agent sandbox. HTTP permits private networks.
 type Options struct {
-	Limits     Limits
-	AllowHTTP  bool
-	Auth       map[string]Credential
-	AllowShell bool
-	ShellDir   string
-	ShellEnv   []string
-	Jev        JevOptions
+	Limits    Limits
+	AllowHTTP bool
+	Auth      map[string]Credential
+	// ResolveAuth, when set, dynamically resolves an HTTP credential handle
+	// not found in Auth (for example, a configured identity token). Returned
+	// header values and secrets are redacted from logs and observations, and
+	// destination origins are still enforced.
+	ResolveAuth func(ctx context.Context, name string) (Credential, error)
+	AllowShell  bool
+	ShellDir    string
+	ShellEnv    []string
+	Jev         JevOptions
 	// GitHub, when set, enables the github built-in: it returns the host's
 	// client for the identity covering repo.
 	GitHub GitHubClient

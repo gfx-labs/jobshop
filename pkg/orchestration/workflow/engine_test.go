@@ -12,6 +12,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
@@ -213,4 +214,161 @@ func TestRunMetaLinear(t *testing.T) {
 
 	_, err = workflow.RunMeta(w, map[string]any{"issue": "42"})
 	require.ErrorContains(t, err, "not a Linear issue key")
+}
+
+type fakeIssueTracker struct {
+	name   string
+	issues map[string]issuetracker.Issue
+	reads  int
+}
+
+func (f *fakeIssueTracker) Name() string { return f.name }
+
+func (f *fakeIssueTracker) GetIssue(_ context.Context, ref domain.IssueRef) (issuetracker.Issue, error) {
+	f.reads++
+	return f.issues[ref.CanonicalKey()], nil
+}
+
+func (f *fakeIssueTracker) ListIssues(context.Context, issuetracker.Query) ([]issuetracker.Issue, error) {
+	return nil, nil
+}
+
+func (f *fakeIssueTracker) Comments(context.Context, domain.IssueRef, time.Time) ([]issuetracker.Comment, error) {
+	return nil, nil
+}
+
+func TestEvaluateGenericIssueWaits(t *testing.T) {
+	t.Parallel()
+	jira := &fakeIssueTracker{
+		name: "jira",
+		issues: map[string]issuetracker.Issue{
+			"jira:PROJ-42": {
+				Ref:      domain.IssueRef{Provider: "jira", Key: "PROJ-42"},
+				State:    "In Progress",
+				Category: issuetracker.CategoryStarted,
+				Labels:   []string{"blocked"},
+			},
+		},
+	}
+	reg := issuetracker.NewRegistry(jira)
+	newPass := func() *workflow.Pass {
+		return workflow.NewPass(workflow.Sources{Trackers: reg})
+	}
+
+	stateWait := domain.Wait{
+		Conds:  []domain.WaitCond{{Type: domain.WaitIssueState, Provider: "jira", Thread: "PROJ-42", State: "completed"}},
+		Reason: "jira done",
+		Since:  t0,
+	}
+	labelPresent := domain.Wait{
+		Conds:  []domain.WaitCond{{Type: domain.WaitIssueLabel, Thread: "jira:PROJ-42", Label: "ready"}},
+		Reason: "jira ready",
+		Since:  t0,
+	}
+	labelAbsent := domain.Wait{
+		Conds:  []domain.WaitCond{{Type: domain.WaitIssueLabel, Thread: "jira:PROJ-42", Label: "blocked", Absent: true}},
+		Reason: "jira unblocked",
+		Since:  t0,
+	}
+
+	// One pass caches the GetIssue read across all three waits on PROJ-42.
+	p := newPass()
+	assert.False(t, workflow.Evaluate(t.Context(), p, stateWait, t0).Clear)
+	assert.False(t, workflow.Evaluate(t.Context(), p, labelPresent, t0).Clear)
+	assert.False(t, workflow.Evaluate(t.Context(), p, labelAbsent, t0).Clear)
+	assert.Equal(t, 1, jira.reads, "pass should cache GetIssue by canonical key")
+
+	// Adding the label satisfies Absent: false; Absent: true stays waiting.
+	jira.issues["jira:PROJ-42"] = issuetracker.Issue{
+		Ref:      domain.IssueRef{Provider: "jira", Key: "PROJ-42"},
+		State:    "In Progress",
+		Category: issuetracker.CategoryStarted,
+		Labels:   []string{"blocked", "Ready"},
+	}
+	p = newPass()
+	d := workflow.Evaluate(t.Context(), p, labelPresent, t0)
+	require.True(t, d.Clear)
+	assert.Contains(t, d.Why, "PROJ-42 labeled ready")
+	assert.False(t, workflow.Evaluate(t.Context(), p, labelAbsent, t0).Clear)
+
+	// Closing the issue satisfies state (via canonical category) and Absent: false
+	// (closed ends a positive label wait), while Absent: true still requires the
+	// label to be removed.
+	jira.issues["jira:PROJ-42"] = issuetracker.Issue{
+		Ref:      domain.IssueRef{Provider: "jira", Key: "PROJ-42"},
+		State:    "Done",
+		Category: issuetracker.CategoryCompleted,
+		Labels:   []string{"blocked"},
+	}
+	p = newPass()
+	d = workflow.Evaluate(t.Context(), p, stateWait, t0)
+	require.True(t, d.Clear)
+	assert.Contains(t, d.Why, "PROJ-42 is Done")
+	d = workflow.Evaluate(t.Context(), p, labelPresent, t0)
+	require.True(t, d.Clear)
+	assert.Contains(t, d.Why, "PROJ-42 closed (Done)")
+	assert.False(t, workflow.Evaluate(t.Context(), p, labelAbsent, t0).Clear)
+
+	// Removing the label clears Absent: true.
+	jira.issues["jira:PROJ-42"] = issuetracker.Issue{
+		Ref:      domain.IssueRef{Provider: "jira", Key: "PROJ-42"},
+		State:    "Done",
+		Category: issuetracker.CategoryCompleted,
+	}
+	d = workflow.Evaluate(t.Context(), newPass(), labelAbsent, t0)
+	require.True(t, d.Clear)
+	assert.Contains(t, d.Why, "PROJ-42 no longer labeled blocked")
+}
+
+func TestEvaluateLinearViaTrackerRegistry(t *testing.T) {
+	t.Parallel()
+	lin := &fakeIssueTracker{
+		name: "linear",
+		issues: map[string]issuetracker.Issue{
+			"linear:ENG-9": {
+				Ref:      domain.IssueRef{Provider: "linear", Key: "ENG-9"},
+				State:    "Done",
+				Category: issuetracker.CategoryCompleted,
+			},
+		},
+	}
+	p := workflow.NewPass(workflow.Sources{
+		Linear:   noLinear{},
+		Trackers: issuetracker.NewRegistry(lin),
+	})
+	w := domain.Wait{
+		Conds:  []domain.WaitCond{{Type: domain.WaitLinearState, Thread: "ENG-9", State: "completed"}},
+		Reason: "linear done",
+		Since:  t0,
+	}
+	d := workflow.Evaluate(t.Context(), p, w, t0)
+	require.True(t, d.Clear)
+	assert.Equal(t, 1, lin.reads)
+	assert.Contains(t, d.Why, "ENG-9 is Done")
+}
+
+func TestGenericIssueSubjectsAndWakeMatching(t *testing.T) {
+	t.Parallel()
+	stateCond := domain.WaitCond{Type: domain.WaitIssueState, Provider: "jira", Thread: "PROJ-42", State: "Done"}
+	labelCond := domain.WaitCond{Type: domain.WaitIssueLabel, Thread: "jira:PROJ-42", Label: "ready"}
+	replyCond := domain.WaitCond{Type: domain.WaitReply, Thread: "jira:PROJ-42"}
+	scopedReply := domain.WaitCond{Type: domain.WaitReply, Thread: "azdo:org/proj#99"}
+
+	assert.Equal(t, []string{"jira:proj-42"}, workflow.CondSubjects(stateCond))
+	assert.Equal(t, []string{"jira:proj-42"}, workflow.CondSubjects(labelCond))
+	assert.Equal(t, []string{"jira:proj-42"}, workflow.CondSubjects(replyCond))
+	assert.Equal(t, []string{"azdo:org/proj#99"}, workflow.CondSubjects(scopedReply))
+
+	var wakes workflow.Wakes
+	assert.True(t, wakes.Items([]domain.InboxItem{{Source: "jira", RepoOrTeam: "PROJ", Number: 42}}))
+	pending := wakes.Take()
+	assert.False(t, pending.All)
+	assert.True(t, workflow.Names(&domain.Wait{Conds: []domain.WaitCond{stateCond}}, pending.Subjects))
+	assert.True(t, workflow.Names(&domain.Wait{Conds: []domain.WaitCond{labelCond}}, pending.Subjects))
+	assert.True(t, workflow.Names(&domain.Wait{Conds: []domain.WaitCond{replyCond}}, pending.Subjects))
+	assert.False(t, workflow.Names(&domain.Wait{Conds: []domain.WaitCond{scopedReply}}, pending.Subjects))
+
+	assert.True(t, wakes.Items([]domain.InboxItem{{Source: "azdo", RepoOrTeam: "org/proj", Number: 99}}))
+	pending = wakes.Take()
+	assert.True(t, workflow.Names(&domain.Wait{Conds: []domain.WaitCond{scopedReply}}, pending.Subjects))
 }

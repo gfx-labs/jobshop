@@ -349,7 +349,7 @@ func (c *Config) IDSpec(project string) ids.Spec {
 // BuiltinMetaPacks are the meta pack names jobshop itself writes (the
 // controller, the gateway on escalation tickets, and Desk's attention
 // chat key, meta.desk.attention_chat, #535).
-var BuiltinMetaPacks = []string{"github", "linear", "trigger", "run", "gateway", "pool", "hook", "subscribe", "report", "question", "escalation", "upsert", "desk"}
+var BuiltinMetaPacks = []string{"github", "linear", domain.MetaIssue, "trigger", "run", "gateway", "pool", "hook", "subscribe", "report", "question", "escalation", "upsert", "desk"}
 
 // KnownMetaPack reports whether name may be a top-level meta key: a
 // built-in pack or one listed under meta_packs.

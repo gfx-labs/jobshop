@@ -55,25 +55,37 @@ func allowedOrigin(u *url.URL, origins []string) bool {
 	return false
 }
 
-// Call executes http.get or http.post under the host's grants and limits.
+// httpCall executes http.get, http.post, or http.request under the host's grants and limits.
 func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	options := host.Options()
 	if !options.AllowHTTP {
 		return nil, errors.New("HTTP capability is disabled by host")
 	}
-	var raw, auth, timeout, body string
+	var method, raw, auth, timeout, body string
 	var headers *starlark.Dict
 	var jsonBody starlark.Value = starlark.None
-	if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &raw, "headers?", &headers, "auth?", &auth, "timeout?", &timeout, "body?", &body, "json?", &jsonBody); err != nil {
-		return nil, err
+	if fn.Name() == "http.request" {
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "method", &method, "url", &raw, "headers?", &headers, "auth?", &auth, "timeout?", &timeout, "body?", &body, "json?", &jsonBody); err != nil {
+			return nil, err
+		}
+		method = strings.ToUpper(strings.TrimSpace(method))
+		switch method {
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			return nil, fmt.Errorf("http.request: unsupported method %q", method)
+		}
+	} else {
+		if err := starlark.UnpackArgs(fn.Name(), args, kwargs, "url", &raw, "headers?", &headers, "auth?", &auth, "timeout?", &timeout, "body?", &body, "json?", &jsonBody); err != nil {
+			return nil, err
+		}
+		method = http.MethodGet
+		if fn.Name() == "http.post" {
+			method = http.MethodPost
+		}
 	}
 	u, err := httpRequestURL(raw)
 	if err != nil {
 		return nil, err
-	}
-	method := http.MethodGet
-	if fn.Name() == "http.post" {
-		method = http.MethodPost
 	}
 	if body != "" && jsonBody != starlark.None {
 		return nil, errors.New("http: body and json are mutually exclusive")
@@ -89,7 +101,10 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 		return nil, errors.New("HTTP request body byte limit exceeded")
 	}
 	if method == http.MethodGet && body != "" {
-		return nil, errors.New("http.get does not accept a body")
+		if fn.Name() == "http.get" {
+			return nil, errors.New("http.get does not accept a body")
+		}
+		return nil, errors.New("http.request GET does not accept a body")
 	}
 	ctx, cancel, err := CallContext(host, timeout)
 	if err != nil {
@@ -114,7 +129,22 @@ func httpCall(host Host, fn *starlark.Builtin, args starlark.Tuple, kwargs []sta
 	if credentialed {
 		credential, ok := options.Auth[auth]
 		if !ok {
-			return nil, errors.New("unknown HTTP credential handle")
+			if options.ResolveAuth == nil {
+				return nil, errors.New("unknown HTTP credential handle")
+			}
+			resolved, resolveErr := options.ResolveAuth(ctx, auth)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			credential = resolved
+			for _, s := range credential.Secrets {
+				host.AddSecret(s)
+			}
+			for key, value := range credential.Headers {
+				for _, s := range headerSecrets(key, value) {
+					host.AddSecret(s)
+				}
+			}
 		}
 		if !allowedOrigin(u, credential.Origins) {
 			return nil, errors.New("HTTP credential is not granted for destination origin")

@@ -76,6 +76,7 @@ func (c *Controller) runService() *runservice.Service {
 	return &runservice.Service{
 		Store: c.store, RunMu: &c.runMu, CommentMu: &c.commentMu,
 		Log: c.log, Clock: c.clk(), Wakes: &c.waits.Wakes, Commit: c.opt.Commit,
+		Trackers:  c.tracker().Trackers(),
 		Placement: resolvePlacement,
 		Intake: func(ctx context.Context, cfg *config.Config, plan workflow.RunPlan) error {
 			return c.tickets().IntakeRun(ctx, cfg, plan)

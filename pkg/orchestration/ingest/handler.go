@@ -2,17 +2,14 @@ package ingest
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -41,6 +38,10 @@ type Handler struct {
 	Secret func(config.IngestEndpoint) (Secret, error)
 	Now    func() time.Time
 	Log    *slog.Logger
+	// Sources overrides or extends the built-in webhook source registry
+	// (github, linear, generic). Missing entries fall back to
+	// DefaultWebhookSources().
+	Sources map[string]WebhookSource
 	// OnSpool, if set, runs after any new delivery is spooled (not for
 	// duplicates), whatever its source (#679). The controller's listener
 	// wakes its drain with it; `ingest serve` notifies the controller.
@@ -83,59 +84,57 @@ func (h *Handler) log() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
+func (h *Handler) source(name string) WebhookSource {
+	if h.Sources != nil {
+		if src, ok := h.Sources[name]; ok && src != nil {
+			return src
+		}
+	}
+	return defaultWebhookSources[name]
+}
+
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request, eps []config.IngestEndpoint) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
 	if err != nil || len(body) > MaxBody {
 		http.Error(w, "bad body", http.StatusBadRequest)
 		return
 	}
-	sigHeader := "Linear-Signature"
-	switch eps[0].Source {
-	case config.IngestGitHub:
-		sigHeader = "X-Hub-Signature-256"
-	case config.IngestGeneric:
-		sigHeader = eps[0].SignatureHeader
-	}
-	prefix := "sha256="
-	if eps[0].Source == config.IngestGeneric {
-		prefix = eps[0].SignaturePrefix
-	}
-	sig, _ := strings.CutPrefix(r.Header.Get(sigHeader), prefix)
-	ep, _, ok := h.verify(eps, sig, body)
+	ep, src, ok := h.verify(eps, r, body)
 	if !ok {
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
-	switch ep.Source {
-	case config.IngestGitHub:
-		h.serveGitHub(w, r, ep, body)
-	case config.IngestGeneric:
-		h.serveGeneric(w, r, ep, body)
-	default:
-		h.serveLinear(w, r, ep, body)
+	d, status, msg := src.Parse(ep, r, body, h.now())
+	if status != http.StatusAccepted {
+		if msg != "" {
+			http.Error(w, msg, status)
+		} else {
+			w.WriteHeader(status)
+		}
+		return
 	}
+	h.write(w, r, d)
 }
 
-// verify returns the endpoint whose secret's HMAC-SHA256 of body is the
-// hex sig. Only the endpoints on this path are tried.
-func (h *Handler) verify(eps []config.IngestEndpoint, sig string, body []byte) (config.IngestEndpoint, Secret, bool) {
-	got, err := hex.DecodeString(strings.TrimSpace(sig))
-	if err != nil || len(got) == 0 {
-		return config.IngestEndpoint{}, Secret{}, false
-	}
+// verify returns the endpoint and source whose secret authenticates r and
+// body. Only the endpoints on this path are tried.
+func (h *Handler) verify(eps []config.IngestEndpoint, r *http.Request, body []byte) (config.IngestEndpoint, WebhookSource, bool) {
 	for _, e := range eps {
-		s, err := h.Secret(e)
-		if err != nil {
-			h.log().Warn("ingest: secret", "endpoint", e.Name, "err", err)
+		src := h.source(e.Source)
+		if src == nil {
+			h.log().WarnContext(r.Context(), "ingest: unknown webhook source", "endpoint", e.Name, "source", e.Source)
 			continue
 		}
-		mac := hmac.New(sha256.New, s.Key)
-		mac.Write(body)
-		if hmac.Equal(mac.Sum(nil), got) {
-			return e, s, true
+		s, err := h.Secret(e)
+		if err != nil {
+			h.log().WarnContext(r.Context(), "ingest: secret", "endpoint", e.Name, "err", err)
+			continue
+		}
+		if src.Verify(e, r, body, s) {
+			return e, src, true
 		}
 	}
-	return config.IngestEndpoint{}, Secret{}, false
+	return config.IngestEndpoint{}, nil, false
 }
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -177,61 +176,6 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, d Delivery) {
 // GitHubWanted reports whether a GitHub event kind is worth spooling.
 // ping is the hook-creation check and carries no work.
 func GitHubWanted(kind string) bool { return kind != "" && kind != "ping" }
-
-func (h *Handler) serveGitHub(w http.ResponseWriter, r *http.Request, ep config.IngestEndpoint, body []byte) {
-	kind := r.Header.Get("X-GitHub-Event")
-	if !GitHubWanted(kind) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	var p struct {
-		Repository *struct {
-			FullName string `json:"full_name"`
-		} `json:"repository"`
-	}
-	if err := json.Unmarshal(body, &p); err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
-		return
-	}
-	// With an allowlist, org-level and App deliveries that name no
-	// repository are refused too: the endpoint is for those repos only.
-	if len(ep.Repos) > 0 && (p.Repository == nil || !slices.ContainsFunc(ep.Repos, func(s string) bool {
-		return strings.EqualFold(s, p.Repository.FullName)
-	})) {
-		http.Error(w, "repository not allowed on this endpoint", http.StatusForbidden)
-		return
-	}
-	h.write(w, r, Delivery{
-		Endpoint: ep.Name, Source: SourceGitHub,
-		DeliveryID: deliveryID(r.Header.Get("X-GitHub-Delivery"), body),
-		Kind:       kind, ReceivedAt: h.now().UTC(),
-		Headers: pick(r, "X-GitHub-Event", "X-GitHub-Delivery", "X-Hub-Signature-256", "X-GitHub-Hook-ID", "X-GitHub-Hook-Installation-Target-ID"),
-		Payload: body,
-	})
-}
-
-func (h *Handler) serveLinear(w http.ResponseWriter, r *http.Request, ep config.IngestEndpoint, body []byte) {
-	var ev LinearEvent
-	if err := json.Unmarshal(body, &ev); err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
-		return
-	}
-	if !ev.Fresh(h.now()) {
-		http.Error(w, "stale", http.StatusUnauthorized)
-		return
-	}
-	if !ev.Wanted() {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	h.write(w, r, Delivery{
-		Endpoint: ep.Name, Source: SourceLinear,
-		DeliveryID: deliveryID(r.Header.Get("Linear-Delivery"), body),
-		Kind:       ev.Type, ReceivedAt: h.now().UTC(),
-		Headers: pick(r, "Linear-Delivery", "Linear-Event", "Linear-Signature"),
-		Payload: body,
-	})
-}
 
 // errNoSecret is returned by ReadSecret for an empty file.
 var errNoSecret = errors.New("empty secret")

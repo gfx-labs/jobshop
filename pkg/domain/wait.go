@@ -34,6 +34,12 @@ const (
 	WaitLinearState = "linear.state"
 	// WaitLinearLabel: Linear issue Thread has Label, or with Absent lacks it.
 	WaitLinearLabel = "linear.label"
+	// WaitIssueState: provider-neutral wait for an external issue to reach
+	// state State (a state name or canonical category such as completed).
+	WaitIssueState = "issue.state"
+	// WaitIssueLabel: provider-neutral wait for an external issue to have
+	// Label, or with Absent to lack it.
+	WaitIssueLabel = "issue.label"
 	// WaitQuestion: the Desk question Question is closed, with any
 	// resolution (answered, withdrawn, dismissed, cancelled) (JOB-202).
 	WaitQuestion = "question"
@@ -94,20 +100,27 @@ type WaitCond struct {
 	// as "go (*)". Set, the wait follows only the checks of that name
 	// (JOB-200). On a PR a check name is the job name.
 	Check string `json:"check,omitempty"`
-	// Thread is owner/name#n or a Linear key, for thread.reply.
-	Thread string    `json:"thread,omitempty"`
-	From   string    `json:"from,omitempty"`
-	At     time.Time `json:"at,omitzero"`
-	Met    bool      `json:"met,omitempty"`
-	MetAt  time.Time `json:"met_at,omitzero"`
-	Note   string    `json:"note,omitempty"`
+	// Thread is owner/name#n, a Linear key, or a provider-scoped issue key
+	// for thread.reply, linear.*, and issue.* waits.
+	Thread string `json:"thread,omitempty"`
+	// Provider names the issue tracker for issue.state, issue.label, and
+	// thread.reply waits when not implied by Type or Thread.
+	Provider string `json:"provider,omitempty"`
+	// Scope narrows Provider when issue keys are not globally unique.
+	Scope string    `json:"scope,omitempty"`
+	From  string    `json:"from,omitempty"`
+	At    time.Time `json:"at,omitzero"`
+	Met   bool      `json:"met,omitempty"`
+	MetAt time.Time `json:"met_at,omitzero"`
+	Note  string    `json:"note,omitempty"`
 }
 
 var (
-	repoRe   = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
-	threadRe = regexp.MustCompile(`^([\w.-]+/[\w.-]+#\d+|[A-Z][A-Z0-9]*-\d+)$`)
-	linearRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-\d+$`)
-	shaRe    = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	repoRe     = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
+	threadRe   = regexp.MustCompile(`^([\w.-]+/[\w.-]+#\d+|[A-Z][A-Z0-9]*-\d+|[a-z][a-z0-9_-]*:[^\s]+)$`)
+	linearRe   = regexp.MustCompile(`^[A-Z][A-Z0-9]*-\d+$`)
+	providerRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	shaRe      = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 )
 
 // Validate checks the wait's shape.
@@ -225,8 +238,46 @@ func (c WaitCond) validate() error {
 			return fmt.Errorf("%s needs a Linear issue key and label", c.Type)
 		}
 		return nil
+	case WaitIssueState:
+		if c.Provider != "" && !providerRe.MatchString(c.Provider) {
+			return fmt.Errorf("%s bad provider %q", c.Type, c.Provider)
+		}
+		if _, ok := c.IssueRef(); !ok || c.State == "" {
+			return fmt.Errorf("%s needs an issue ref and state", c.Type)
+		}
+		return nil
+	case WaitIssueLabel:
+		if c.Provider != "" && !providerRe.MatchString(c.Provider) {
+			return fmt.Errorf("%s bad provider %q", c.Type, c.Provider)
+		}
+		if _, ok := c.IssueRef(); !ok || c.Label == "" {
+			return fmt.Errorf("%s needs an issue ref and label", c.Type)
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown type %q", c.Type)
+}
+
+// IssueRef returns the canonical external issue reference for issue.*,
+// linear.*, and github.label wait conditions.
+func (c WaitCond) IssueRef() (IssueRef, bool) {
+	switch c.Type {
+	case WaitLinearState, WaitLinearLabel:
+		return ParseIssueRef("linear", c.Scope, c.Thread)
+	case WaitLabel:
+		if !repoRe.MatchString(c.Repo) || c.Issue <= 0 {
+			return IssueRef{}, false
+		}
+		return IssueRef{Provider: "github", Scope: c.Repo, Key: fmt.Sprintf("%d", c.Issue)}, true
+	case WaitIssueState, WaitIssueLabel:
+		if c.Provider == "github" && c.Thread == "" && c.Repo != "" && c.Issue > 0 {
+			return IssueRef{Provider: "github", Scope: c.Repo, Key: fmt.Sprintf("%d", c.Issue)}, true
+		}
+		return ParseIssueRef(c.Provider, c.Scope, c.Thread)
+	case WaitReply:
+		return ParseIssueRef(c.Provider, c.Scope, c.Thread)
+	}
+	return IssueRef{}, false
 }
 
 // Satisfied reports whether the met conditions satisfy the mode.
