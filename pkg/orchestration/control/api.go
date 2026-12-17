@@ -15,11 +15,11 @@ import (
 )
 
 func scopeOf(w rpc.Whoami) scope {
-	return scope{admin: w.Admin, actor: w.Actor, session: w.Session, project: w.Project, pool: w.Pool}
+	return scope{admin: w.Admin, actor: w.Actor, role: w.Role, session: w.Session, project: w.Project, pool: w.Pool}
 }
 
 func (sc scope) identity() rpc.Whoami {
-	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Session: sc.session, Project: sc.project, Pool: sc.pool}
+	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Role: sc.role, Session: sc.session, Project: sc.project, Pool: sc.pool}
 }
 
 func forbidden(format string, args ...any) error {

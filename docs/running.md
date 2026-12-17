@@ -99,6 +99,47 @@ jobshop desk                             # web UI on 127.0.0.1:7480
 reports, events, identities). The full tree is in
 [../llm/cli.md](../llm/cli.md).
 
+## Desk users and requesters
+
+Behind an authenticating proxy, `jobshop desk --user-header <header>
+--trusted-proxy <addr>` calls the controller as `desk:<user>`, and
+history, comments and created tickets record that actor. `desk.access`
+in `jobshop.yaml` gives each user a role; without it every user is
+admin:
+
+```yaml
+desk:
+  access:
+    default_role: viewer          # users not listed; default viewer
+    users:
+      alice@example.com: admin
+      bob@example.com: operator
+```
+
+- **viewer** reads tickets, runs, sessions, journals and attention.
+- **operator** also creates, comments on and closes tickets, starts,
+  cancels and resumes runs, answers questions and escalations, and chats.
+- **admin** has every method: reload, shutdown, pools, resources,
+  identities and ingest. A method is admin-only until
+  `pkg/transport/rpc/roles.go` lists it for a role.
+
+`whoami` and Desk's `/api/whoami` return the caller's role, so a UI can
+hide what it cannot do. The controller enforces it either way.
+
+A run records the person it is for as `meta.requester.user` on the run
+and its steps:
+
+- A Desk user is the requester of the runs it starts, and cannot name
+  someone else.
+- A session's runs take the requester of the ticket it holds.
+- Other admin-socket callers may pass `--requested-by` (`requested_by`).
+
+Step titles, prompts and commands can use `{{.requested_by}}` (empty when
+there is none). `jobshop run list --requested-by <user>` lists a person's
+runs. An agent working a step with a requester is asked to end its
+commit messages and pull request descriptions with
+`Requested-by: <user>`.
+
 ## Escalate to another agent
 
 An escalation can go to another agent, not only to a chat room. A

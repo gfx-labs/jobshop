@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"time"
@@ -217,6 +218,42 @@ type Desk struct {
 	// navigation, in this order (JOB-151). Service config only: a pack
 	// cannot add one.
 	Embeds []DeskEmbed `yaml:"embeds,omitempty" json:"embeds,omitempty"`
+	// Access sets each proxy user's role. Absent: every user is admin.
+	Access *DeskAccess `yaml:"access,omitempty" json:"access,omitempty"`
+}
+
+// Desk user roles, least to most access. The methods each allows are in
+// rpc.RoleAllows.
+const (
+	RoleViewer   = "viewer"
+	RoleOperator = "operator"
+	RoleAdmin    = "admin"
+)
+
+// Roles lists the valid roles.
+var Roles = []string{RoleViewer, RoleOperator, RoleAdmin}
+
+// DeskAccess maps Desk proxy users (the --user-header value) to roles.
+type DeskAccess struct {
+	// DefaultRole is the role of a user not in Users. Default viewer.
+	DefaultRole string `yaml:"default_role,omitempty" json:"default_role,omitempty"`
+	// Users maps a user to a role.
+	Users map[string]string `yaml:"users,omitempty" json:"users,omitempty"`
+}
+
+// RoleOf is the role of Desk proxy user u. Without an access block every
+// user is admin, as before roles existed.
+func (d Desk) RoleOf(u string) string {
+	if d.Access == nil {
+		return RoleAdmin
+	}
+	if r, ok := d.Access.Users[u]; ok {
+		return r
+	}
+	if d.Access.DefaultRole != "" {
+		return d.Access.DefaultRole
+	}
+	return RoleViewer
 }
 
 // DeskRPC holds path.Match globs over admin method names.
@@ -228,6 +265,16 @@ type DeskRPC struct {
 func (d Desk) validate() error {
 	if err := checkGlobs("desk.rpc", slices.Concat(d.RPC.Allow, d.RPC.Deny), false); err != nil {
 		return err
+	}
+	if a := d.Access; a != nil {
+		if a.DefaultRole != "" && !slices.Contains(Roles, a.DefaultRole) {
+			return fmt.Errorf("desk.access.default_role: %q is not one of %v", a.DefaultRole, Roles)
+		}
+		for _, u := range slices.Sorted(maps.Keys(a.Users)) {
+			if !slices.Contains(Roles, a.Users[u]) {
+				return fmt.Errorf("desk.access.users.%s: %q is not one of %v", u, a.Users[u], Roles)
+			}
+		}
 	}
 	return checkEmbeds(d.Embeds)
 }
@@ -325,7 +372,7 @@ func (c *Config) IDSpec(project string) ids.Spec {
 // BuiltinMetaPacks are the meta pack names jobshop itself writes (the
 // controller, the gateway on escalation tickets, and Desk's attention
 // chat key, meta.desk.attention_chat, #535).
-var BuiltinMetaPacks = []string{"github", "linear", domain.MetaIssue, "trigger", "run", "gateway", "pool", "hook", "subscribe", "report", "question", "escalation", "upsert", "desk"}
+var BuiltinMetaPacks = []string{"github", "linear", domain.MetaIssue, "trigger", "run", "gateway", "pool", "hook", "subscribe", "report", "question", "escalation", "upsert", "desk", domain.MetaRequester}
 
 // KnownMetaPack reports whether name may be a top-level meta key: a
 // built-in pack or one listed under meta_packs.

@@ -2235,26 +2235,28 @@ Arguments:
   <workflow>    Workflow name from the config.
 
 Flags:
-  -h, --help                 Show context-sensitive help.
-      --root=STRING          Jobshop root directory (holds jobshop.yaml,
-                             the database, sockets and sessions). Default:
-                             nearest ancestor of the cwd containing jobshop.yaml
-                             ($JOBSHOP_ROOT).
-      --socket=STRING        Socket to talk to. Defaults to the session
-                             CLI socket, else the root's admin socket
-                             ($JOBSHOP_SOCKET).
+  -h, --help                   Show context-sensitive help.
+      --root=STRING            Jobshop root directory (holds jobshop.yaml, the
+                               database, sockets and sessions). Default: nearest
+                               ancestor of the cwd containing jobshop.yaml
+                               ($JOBSHOP_ROOT).
+      --socket=STRING          Socket to talk to. Defaults to the session
+                               CLI socket, else the root's admin socket
+                               ($JOBSHOP_SOCKET).
 
-  -v, --var=KEY=VALUE;...    Workflow var, k=v (repeatable).
-  -k, --key=STRING           Dedup key: returns the open run with this workflow
-                             and key instead of starting another.
-      --project=STRING       Project (default: the first step's pool project).
-      --title=STRING         Run title (default: the title of the run's issue or
-                             PR, else the workflow and key).
-      --after=AFTER,...      Ticket or run id the first step waits on
-                             (repeatable); the edge is created with the run.
-      --force                Skip the intake gate: start a Linear issue's run
-                             even when linear eligible refuses it.
-      --json                 Print JSON.
+  -v, --var=KEY=VALUE;...      Workflow var, k=v (repeatable).
+  -k, --key=STRING             Dedup key: returns the open run with this
+                               workflow and key instead of starting another.
+      --project=STRING         Project (default: the first step's pool project).
+      --title=STRING           Run title (default: the title of the run's issue
+                               or PR, else the workflow and key).
+      --after=AFTER,...        Ticket or run id the first step waits on
+                               (repeatable); the edge is created with the run.
+      --force                  Skip the intake gate: start a Linear issue's run
+                               even when linear eligible refuses it.
+      --requested-by=STRING    Person the run is for (admin socket; Desk users
+                               and sessions get theirs automatically).
+      --json                   Print JSON.
 ```
 
 ## jobshop run show
@@ -2287,24 +2289,25 @@ Usage: jobshop run list [flags]
 List runs, newest first.
 
 Flags:
-  -h, --help               Show context-sensitive help.
-      --root=STRING        Jobshop root directory (holds jobshop.yaml,
-                           the database, sockets and sessions). Default:
-                           nearest ancestor of the cwd containing jobshop.yaml
-                           ($JOBSHOP_ROOT).
-      --socket=STRING      Socket to talk to. Defaults to the session
-                           CLI socket, else the root's admin socket
-                           ($JOBSHOP_SOCKET).
+  -h, --help                   Show context-sensitive help.
+      --root=STRING            Jobshop root directory (holds jobshop.yaml, the
+                               database, sockets and sessions). Default: nearest
+                               ancestor of the cwd containing jobshop.yaml
+                               ($JOBSHOP_ROOT).
+      --socket=STRING          Socket to talk to. Defaults to the session
+                               CLI socket, else the root's admin socket
+                               ($JOBSHOP_SOCKET).
 
-      --project=STRING     Project.
-  -s, --state=""           Run state; open is running and needs_human.
-      --workflow=STRING    Only runs of this workflow (exact name).
-      --key=STRING         Only runs with this key (exact), closed ones
-                           included.
-  -n, --limit=INT          Max results (default 500).
-      --brief              Per run only id, state, workflow, key, title and
-                           resolution, not the full fields.
-      --json               Accepted and ignored: the output is always JSON.
+      --project=STRING         Project.
+  -s, --state=""               Run state; open is running and needs_human.
+      --workflow=STRING        Only runs of this workflow (exact name).
+      --key=STRING             Only runs with this key (exact), closed ones
+                               included.
+  -n, --limit=INT              Max results (default 500).
+      --requested-by=STRING    Only runs started for this person.
+      --brief                  Per run only id, state, workflow, key, title and
+                               resolution, not the full fields.
+      --json                   Accepted and ignored: the output is always JSON.
 ```
 
 ## jobshop run cancel

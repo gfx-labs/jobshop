@@ -436,6 +436,10 @@ func ticketPromptText(poolPrompt string, t domain.Ticket, comments []domain.Comm
 		b.WriteString(t.Body)
 		b.WriteString("\n\n")
 	}
+	// Provenance from request to change, for reviews that trace who asked.
+	if u := domain.RequesterOf(t.Meta); u != "" {
+		fmt.Fprintf(&b, "Requested by %s. End each commit message you write for this ticket, and the description of any pull request you open, with the trailer `Requested-by: %s`.\n\n", u, u)
+	}
 	// A reviewer's findings (JOB-98) go in the prompt itself, not only in
 	// a comment on the reviewer's ticket.
 	b.WriteString(changesPrompt(t))

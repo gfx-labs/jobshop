@@ -19,6 +19,9 @@ type Start struct {
 	Supplied                    map[string]string
 	Inputs                      map[string]any
 	After                       []string
+	// RequestedBy is the person the run is for: meta.requester.user on the
+	// run and its steps, and the requested_by template var.
+	RequestedBy string
 }
 
 // RunPlan resolves the workflow without mutating the shared config.
@@ -45,7 +48,7 @@ func PlanRun(cfg *config.Config, start Start, resolvePlacement Placement, author
 	if !ok {
 		return RunPlan{}, fmt.Errorf("%w: unknown workflow %q", domain.ErrInvalid, workflowName)
 	}
-	vars := map[string]any{}
+	vars := map[string]any{config.RequestedByVar: start.RequestedBy}
 	maps.Copy(vars, w.PackVars)
 	maps.Copy(vars, start.Inputs)
 	for k, v := range start.Supplied {
@@ -128,6 +131,11 @@ func PlanRun(cfg *config.Config, start Start, resolvePlacement Placement, author
 	meta, err := RunMeta(w, vars)
 	if err != nil {
 		return RunPlan{}, err
+	}
+	if start.RequestedBy != "" {
+		if meta, err = MergeRunMeta(meta, map[string]any{domain.MetaRequester: map[string]string{"user": start.RequestedBy}}); err != nil {
+			return RunPlan{}, err
+		}
 	}
 	plan := RunPlan{Start: start, Workflow: w, Project: proj, Vars: vars, Meta: meta, placements: placements}
 	if w.OnStart != "" {

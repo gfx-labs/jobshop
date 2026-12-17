@@ -441,6 +441,12 @@ export interface DecisionResolveResult {
 export interface Desk {
   rpc: DeskRPC;
   embeds?: DeskEmbed[];
+  access?: DeskAccess;
+}
+
+export interface DeskAccess {
+  default_role?: string;
+  users?: Record<string, string>;
 }
 
 export interface DeskCommandParams {
@@ -1166,6 +1172,7 @@ export interface RunListParams {
   workflow?: string;
   key?: string;
   limit?: number;
+  requested_by?: string;
 }
 
 export interface RunResult {
@@ -1192,6 +1199,7 @@ export interface RunStartParams {
   title?: string;
   after?: string[];
   force?: boolean;
+  requested_by?: string;
 }
 
 export interface Sandbox {
@@ -1888,6 +1896,7 @@ export interface WaitListParams {
 export interface Whoami {
   actor: string;
   admin: boolean;
+  role?: string;
   session?: string;
   project?: string;
   pool?: string;

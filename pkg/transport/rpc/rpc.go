@@ -156,8 +156,10 @@ type ShutdownParams struct {
 
 // Whoami describes the caller's scope.
 type Whoami struct {
-	Actor   string `json:"actor"`
-	Admin   bool   `json:"admin"`
+	Actor string `json:"actor"`
+	Admin bool   `json:"admin"`
+	// Role is a Desk user's desk.access role, empty for other callers.
+	Role    string `json:"role,omitempty"`
 	Session string `json:"session,omitempty"`
 	Project string `json:"project,omitempty"`
 	Pool    string `json:"pool,omitempty"`

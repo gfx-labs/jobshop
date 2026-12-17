@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -169,6 +170,7 @@ func (c *Controller) closeSession(id string) {
 type scope struct {
 	admin   bool
 	actor   string
+	role    string // desk.access role of a desk:<user> actor
 	session string
 	project string
 	pool    string
@@ -195,6 +197,14 @@ func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error
 			return rpc.Whoami{}, err
 		}
 		sc.actor = actor
+		// A Desk proxy user calls the admin socket as desk:<user>; its
+		// role, not the socket, decides what it may call.
+		if u, ok := strings.CutPrefix(actor, rpc.DeskActorPrefix); ok {
+			sc.role = c.config().Desk.RoleOf(u)
+			if !rpc.RoleAllows(sc.role, name) {
+				return rpc.Whoami{}, forbidden("%s needs a role above %s for %s", actor, sc.role, name)
+			}
+		}
 	}
 	return sc.identity(), nil
 }
