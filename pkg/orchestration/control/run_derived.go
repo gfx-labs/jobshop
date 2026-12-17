@@ -1,4 +1,4 @@
-package runservice
+package control
 
 import (
 	"context"
@@ -12,18 +12,18 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
 
-// Derived tickets (JOB-195, docs/notes/JOB-195-derived-ticket-close.md).
-// A ticket the controller files on behalf of another ticket records that
-// cause in its meta (run escalations: meta.run.id, questions:
-// meta.question.ticket) and closes when the cause ends or a newer ticket
-// of the same kind replaces it. The close comment names why.
+// Derived tickets (JOB-195). A ticket the controller files on behalf of
+// another ticket records that cause in its meta (run escalations:
+// meta.run.id, questions: meta.question.ticket) and closes when the cause
+// ends or a newer ticket of the same kind replaces it. The close comment
+// names why.
 
 const (
-	// ResolutionSuperseded closes an escalation a later round, or a
+	// resolutionSuperseded closes an escalation a later round, or a
 	// resumed run, replaced.
-	ResolutionSuperseded = "superseded"
-	// ResolutionWithdrawn closes a question whose asked ticket closed.
-	ResolutionWithdrawn = "withdrawn"
+	resolutionSuperseded = "superseded"
+	// resolutionWithdrawn closes a question whose asked ticket closed.
+	resolutionWithdrawn = "withdrawn"
 )
 
 // escalationRound is the n of meta.run.escalation "<run>/<n>".
@@ -38,10 +38,10 @@ func escalationRound(t domain.Ticket) (int, bool) {
 }
 
 // openEscalations lists the open escalation tickets of run runID.
-func (c *Service) openEscalations(ctx context.Context, runID string) []domain.Ticket {
+func (c *Controller) openEscalations(ctx context.Context, runID string) []domain.Ticket {
 	var out []domain.Ticket
 	for _, st := range domain.OpenStatuses {
-		ts, err := c.Store.List(ctx, store.Filter{Status: st, MetaPack: domain.MetaRun, MetaKey: "id", MetaValue: runID, Order: store.OrderOldest})
+		ts, err := c.store.List(ctx, store.Filter{Status: st, MetaPack: domain.MetaRun, MetaKey: "id", MetaValue: runID, Order: store.OrderOldest})
 		if err != nil {
 			return out
 		}
@@ -54,18 +54,18 @@ func (c *Service) openEscalations(ctx context.Context, runID string) []domain.Ti
 	return out
 }
 
-// SettleEscalations closes the open escalation tickets of run runID that
+// settleEscalations closes the open escalation tickets of run runID that
 // no longer describe it: all of them once the run is closed, the ones of
 // an earlier round or of a run that is running again otherwise. A ticket
 // a session holds is closed only with the run, with a comment saying so
 // (the work it was doing is moot then); while the run lives it stays open,
 // so nobody loses a claim mid-work.
-func (c *Service) SettleEscalations(ctx context.Context, runID string) {
+func (c *Controller) settleEscalations(ctx context.Context, runID string) {
 	escs := c.openEscalations(ctx, runID)
 	if len(escs) == 0 {
 		return
 	}
-	run, err := c.Store.Get(ctx, runID)
+	run, err := c.store.Get(ctx, runID)
 	if err != nil || run.Kind != domain.KindRun {
 		return
 	}
@@ -75,7 +75,7 @@ func (c *Service) SettleEscalations(ctx context.Context, runID string) {
 			res, why = domain.RunCancelled, "run "+runID+" cancelled"
 		}
 		for _, e := range escs {
-			c.CloseDerived(ctx, e, res, why, true)
+			c.closeDerived(ctx, e, res, why, true)
 		}
 		return
 	}
@@ -89,7 +89,7 @@ func (c *Service) SettleEscalations(ctx context.Context, runID string) {
 	}
 	var newer domain.Ticket
 	if current != "" {
-		if ts, err := c.Store.List(ctx, store.Filter{MetaPack: domain.MetaRun, MetaKey: "escalation", MetaValue: current, Limit: 1}); err == nil && len(ts) > 0 {
+		if ts, err := c.store.List(ctx, store.Filter{MetaPack: domain.MetaRun, MetaKey: "escalation", MetaValue: current, Limit: 1}); err == nil && len(ts) > 0 {
 			newer = ts[0]
 		}
 	}
@@ -104,19 +104,19 @@ func (c *Service) SettleEscalations(ctx context.Context, runID string) {
 				why = "superseded by a later escalation of run " + runID
 			}
 		}
-		c.CloseDerived(ctx, e, ResolutionSuperseded, why, false)
+		c.closeDerived(ctx, e, resolutionSuperseded, why, false)
 	}
 }
 
-// CloseDerived closes derived ticket t with a comment naming why. When
+// closeDerived closes derived ticket t with a comment naming why. When
 // final is false and a session holds t it stays open with one comment:
 // the holder may be working it. A repeat of the same comment is skipped,
 // so the sweep does not pile them up.
-func (c *Service) CloseDerived(ctx context.Context, t domain.Ticket, resolution, why string, final bool) {
+func (c *Controller) closeDerived(ctx context.Context, t domain.Ticket, resolution, why string, final bool) {
 	if !final {
 		// t came from a list taken before the caller read the run; a
 		// claim made since must not be closed under its holder (#1392).
-		if cur, err := c.Store.Get(ctx, t.ID); err == nil {
+		if cur, err := c.store.Get(ctx, t.ID); err == nil {
 			t = cur
 		}
 	}
@@ -124,33 +124,33 @@ func (c *Service) CloseDerived(ctx context.Context, t domain.Ticket, resolution,
 		return
 	}
 	if t.Holder != "" && !final {
-		c.CommentOnce(ctx, t.ID, fmt.Sprintf("%s. Left open because %s holds it; close it when done.", why, t.Holder))
+		c.commentOnce(ctx, t.ID, fmt.Sprintf("%s. Left open because %s holds it; close it when done.", why, t.Holder))
 		return
 	}
 	text := why
 	if t.Holder != "" {
 		text += fmt.Sprintf(" (closed while %s held it)", t.Holder)
 	}
-	if _, err := store.AddComment(ctx, c.Store, "controller", t.ID, text); err != nil {
-		c.Log.WarnContext(ctx, "derived close comment", "ticket", t.ID, "err", err)
+	if _, err := store.AddComment(ctx, c.store, "controller", t.ID, text); err != nil {
+		c.log.WarnContext(ctx, "derived close comment", "ticket", t.ID, "err", err)
 		return
 	}
-	closed, err := c.closeTicket(ctx, "controller", t.ID, nil, resolution)
+	closed, err := store.Close(ctx, c.store, "controller", t.ID, nil, resolution)
 	if err != nil {
-		c.Log.WarnContext(ctx, "derived close", "ticket", t.ID, "err", err)
+		c.log.WarnContext(ctx, "derived close", "ticket", t.ID, "err", err)
 		return
 	}
-	c.Log.InfoContext(ctx, "derived ticket closed", "ticket", t.ID, "resolution", resolution, "why", why)
-	c.EscalationClosed(ctx, closed)
-	c.WakeQuestionClosed(closed)
+	c.log.InfoContext(ctx, "derived ticket closed", "ticket", t.ID, "resolution", resolution, "why", why)
+	c.escalationClosed(ctx, closed)
+	c.wakeQuestionClosed(closed)
 }
 
-// CommentOnce adds text as the controller's comment on id unless it is
+// commentOnce adds text as the controller's comment on id unless it is
 // already there.
-func (c *Service) CommentOnce(ctx context.Context, id, text string) {
-	c.CommentMu.Lock()
-	defer c.CommentMu.Unlock()
-	comments, err := store.Comments(ctx, c.Store, id)
+func (c *Controller) commentOnce(ctx context.Context, id, text string) {
+	c.commentMu.Lock()
+	defer c.commentMu.Unlock()
+	comments, err := store.Comments(ctx, c.store, id)
 	if err != nil {
 		return
 	}
@@ -159,16 +159,16 @@ func (c *Service) CommentOnce(ctx context.Context, id, text string) {
 			return
 		}
 	}
-	_, _ = store.AddComment(ctx, c.Store, "controller", id, text)
+	_, _ = store.AddComment(ctx, c.store, "controller", id, text)
 }
 
-// SweepDerived repairs what the event hooks missed (a crash, a close by
+// sweepDerived repairs what the event hooks missed (a crash, a close by
 // another path, tickets filed before JOB-195): escalations of runs that
 // moved on and questions about closed tickets.
-func (c *Service) SweepDerived(ctx context.Context, _ *config.Config) {
+func (c *Controller) sweepDerived(ctx context.Context, _ *config.Config) {
 	runs := map[string]bool{}
 	for _, st := range domain.OpenStatuses {
-		ts, err := c.Store.List(ctx, store.Filter{Label: needsHumanLabel, Status: st, Kind: domain.KindTask})
+		ts, err := c.store.List(ctx, store.Filter{Label: needsHumanLabel, Status: st, Kind: domain.KindTask})
 		if err != nil {
 			return
 		}
@@ -179,15 +179,15 @@ func (c *Service) SweepDerived(ctx context.Context, _ *config.Config) {
 		}
 	}
 	for id := range runs {
-		c.SettleEscalations(ctx, id)
+		c.settleEscalations(ctx, id)
 	}
 	c.sweepOrphanQuestions(ctx)
 }
 
 // sweepOrphanQuestions closes open questions whose asked ticket closed:
 // the answer would go to nobody who needs it.
-func (c *Service) sweepOrphanQuestions(ctx context.Context) {
-	qs, err := c.Store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, Label: needsHumanLabel})
+func (c *Controller) sweepOrphanQuestions(ctx context.Context) {
+	qs, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, Label: needsHumanLabel})
 	if err != nil {
 		return
 	}
@@ -196,7 +196,7 @@ func (c *Service) sweepOrphanQuestions(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		asked, err := c.Store.Get(ctx, qm.Ticket)
+		asked, err := c.store.Get(ctx, qm.Ticket)
 		if err != nil || asked.Status != domain.StatusClosed {
 			continue
 		}
@@ -204,7 +204,7 @@ func (c *Service) sweepOrphanQuestions(ctx context.Context) {
 		if res == "" {
 			res = "closed"
 		}
-		c.CloseDerived(ctx, q, ResolutionWithdrawn, fmt.Sprintf("asked ticket %s closed (%s)", asked.ID, res), true)
-		c.Unblock(ctx, q)
+		c.closeDerived(ctx, q, resolutionWithdrawn, fmt.Sprintf("asked ticket %s closed (%s)", asked.ID, res), true)
+		c.linearSvc().Unblock(ctx, q)
 	}
 }

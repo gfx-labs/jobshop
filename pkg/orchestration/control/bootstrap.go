@@ -1,14 +1,17 @@
-package runtime
+package control
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"golang.org/x/sys/unix"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
@@ -16,10 +19,11 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/postgres"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Lock acquires exclusive ownership of a controller root.
-func Lock(path string) (func(), error) {
+// lockFile acquires exclusive ownership of a controller root.
+func lockFile(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -41,9 +45,9 @@ func Lock(path string) (func(), error) {
 	}, nil
 }
 
-// Listen binds a unix socket, replacing a stale one. The controller lock
+// listenSocket binds a unix socket, replacing a stale one. The controller lock
 // guarantees no live owner exists for any socket under the root.
-func Listen(path string) (net.Listener, error) {
+func listenSocket(path string) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -61,17 +65,17 @@ func Listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// StoreOptions are the options both stores take.
-type StoreOptions struct {
+// storeOptions are the options both stores take.
+type storeOptions struct {
 	Now      func() time.Time
 	Prefix   func(string) string
 	IDs      func(string) idgen.Spec
 	OnCommit func()
 }
 
-// OpenStore opens the configured ticket store (#493): SQLite at
+// openStore opens the configured ticket store (#493): SQLite at
 // root.DB() unless store.driver is postgres.
-func OpenStore(ctx context.Context, root config.Root, sc config.Store, opt StoreOptions) (store.Store, error) {
+func openStore(ctx context.Context, root config.Root, sc config.Store, opt storeOptions) (store.Store, error) {
 	if sc.DriverName() != config.StorePostgres {
 		return sqlite.Open(ctx, root.DB(), sqlite.Options{Now: opt.Now, Prefix: opt.Prefix, IDs: opt.IDs, OnCommit: opt.OnCommit})
 	}
@@ -80,4 +84,41 @@ func OpenStore(ctx context.Context, root config.Root, sc config.Store, opt Store
 		return nil, err
 	}
 	return postgres.Open(ctx, dsn, postgres.Options{Now: opt.Now, Prefix: opt.Prefix, IDs: opt.IDs, OnCommit: opt.OnCommit})
+}
+
+// startSocket joins the listener and its clients to the controller's group.
+// Calling the returned cancel function stops just this socket.
+func startSocket(parent context.Context, group *sync.WaitGroup, log *slog.Logger, ln net.Listener, connect func(context.Context, net.Conn, *rpc.Gate) *acp.Connection) context.CancelFunc {
+	ctx, cancel := context.WithCancel(parent)
+	group.Go(func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	})
+	group.Go(func() {
+		var conns sync.WaitGroup
+		defer conns.Wait()
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				if ctx.Err() == nil {
+					log.ErrorContext(ctx, "accept", "addr", ln.Addr(), "err", err)
+					cancel()
+				}
+				return
+			}
+			conns.Go(func() {
+				// Subscribe handlers need their peer set before the first request.
+				gate := rpc.NewGate(nc)
+				conn := connect(ctx, nc, gate)
+				conn.SetLogger(rpc.QuietLogger(log))
+				gate.Open()
+				select {
+				case <-conn.Done(): // client hung up
+				case <-ctx.Done(): // socket or controller stopping
+				}
+				_ = nc.Close()
+			})
+		}
+	})
+	return cancel
 }

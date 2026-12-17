@@ -1,4 +1,4 @@
-package runtime
+package control
 
 import (
 	"context"
@@ -25,15 +25,15 @@ type logRecord struct {
 	Attrs map[string]string
 }
 
-// IncidentLog keeps recent WARN/ERROR records in memory. It is lost on
+// incidentLog keeps recent WARN/ERROR records in memory. It is lost on
 // restart, which is fine for a daily planner pass: the controller restarts
 // on deploy and the store keeps sessions and steps.
-type IncidentLog struct {
+type incidentLog struct {
 	mu   sync.Mutex
 	recs []logRecord
 }
 
-func (l *IncidentLog) add(r logRecord) {
+func (l *incidentLog) add(r logRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.recs) >= incidentCap {
@@ -42,7 +42,7 @@ func (l *IncidentLog) add(r logRecord) {
 	l.recs = append(l.recs, r)
 }
 
-func (l *IncidentLog) since(t time.Time) []logRecord {
+func (l *incidentLog) since(t time.Time) []logRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []logRecord
@@ -54,10 +54,10 @@ func (l *IncidentLog) since(t time.Time) []logRecord {
 	return out
 }
 
-// incidentHandler tees WARN and above into an IncidentLog.
+// incidentHandler tees WARN and above into an incidentLog.
 type incidentHandler struct {
 	slog.Handler
-	log   *IncidentLog
+	log   *incidentLog
 	attrs []slog.Attr
 }
 
@@ -128,7 +128,7 @@ func groupLogs(recs []logRecord) []rpc.LogGroup {
 const incidentsLimit = 2000
 
 // Report combines recent log groups with closed sessions and failing steps.
-func (l *IncidentLog) Report(ctx context.Context, st store.Store, now time.Time, since time.Duration, crashed, stuck string) (any, error) {
+func (l *incidentLog) Report(ctx context.Context, st store.Store, now time.Time, since time.Duration, crashed, stuck string) (any, error) {
 	if since <= 0 {
 		since = 24 * time.Hour
 	}
@@ -148,7 +148,7 @@ func (l *IncidentLog) Report(ctx context.Context, st store.Store, now time.Time,
 			continue
 		}
 		res.Sessions = append(res.Sessions, rpc.SessionIncident{
-			ID: s.ID, Pool: s.Pool, Resolution: s.Resolution, ClosedAt: s.ClosedAt, Reason: lastComment(ctx, st, s.ID),
+			ID: s.ID, Pool: s.Pool, Resolution: s.Resolution, ClosedAt: s.ClosedAt, Reason: incidentLastComment(ctx, st, s.ID),
 		})
 	}
 
@@ -166,13 +166,13 @@ func (l *IncidentLog) Report(ctx context.Context, st store.Store, now time.Time,
 		}
 		res.Steps = append(res.Steps, rpc.StepIncident{
 			ID: s.ID, Run: f.Run, Step: f.Step, Title: s.Title, Status: s.Status, Resolution: s.Resolution,
-			Failures: f.Failures, Retries: f.Retries, LastError: lastComment(ctx, st, s.ID),
+			Failures: f.Failures, Retries: f.Retries, LastError: incidentLastComment(ctx, st, s.ID),
 		})
 	}
 	return res, nil
 }
 
-func lastComment(ctx context.Context, st store.Store, id string) string {
+func incidentLastComment(ctx context.Context, st store.Store, id string) string {
 	thread, err := st.Thread(ctx, id, store.Parts{Comments: true})
 	cs := thread.Comments
 	if err != nil || len(cs) == 0 {

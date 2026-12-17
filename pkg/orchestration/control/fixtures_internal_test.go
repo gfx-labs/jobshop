@@ -21,7 +21,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/runtime"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
@@ -44,11 +43,7 @@ func newLiveConfig(cfg *config.Config, roots ...config.Root) (*liveConfig, error
 	if len(roots) > 0 {
 		root = roots[0]
 	}
-	snapshot, err := runtime.Prepare(cfg, root)
-	if err != nil {
-		return nil, err
-	}
-	return liveSnapshot(snapshot), nil
+	return prepareConfig(cfg, root)
 }
 
 func installConfig(t *testing.T, c *Controller, cfg *config.Config) {

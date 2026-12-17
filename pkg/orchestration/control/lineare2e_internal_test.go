@@ -135,7 +135,7 @@ func TestLinearEndToEnd(t *testing.T) {
 	mu.Lock()
 	assert.True(t, needsHuman, "needs-human label set on the issue")
 	mu.Unlock()
-	items, err := c.conversations().AttentionItems(ctx, c.config())
+	items, err := c.attentionItems(ctx, c.config())
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "ENG-5", items[0].Ref)

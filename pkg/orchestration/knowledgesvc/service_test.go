@@ -20,7 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/knowledge/memory"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
@@ -37,7 +36,6 @@ type knowledgeHarness struct {
 	cfg           *config.Config
 	lastLearnings time.Time
 	svc           *knowledgesvc.Service
-	gate          *runservice.Gate
 	current       map[string]string
 }
 
@@ -52,13 +50,6 @@ func newHarness(t *testing.T) *knowledgeHarness {
 		Workflows:      map[string]config.Workflow{"work": {Repo: "acme/widget"}},
 	}
 	h := &knowledgeHarness{t: t, dir: dir, st: st, clk: clk, cfg: cfg, current: map[string]string{}}
-	h.gate = &runservice.Gate{
-		Store: st,
-		Now:   clk.Now,
-		RestoreEdit: func(ctx context.Context, e domain.MemoryEdit) error {
-			return h.svc.RestoreEdit(ctx, e)
-		},
-	}
 	h.svc = &knowledgesvc.Service{
 		Store:  st,
 		Root:   config.Root{Dir: dir},
@@ -86,8 +77,16 @@ func newHarness(t *testing.T) *knowledgeHarness {
 			}
 			return "", domain.ErrNotFound
 		},
-		EditPools:  h.gate.EditPools,
-		RecordEdit: h.gate.RecordEdit,
+		EditPools: func(_ context.Context, ls []domain.Learning) []string {
+			var out []string
+			for _, l := range ls {
+				if p, ok := strings.CutPrefix(l.Scope, "pool:"); ok && !slices.Contains(out, p) {
+					out = append(out, p)
+				}
+			}
+			slices.Sort(out)
+			return out
+		},
 		LearningsDue: func(now time.Time) bool {
 			if now.Sub(h.lastLearnings) < time.Hour {
 				return false
@@ -95,7 +94,7 @@ func newHarness(t *testing.T) *knowledgeHarness {
 			h.lastLearnings = now
 			return true
 		},
-		GateBaseline: runservice.GateBaseline,
+		GateBaseline: 7 * 24 * time.Hour,
 	}
 	return h
 }
@@ -451,54 +450,6 @@ func TestMemoryWrite(t *testing.T) {
 	assert.Equal(t, "Retry gh twice on 502.\n", sh.Files[0].Text)
 }
 
-func TestMemoryWriteRestore(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin"}
-	repoFile := filepath.Join(h.dir, "memory", "memory", "repo", "o__r.md")
-	poolFile := filepath.Join(h.dir, "memory", "memory", "pool", "dev.md")
-	require.NoError(t, os.MkdirAll(filepath.Dir(repoFile), 0o755))
-	testutil.WriteFile(t, repoFile, []byte("old line\n"), 0o644)
-
-	step := storetest.CreateTicket(t, h.st, store.NewTicket{Title: "x", Pool: "dev"})
-	l, err := h.svc.Add(ctx, admin, rpc.LearnParams{Kind: domain.LearningFailure, Summary: "go vet failed on shadowed err variable", Ticket: step.ID})
-	require.NoError(t, err)
-	id := l.(domain.Learning).ID
-	h.clk.Advance(time.Hour)
-	_, err = h.svc.MemoryWrite(ctx, admin, rpc.MemoryWriteParams{Scope: "repo/o__r", Text: "new line\n", Learnings: []int64{id}})
-	require.NoError(t, err)
-	_, err = h.svc.MemoryWrite(ctx, admin, rpc.MemoryWriteParams{Scope: "pool/dev", Text: "pool line\n", Learnings: []int64{id}})
-	require.NoError(t, err)
-	h.clk.Advance(time.Hour)
-	for i := range 2 {
-		r := storetest.CreateRun(t, h.st, "work", fmt.Sprintf("m%d", i), nil)
-		s := storetest.CreateStep(t, h.st, r.ID, "a", "dev", 0)
-		if i == 0 {
-			_, err = h.svc.Add(ctx, admin, rpc.LearnParams{Kind: domain.LearningFailure, Summary: "go vet failed again on shadowed err variable", Ticket: s.ID})
-			require.NoError(t, err)
-		}
-	}
-	h.clk.Advance(time.Minute)
-
-	out, err := h.gate.Evaluate(ctx, rpc.LearnEvaluateParams{Runs: 2, Age: 72 * time.Hour})
-	require.NoError(t, err)
-	res := out.([]domain.MemoryEdit)
-	require.Len(t, res, 2)
-	for _, e := range res {
-		assert.Equal(t, domain.EditNotHelped, e.State, e.Path)
-	}
-	b, err := os.ReadFile(repoFile)
-	require.NoError(t, err)
-	assert.Equal(t, "old line\n", string(b), "previous text restored")
-	_, err = os.Stat(poolFile)
-	assert.ErrorIs(t, err, os.ErrNotExist, "a file the write created is removed")
-	got, err := knowledge.GetLearning(ctx, h.st, id)
-	require.NoError(t, err)
-	assert.Equal(t, domain.LearningRejected, got.Status)
-	assert.Contains(t, got.Gate, "not_helped: ")
-}
-
 func TestLearnDuplicate(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -622,122 +573,4 @@ func TestLearnDuplicate(t *testing.T) {
 	stored, err := knowledge.GetLearning(ctx, h.st, d2)
 	require.NoError(t, err)
 	assert.Zero(t, stored.DuplicateOf)
-}
-
-func TestCuratorGate(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin"}
-	w := config.EditsWhen{Runs: 2, Age: "72h"}
-
-	why, err := h.gate.EditsHold(ctx, w, h.clk.Now())
-	require.NoError(t, err)
-	assert.Equal(t, "no pending memory edits", why)
-
-	step := storetest.CreateTicket(t, h.st, store.NewTicket{Title: "x", Pool: "dev"})
-	l1, err := h.svc.Add(ctx, admin, rpc.LearnParams{Kind: domain.LearningFailure, Summary: "go vet failed on shadowed err variable", Ticket: step.ID})
-	require.NoError(t, err)
-	id1 := l1.(domain.Learning).ID
-	h.clk.Advance(time.Hour)
-
-	const pr = "https://github.com/gfx-labs/jobshop/pull/900"
-	_, err = h.svc.Update(ctx, rpc.LearnUpdateParams{IDs: []int64{id1}, PR: pr})
-	require.NoError(t, err)
-	edits, err := knowledge.ListEdits(ctx, h.st, "", 0)
-	require.NoError(t, err)
-	assert.Empty(t, edits, "a pending PR is not an edit yet")
-
-	merged := h.clk.Now()
-	_, err = h.svc.Update(ctx, rpc.LearnUpdateParams{IDs: []int64{id1}, Status: domain.LearningApplied, MergedAt: merged})
-	require.NoError(t, err)
-	edits, err = knowledge.ListEdits(ctx, h.st, domain.EditPending, 0)
-	require.NoError(t, err)
-	require.Len(t, edits, 1)
-	e := edits[0]
-	assert.Equal(t, pr, e.PR)
-	assert.Equal(t, []int64{id1}, e.Learnings)
-	assert.Equal(t, []string{"dev"}, e.Pools)
-	assert.Equal(t, 1, e.Baseline.Recurrence)
-	assert.True(t, e.MergedAt.Equal(merged))
-
-	// Applying again does not record a second edit.
-	_, err = h.svc.Update(ctx, rpc.LearnUpdateParams{IDs: []int64{id1}, Status: domain.LearningApplied})
-	require.NoError(t, err)
-	edits, err = knowledge.ListEdits(ctx, h.st, "", 0)
-	require.NoError(t, err)
-	assert.Len(t, edits, 1)
-
-	h.clk.Advance(time.Hour)
-	why, err = h.gate.EditsHold(ctx, w, h.clk.Now())
-	require.NoError(t, err)
-	assert.Equal(t, "1 pending memory edits, none due", why)
-	out, err := h.gate.Evaluate(ctx, rpc.LearnEvaluateParams{Runs: 2, Age: 72 * time.Hour})
-	require.NoError(t, err)
-	assert.Empty(t, out, "not due")
-
-	// Two dev runs since the merge, and the same failure recurs.
-	for i := range 2 {
-		r := storetest.CreateRun(t, h.st, "work", fmt.Sprintf("g%d", i), nil)
-		s := storetest.CreateStep(t, h.st, r.ID, "a", "dev", 0)
-		if i == 0 {
-			_, err = h.svc.Add(ctx, admin, rpc.LearnParams{Kind: domain.LearningFailure, Summary: "go vet failed again on shadowed err variable", Ticket: s.ID})
-			require.NoError(t, err)
-		}
-	}
-	h.clk.Advance(time.Minute)
-	why, err = h.gate.EditsHold(ctx, w, h.clk.Now())
-	require.NoError(t, err)
-	assert.Empty(t, why, "due after 2 runs")
-
-	out, err = h.gate.Evaluate(ctx, rpc.LearnEvaluateParams{Runs: 2, Age: 72 * time.Hour})
-	require.NoError(t, err)
-	res := out.([]domain.MemoryEdit)
-	require.Len(t, res, 1)
-	assert.Equal(t, domain.EditNotHelped, res[0].State)
-	assert.Equal(t, 2, res[0].After.Runs)
-	assert.Equal(t, 1, res[0].After.Recurrence)
-	assert.Contains(t, res[0].Reason, "still recurs")
-
-	l, err := knowledge.GetLearning(ctx, h.st, id1)
-	require.NoError(t, err)
-	assert.Contains(t, l.Gate, "not_helped: ")
-	assert.Contains(t, l.Gate, pr)
-
-	why, err = h.gate.EditsHold(ctx, w, h.clk.Now())
-	require.NoError(t, err)
-	assert.Equal(t, "no pending memory edits", why, "evaluated edits leave the trigger")
-	_, err = h.gate.Evaluate(ctx, rpc.LearnEvaluateParams{ID: e.ID})
-	require.ErrorIs(t, err, domain.ErrNotFound)
-}
-
-func TestCuratorGateAge(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin"}
-	l, err := h.svc.Add(ctx, admin, rpc.LearnParams{Kind: domain.LearningWorkaround, Summary: "retry gh on 502", Scope: "pool:dev"})
-	require.NoError(t, err)
-	id := l.(domain.Learning).ID
-	_, err = h.svc.Update(ctx, rpc.LearnUpdateParams{IDs: []int64{id}, Status: domain.LearningApplied, PR: "https://github.com/gfx-labs/jobshop/pull/901"})
-	require.NoError(t, err)
-
-	w := config.EditsWhen{Age: "72h"}
-	h.clk.Advance(71 * time.Hour)
-	why, err := h.gate.EditsHold(ctx, w, h.clk.Now())
-	require.NoError(t, err)
-	assert.NotEmpty(t, why)
-	h.clk.Advance(time.Hour)
-	why, err = h.gate.EditsHold(ctx, w, h.clk.Now())
-	require.NoError(t, err)
-	assert.Empty(t, why)
-
-	out, err := h.gate.Evaluate(ctx, rpc.LearnEvaluateParams{})
-	require.NoError(t, err)
-	res := out.([]domain.MemoryEdit)
-	require.Len(t, res, 1)
-	assert.Equal(t, domain.EditHelped, res[0].State)
-	got, err := knowledge.GetLearning(ctx, h.st, id)
-	require.NoError(t, err)
-	assert.Contains(t, got.Gate, "helped: no steps")
 }

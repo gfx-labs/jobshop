@@ -33,7 +33,7 @@ func NewInProcHosts() *InProcHosts {
 	return &InProcHosts{runs: map[string]chan struct{}{}}
 }
 
-// Start runs host.Main for dir in a goroutine (runtime.HostRunner).
+// Start runs host.Main for dir in a goroutine (control.HostRunner).
 func (h *InProcHosts) Start(dir string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

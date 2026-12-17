@@ -1,4 +1,4 @@
-package service_test
+package control
 
 import (
 	"context"
@@ -11,13 +11,13 @@ import (
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
-	"github.com/gfx-labs/jobshop/pkg/conversation/service"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func journalLine(seq int64, text string) string {
@@ -38,17 +38,17 @@ func TestSubscriptionReplayTailAndRedact(t *testing.T) {
 	testutil.WriteText(t, filepath.Join(dir, host.JournalFile), b.String())
 
 	var got []rpc.SessionEvent
-	sub := service.Subscription{
-		Dir:    dir,
-		Clock:  clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
-		Redact: func(s string) string { return strings.ReplaceAll(s, "SECRET", "[redacted]") },
-		Send: func(ev rpc.SessionEvent) error {
+	sub := sessionSubscription{
+		dir:    dir,
+		clock:  clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
+		redact: func(s string) string { return strings.ReplaceAll(s, "SECRET", "[redacted]") },
+		send: func(ev rpc.SessionEvent) error {
 			got = append(got, ev)
 			return nil
 		},
 	}
 	closed := domain.Ticket{ID: "s1", Status: domain.StatusClosed, Resolution: "done"}
-	res, err := sub.Run(t.Context(), closed, rpc.SessionSubscribeParams{ID: "s1", Tail: 2})
+	res, err := sub.run(t.Context(), closed, rpc.SessionSubscribeParams{ID: "s1", Tail: 2})
 	require.NoError(t, err)
 	assert.True(t, res.Closed)
 	assert.Equal(t, "done", res.Resolution)
@@ -75,16 +75,16 @@ func TestSubscriptionFollowsAppendsAndClose(t *testing.T) {
 	cur := domain.Ticket{ID: "s1", Status: domain.StatusOpen}
 	changes := make(chan rpc.Event, 4)
 	sent := make(chan rpc.SessionEvent, 8)
-	sub := service.Subscription{
-		Dir:     dir,
-		Clock:   clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
-		Changes: changes,
-		Get: func(context.Context, string) (domain.Ticket, error) {
+	sub := sessionSubscription{
+		dir:     dir,
+		clock:   clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
+		changes: changes,
+		get: func(context.Context, string) (domain.Ticket, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			return cur, nil
 		},
-		Send: func(ev rpc.SessionEvent) error {
+		send: func(ev rpc.SessionEvent) error {
 			sent <- ev
 			return nil
 		},
@@ -96,7 +96,7 @@ func TestSubscriptionFollowsAppendsAndClose(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := sub.Run(t.Context(), cur, rpc.SessionSubscribeParams{ID: "s1"})
+		res, err := sub.run(t.Context(), cur, rpc.SessionSubscribeParams{ID: "s1"})
 		done <- outcome{res, err}
 	}()
 
@@ -106,7 +106,7 @@ func TestSubscriptionFollowsAppendsAndClose(t *testing.T) {
 	assert.Equal(t, int64(1), ev.Seq)
 	assert.Equal(t, "first", ev.Text)
 
-	// Append frame 2 while open: watcher wakes Run.
+	// Append frame 2 while open: watcher wakes run.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = f.WriteString(journalLine(2, "second"))
@@ -117,7 +117,7 @@ func TestSubscriptionFollowsAppendsAndClose(t *testing.T) {
 	assert.Equal(t, int64(2), ev.Seq)
 	assert.Equal(t, "second", ev.Text)
 
-	// Close the ticket and signal Changes: Run sends closed state and returns.
+	// Close the ticket and signal changes: run sends closed state and returns.
 	mu.Lock()
 	cur.Status, cur.Resolution = domain.StatusClosed, "done"
 	mu.Unlock()
@@ -138,13 +138,13 @@ func TestSubscriptionLaggedReturnsError(t *testing.T) {
 	t.Parallel()
 	lagged := make(chan struct{})
 	close(lagged)
-	sub := service.Subscription{
-		Dir:     t.TempDir(),
-		Clock:   clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
-		Changes: make(chan rpc.Event),
-		Lagged:  lagged,
-		Send:    func(rpc.SessionEvent) error { return nil },
+	sub := sessionSubscription{
+		dir:     t.TempDir(),
+		clock:   clock.NewFake(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
+		changes: make(chan rpc.Event),
+		lagged:  lagged,
+		send:    func(rpc.SessionEvent) error { return nil },
 	}
-	_, err := sub.Run(t.Context(), domain.Ticket{ID: "s1", Status: domain.StatusOpen}, rpc.SessionSubscribeParams{ID: "s1"})
+	_, err := sub.run(t.Context(), domain.Ticket{ID: "s1", Status: domain.StatusOpen}, rpc.SessionSubscribeParams{ID: "s1"})
 	require.ErrorContains(t, err, "lagged")
 }

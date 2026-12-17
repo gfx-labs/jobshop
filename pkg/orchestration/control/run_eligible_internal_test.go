@@ -1,26 +1,27 @@
-package runservice_test
+package control
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/runservice"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // gateLinear serves ENG-5 for GetContext and IssueTitle with a configurable
@@ -84,20 +85,18 @@ func (f *gateLinear) counts() (reads, titles int) {
 	return f.reads, f.titles
 }
 
-func newLinearRunHarness(t *testing.T) (*runservice.Live, store.Store, *config.Config, *gateLinear) {
+func linearRunController(t *testing.T) (*Controller, *gateLinear) {
 	t.Helper()
-	svc, st, _ := newRunService(t)
+	c, _, _ := scanController(t)
 	fl := &gateLinear{}
 	srv := fl.serve(t)
-	svc.LinearClient = func(*config.Config, string) (*linear.Client, error) {
-		return linear.New(srv.URL, apicall.Static("lin_api_x")), nil
-	}
-	svc.PollerContext = func(ctx context.Context) context.Context { return ctx }
-	svc.RunWaits = func(context.Context, []domain.Ticket) ([]domain.ResourceWait, error) { return nil, nil }
 	cfg := &config.Config{
 		DefaultProject: "js",
 		Projects:       map[string]config.Project{"js": {}},
 		Pools:          map[string]config.Pool{"dev": {Project: "js"}},
+		Identities: map[string]config.Identity{
+			"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}, APIURL: srv.URL},
+		},
 		Workflows: map[string]config.Workflow{"lw": {
 			Vars: []string{"issue"}, Issue: "issue", Repo: "acme/app", Tracker: config.TrackerLinear, LinearWorkspace: "acme",
 			Steps: []config.Step{{ID: "implement", Pool: "dev", Title: "Implement {{.issue}}", Prompt: "do {{.issue}}"}},
@@ -106,18 +105,14 @@ func newLinearRunHarness(t *testing.T) (*runservice.Live, store.Store, *config.C
 			{Signal: config.SignalLinearIssueNoRun, Team: "ENG", SkipLabels: "Blocked, tracking"},
 		}}}},
 	}
-	live := &runservice.Live{
-		Service: svc,
-		Config:  func() *config.Config { return cfg },
-	}
-	return live, st, cfg, fl
+	installConfig(t, c, cfg)
+	c.clients.linear = map[string]*linear.Client{"lin": linear.New(srv.URL, apicall.Static("lin_api_x"))}
+	return c, fl
 }
 
-func runCount(t *testing.T, st store.Store) int {
+func runCount(t *testing.T, c *Controller) int {
 	t.Helper()
-	rs, err := st.List(t.Context(), store.Filter{Kind: domain.KindRun})
-	require.NoError(t, err)
-	return len(rs)
+	return len(mustList(t, c, store.Filter{Kind: domain.KindRun}))
 }
 
 // TestRunStartEligibleGate (JOB-69): run start of a Linear workflow runs
@@ -126,11 +121,11 @@ func runCount(t *testing.T, st store.Store) int {
 // the key returns the open run without reading Linear again.
 func TestRunStartEligibleGate(t *testing.T) {
 	t.Parallel()
-	live, st, _, fl := newLinearRunHarness(t)
+	c, fl := linearRunController(t)
 	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
+	admin := scope{admin: true, actor: "admin", project: "js"}
 	start := func(force bool) (rpc.RunResult, error) {
-		res, err := live.Start(ctx, admin, rpc.RunStartParams{
+		res, err := c.runStart(ctx, admin, rpc.RunStartParams{
 			Workflow: "lw", Vars: map[string]string{"issue": "ENG-5"}, Key: "linear-ENG-5", Force: force,
 		})
 		if err != nil {
@@ -144,19 +139,19 @@ func TestRunStartEligibleGate(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	assert.Contains(t, err.Error(), "blocked by ENG-4")
 	assert.Contains(t, err.Error(), "--force")
-	assert.Zero(t, runCount(t, st))
+	assert.Zero(t, runCount(t, c))
 
 	fl.set(false, "tracking")
 	_, err = start(false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "label tracking is skipped")
-	assert.Zero(t, runCount(t, st))
+	assert.Zero(t, runCount(t, c))
 
 	fl.set(true)
 	first, err := start(true)
 	require.NoError(t, err)
 	assert.False(t, first.Existing)
-	assert.Equal(t, 1, runCount(t, st))
+	assert.Equal(t, 1, runCount(t, c))
 
 	reads, titles := fl.counts()
 	again, err := start(false)
@@ -169,7 +164,7 @@ func TestRunStartEligibleGate(t *testing.T) {
 
 	// Eligible: starts without --force.
 	fl.set(false)
-	_, err = live.Cancel(ctx, runservice.Caller{Whoami: admin}, rpc.RunCancelParams{ID: first.Run.ID})
+	_, err = c.runCancel(ctx, admin, rpc.RunCancelParams{ID: first.Run.ID})
 	require.NoError(t, err)
 	third, err := start(false)
 	require.NoError(t, err)
@@ -182,23 +177,23 @@ func TestRunStartEligibleGate(t *testing.T) {
 // run without another read.
 func TestRunTitleLinear(t *testing.T) {
 	t.Parallel()
-	live, st, cfg, fl := newLinearRunHarness(t)
+	c, fl := linearRunController(t)
 	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
+	admin := scope{admin: true, actor: "admin", project: "js"}
 	p := rpc.RunStartParams{Workflow: "lw", Vars: map[string]string{"issue": "ENG-5"}, Key: "ENG-5", Force: true}
 
-	res, err := live.StartRun(ctx, cfg, admin, p, nil)
+	res, err := c.startRun(ctx, c.config(), admin, p, nil)
 	require.NoError(t, err)
 	first := res.(rpc.RunResult)
 	assert.False(t, first.Existing)
-	assert.Equal(t, 1, runCount(t, st))
+	assert.Equal(t, 1, runCount(t, c))
 	reads, titles := fl.counts()
 	assert.Zero(t, reads)
 	assert.Equal(t, 1, titles, "the run title is read")
 	assert.Equal(t, "Fix login", first.Run.Title, "the run is titled with the issue's title")
 	assert.Equal(t, "ENG-5", domain.MetaString(first.Run.Meta, "linear", "issue"), "the reference stays in meta")
 
-	res, err = live.StartRun(ctx, cfg, admin, p, nil)
+	res, err = c.startRun(ctx, c.config(), admin, p, nil)
 	require.NoError(t, err)
 	again := res.(rpc.RunResult)
 	assert.True(t, again.Existing)
@@ -234,35 +229,35 @@ func (g *titleGitHub) count(path string) int {
 	return g.reads[path]
 }
 
-func newTitleHarness(t *testing.T) (*runservice.Service, store.Store, *config.Config, *titleGitHub) {
+func titleController(t *testing.T) (*Controller, *titleGitHub) {
 	t.Helper()
-	svc, st, _ := newRunService(t)
+	c, _, _ := scanController(t)
 	gh := &titleGitHub{reads: map[string]int{}}
 	srv := httptest.NewServer(gh)
 	t.Cleanup(srv.Close)
-	svc.GitHubForRepo = func(*config.Config, string, string) (*github.Client, error) {
-		return github.New(srv.URL, apicall.Static("ghp_x")), nil
-	}
-	svc.PollerContext = func(ctx context.Context) context.Context { return ctx }
-	svc.RunWaits = func(context.Context, []domain.Ticket) ([]domain.ResourceWait, error) { return nil, nil }
 	step := []config.Step{{ID: "work", Pool: "dev", Title: "Work", Prompt: "do it"}}
 	cfg := &config.Config{
 		DefaultProject: "js",
 		Projects:       map[string]config.Project{"js": {}},
 		Pools:          map[string]config.Pool{"dev": {Project: "js"}},
+		Identities: map[string]config.Identity{
+			"gh": {Kind: config.IdentityGitHubToken, Repos: []string{"acme/app"}, APIURL: srv.URL},
+		},
 		Workflows: map[string]config.Workflow{
 			"pw":    {Vars: []string{"issue"}, Issue: "issue", Repo: "acme/app", Steps: step},
 			"rv":    {Vars: []string{"pr"}, PR: "pr", Repo: "acme/app", Steps: step},
 			"plain": {Steps: step},
 		},
 	}
-	return svc, st, cfg, gh
+	installConfig(t, c, cfg)
+	c.clients.github = map[string]*github.Client{"gh": github.New(srv.URL, apicall.Static("ghp_x"))}
+	return c, gh
 }
 
-func startTitled(t *testing.T, svc *runservice.Service, cfg *config.Config, p rpc.RunStartParams) domain.Ticket {
+func startTitled(t *testing.T, c *Controller, p rpc.RunStartParams) domain.Ticket {
 	t.Helper()
-	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
-	res, err := svc.StartRun(t.Context(), cfg, admin, p, nil)
+	admin := scope{admin: true, actor: "admin", project: "js"}
+	res, err := c.startRun(t.Context(), c.config(), admin, p, nil)
 	require.NoError(t, err)
 	return res.(rpc.RunResult).Run
 }
@@ -279,9 +274,9 @@ func metaNumber(t *testing.T, r domain.Ticket, key string) float64 {
 // the source's own title, one line; the key and meta are unchanged.
 func TestRunTitle(t *testing.T) {
 	t.Parallel()
-	svc, _, cfg, gh := newTitleHarness(t)
+	c, gh := titleController(t)
 
-	r := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "issue-7"})
+	r := startTitled(t, c, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "issue-7"})
 	assert.Equal(t, "Add a thing", r.Title)
 	assert.Equal(t, 7, int(metaNumber(t, r, "issue")))
 	f, err := domain.DecodeFields[domain.RunFields](r)
@@ -289,18 +284,18 @@ func TestRunTitle(t *testing.T) {
 	assert.Equal(t, "issue-7", f.Key, "the dedup key does not depend on the title")
 
 	// The open run for the key is returned without another read.
-	again := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "issue-7"})
+	again := startTitled(t, c, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "issue-7"})
 	assert.Equal(t, r.ID, again.ID)
 	assert.Equal(t, 1, gh.count("/repos/acme/app/issues/7"))
 
-	pr := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "rv", Vars: map[string]string{"pr": "#12"}, Key: "pr-12"})
+	pr := startTitled(t, c, rpc.RunStartParams{Workflow: "rv", Vars: map[string]string{"pr": "#12"}, Key: "pr-12"})
 	assert.Equal(t, "fix: the thing", pr.Title)
 
-	named := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "other", Title: "  Chosen  title "})
+	named := startTitled(t, c, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "other", Title: "  Chosen  title "})
 	assert.Equal(t, "Chosen title", named.Title, "an explicit title wins and is not read")
 	assert.Equal(t, 1, gh.count("/repos/acme/app/issues/7"))
 
-	plain := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "plain", Key: "k"})
+	plain := startTitled(t, c, rpc.RunStartParams{Workflow: "plain", Key: "k"})
 	assert.Equal(t, "Run plain k", plain.Title, "no source: the default title")
 }
 
@@ -308,11 +303,11 @@ func TestRunTitle(t *testing.T) {
 // source.
 func TestRunTitleFallback(t *testing.T) {
 	t.Parallel()
-	svc, _, cfg, gh := newTitleHarness(t)
-	r := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "99"}, Key: "issue-99"})
+	c, gh := titleController(t)
+	r := startTitled(t, c, rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "99"}, Key: "issue-99"})
 	assert.Equal(t, "Issue acme/app#99", r.Title)
 	assert.Equal(t, 1, gh.count("/repos/acme/app/issues/99"))
-	pr := startTitled(t, svc, cfg, rpc.RunStartParams{Workflow: "rv", Vars: map[string]string{"pr": "98"}, Key: "pr-98"})
+	pr := startTitled(t, c, rpc.RunStartParams{Workflow: "rv", Vars: map[string]string{"pr": "98"}, Key: "pr-98"})
 	assert.Equal(t, "PR acme/app#98", pr.Title)
 }
 
@@ -320,20 +315,21 @@ func TestRunTitleFallback(t *testing.T) {
 // with the read noted, and the replay with its result starts the run.
 func TestRunTitleOffTick(t *testing.T) {
 	t.Parallel()
-	svc, st, cfg, gh := newTitleHarness(t)
+	c, gh := titleController(t)
 	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
+	cfg := c.config()
+	admin := scope{admin: true, actor: "admin", project: "js"}
 	p := rpc.RunStartParams{Workflow: "pw", Vars: map[string]string{"issue": "7"}, Key: "issue-7"}
 
 	cp := &triggers.Pass{}
-	_, err := svc.StartRun(triggers.WithPass(ctx, cp), cfg, admin, p, nil)
+	_, err := c.startRun(triggers.WithPass(ctx, cp), cfg, admin, p, nil)
 	require.ErrorIs(t, err, triggers.ErrCheckPending)
 	require.Len(t, cp.Need, 1)
 	assert.Zero(t, gh.count("/repos/acme/app/issues/7"), "nothing is read inside the pass")
-	assert.Zero(t, runCount(t, st))
+	assert.Zero(t, runCount(t, c))
 
 	results := triggers.New(nil).RunChecks(ctx, cp.Need)
-	res, err := svc.StartRun(triggers.WithPass(ctx, &triggers.Pass{Results: results}), cfg, admin, p, nil)
+	res, err := c.startRun(triggers.WithPass(ctx, &triggers.Pass{Results: results}), cfg, admin, p, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "Add a thing", res.(rpc.RunResult).Run.Title)
 }
@@ -342,9 +338,10 @@ func TestRunTitleOffTick(t *testing.T) {
 // (triage), and the key stays scan:<signal>:<subject>.
 func TestFindingTitle(t *testing.T) {
 	t.Parallel()
-	svc, _, cfg, _ := newTitleHarness(t)
+	c, _ := titleController(t)
 	ctx := t.Context()
-	admin := rpc.Whoami{Admin: true, Actor: "admin", Project: "js"}
+	cfg := c.config()
+	admin := scope{admin: true, actor: "admin", project: "js"}
 	tr := config.Trigger{
 		When: config.TriggerWhen{Scan: []config.ScanSignal{{Signal: config.SignalIssueNoRun, Repo: "acme/app"}, {Signal: config.SignalNeedsHuman}}},
 		Run:  &config.TriggerRun{Workflow: "plain"},
@@ -352,10 +349,10 @@ func TestFindingTitle(t *testing.T) {
 	fire := func(s triggers.Finding) domain.Ticket {
 		t.Helper()
 		p, meta, err := triggers.PlanFinding(cfg, "scan", tr, s, func(wf, key string) (string, error) {
-			return svc.FindingTitle(ctx, cfg, tr, s, wf, key)
+			return c.findingTitle(ctx, cfg, tr, s, wf, key)
 		})
 		require.NoError(t, err)
-		res, err := svc.StartRun(ctx, cfg, admin, p, map[string]any{triggers.Pack: meta})
+		res, err := c.startRun(ctx, cfg, admin, p, map[string]any{triggers.Pack: meta})
 		require.NoError(t, err)
 		return res.(rpc.RunResult).Run
 	}
@@ -366,4 +363,86 @@ func TestFindingTitle(t *testing.T) {
 
 	stuck := fire(triggers.Finding{Signal: config.SignalNeedsHuman, Subject: "js-1", Detail: "stuck"})
 	assert.Equal(t, "Run plain scan:needs_human:js-1", stuck.Title, "stuck work keeps its descriptive title")
+}
+
+func TestCloseDerivedStaleSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, _, _ := scanController(t)
+	esc := devTask(t, c, "escalation")
+	stale := esc
+	mustClaim(t, c, esc.ID, "human-1")
+
+	c.closeDerived(ctx, stale, resolutionSuperseded, "run r resumed", false)
+	assert.Equal(t, domain.StatusInProgress, mustGet(t, c, esc.ID).Status)
+	comments := mustComments(t, c, esc.ID)
+	require.Len(t, comments, 1)
+	assert.Equal(t, "run r resumed. Left open because human-1 holds it; close it when done.", comments[0].Body)
+
+	c.closeDerived(ctx, stale, resolutionSuperseded, "run r resumed", true)
+	assert.Equal(t, domain.StatusClosed, mustGet(t, c, esc.ID).Status)
+}
+
+func TestSweepRunsReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, _, _ := scanController(t)
+	rc := &storetest.CallCounter{Store: c.store}
+	c.store = rc
+	cfg := &config.Config{
+		DefaultProject: "js",
+		Projects:       map[string]config.Project{"js": {}},
+		Pools:          map[string]config.Pool{"dev": {Project: "js"}},
+		Workflows: map[string]config.Workflow{"w": {
+			Vars: []string{"n"},
+			Steps: []config.Step{
+				{ID: "a", Pool: "dev", Title: "A {{.n}}", Prompt: "a"},
+				{ID: "b", Pool: "dev", Title: "B {{.n}}", Prompt: "b", Needs: []string{"a"}},
+			},
+		}},
+	}
+	admin := scope{admin: true, actor: "admin", project: "js"}
+	for i := range 33 {
+		_, err := c.startRun(ctx, cfg, admin, rpc.RunStartParams{
+			Project: "js", Workflow: "w", Vars: map[string]string{"n": strconv.Itoa(i)}, Key: "k" + strconv.Itoa(i),
+		}, nil)
+		require.NoError(t, err)
+	}
+	rc.Reset()
+	c.sweepRuns(ctx, cfg)
+	assert.Equal(t, 2, rc.Children, "33 runs use two bounded child snapshots")
+	assert.Zero(t, rc.Gets, "idle runs do not need to be re-read")
+}
+
+func TestSweepRunsRepairsMissedCompletion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c, _, _ := scanController(t)
+	cfg := &config.Config{
+		DefaultProject: "js",
+		Projects:       map[string]config.Project{"js": {}},
+		Pools:          map[string]config.Pool{"dev": {Project: "js"}},
+		Workflows:      map[string]config.Workflow{"w": {Steps: []config.Step{{ID: "a", Pool: "dev", Title: "A", Prompt: "a"}}}},
+	}
+	admin := scope{admin: true, actor: "admin", project: "js"}
+	for _, key := range []string{"ready", "idle"} {
+		_, err := c.startRun(ctx, cfg, admin, rpc.RunStartParams{Project: "js", Workflow: "w", Key: key}, nil)
+		require.NoError(t, err)
+	}
+	ready, err := store.FindOne(ctx, c.store, store.Filter{Kind: domain.KindRun, Key: "ready"})
+	require.NoError(t, err)
+	idle, err := store.FindOne(ctx, c.store, store.Filter{Kind: domain.KindRun, Key: "idle"})
+	require.NoError(t, err)
+	steps := mustChildren(t, c, ready.ID)
+	require.Len(t, steps, 1)
+	mustClose(t, c, "admin", steps[0].ID, "done")
+
+	c.sweepRuns(ctx, cfg)
+	ready = mustGet(t, c, ready.ID)
+	assert.Equal(t, domain.StatusClosed, ready.Status)
+	assert.Equal(t, "done", ready.Resolution)
+	assert.Equal(t, domain.StatusOpen, mustGet(t, c, idle.ID).Status)
+	f, err := domain.DecodeFields[domain.RunFields](ready)
+	require.NoError(t, err)
+	assert.Equal(t, domain.RunDone, f.State)
 }

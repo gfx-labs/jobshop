@@ -52,7 +52,7 @@ func TestPoolPauseNamesSpawnError(t *testing.T) {
 	assert.Contains(t, found[0].Detail, "fix: install nftables")
 	assert.NotContains(t, found[0].Detail, "sandbox.bwrap", "passing checks are left out")
 
-	items, err := c.conversations().AttentionItems(t.Context(), c.config())
+	items, err := c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	var pool []rpc.AttentionItem
 	for _, it := range items {
@@ -66,7 +66,7 @@ func TestPoolPauseNamesSpawnError(t *testing.T) {
 	assert.Contains(t, pool[0].Summary, spawnErr)
 
 	c.sched.Unquarantine("dev")
-	items, err = c.conversations().AttentionItems(t.Context(), c.config())
+	items, err = c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	for _, it := range items {
 		assert.NotEqual(t, rpc.AttentionPool, it.Kind)

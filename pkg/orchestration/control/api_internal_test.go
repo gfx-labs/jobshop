@@ -49,7 +49,7 @@ func TestRPCSpecsMatchHandlerParams(t *testing.T) {
 
 func attentionKinds(t *testing.T, c *Controller) []string {
 	t.Helper()
-	items, err := c.conversations().AttentionItems(t.Context(), c.config())
+	items, err := c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	out := []string{}
 	for _, it := range items {
@@ -101,7 +101,7 @@ func TestAttention(t *testing.T) {
 	// as a pool, since the controller started (clock start).
 	assert.Equal(t, []string{"pool plan", "run " + bare.ID, "ticket " + esc.ID, "question " + q.ID, "decision " + prop.ID, "ticket " + poolEsc.ID}, got)
 
-	items, err := c.conversations().AttentionItems(t.Context(), c.config())
+	items, err := c.attentionItems(t.Context(), c.config())
 	require.NoError(t, err)
 	assert.Equal(t, "acme/widget", items[2].Repo)
 	assert.Equal(t, "#7", items[2].Ref)

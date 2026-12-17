@@ -1,4 +1,4 @@
-package runtime
+package control
 
 import (
 	"context"
@@ -18,32 +18,32 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 )
 
-// WatchState serializes config reloads, watches their inputs and tracks load
+// watchState serializes config reloads, watches their inputs and tracks load
 // failures for one controller. Its zero value is ready to use.
-type WatchState struct {
+type watchState struct {
 	reloadMu sync.Mutex
 
 	// Attention can read health during a reload, even from the reload itself.
 	mu      sync.Mutex
-	health  WatchHealth
+	health  watchHealth
 	swapped chan struct{}
 }
 
-// WatchHealth reports startup fallback (#227) and failed watch reloads (#533).
-type WatchHealth struct {
+// watchHealth reports startup fallback (#227) and failed watch reloads (#533).
+type watchHealth struct {
 	ConfigErr, WatchErr     string
 	ConfigErrAt, WatchErrAt time.Time
 }
 
 // Health returns the latest startup and watcher errors together.
-func (s *WatchState) Health() WatchHealth {
+func (s *watchState) Health() watchHealth {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.health
 }
 
 // ServingLastGood records the pack error the controller started past.
-func (s *WatchState) ServingLastGood(err error, at time.Time) {
+func (s *watchState) ServingLastGood(err error, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.health.ConfigErr, s.health.ConfigErrAt = err.Error(), at
@@ -51,7 +51,7 @@ func (s *WatchState) ServingLastGood(err error, at time.Time) {
 
 // Reload serializes the read and all its effects so the last file read wins.
 // Manual failures leave any prior watch failure in place.
-func (s *WatchState) Reload(by string, now func() time.Time, apply func() error) (err error) {
+func (s *watchState) Reload(by string, now func() time.Time, apply func() error) (err error) {
 	defer func() {
 		if err == nil {
 			s.notify()
@@ -70,13 +70,13 @@ func (s *WatchState) Reload(by string, now func() time.Time, apply func() error)
 }
 
 // Accepted clears both failures before the controller publishes the change.
-func (s *WatchState) Accepted() {
+func (s *watchState) Accepted() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.health.ConfigErr, s.health.WatchErr = "", ""
 }
 
-func (s *WatchState) notify() {
+func (s *watchState) notify() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Only one resync is needed per burst. The channel is nil before Watch.
@@ -86,9 +86,9 @@ func (s *WatchState) notify() {
 	}
 }
 
-// Watcher debounces changes to jobshop.yaml, includes and pack files on
+// configWatcher debounces changes to jobshop.yaml, includes and pack files on
 // the controller clock when reload.watch is on (#533).
-type Watcher struct {
+type configWatcher struct {
 	current func() *config.Config
 	log     *slog.Logger
 	clock   clock.Clock
@@ -101,19 +101,19 @@ type Watcher struct {
 }
 
 // Watch installs the initial watches. Run Changes once on the returned watcher.
-func (s *WatchState) Watch(log *slog.Logger, clk clock.Clock, current func() *config.Config) *Watcher {
+func (s *watchState) Watch(log *slog.Logger, clk clock.Clock, current func() *config.Config) *configWatcher {
 	swapped := make(chan struct{}, 1)
 	s.mu.Lock()
 	s.swapped = swapped
 	s.mu.Unlock()
-	cw := &Watcher{current: current, log: log, clock: clk, swapped: swapped, watched: map[string]bool{}}
+	cw := &configWatcher{current: current, log: log, clock: clk, swapped: swapped, watched: map[string]bool{}}
 	cw.Sync()
 	return cw
 }
 
 // Sync starts, stops or updates the fsnotify watches to match the active
 // config.
-func (cw *Watcher) Sync() {
+func (cw *configWatcher) Sync() {
 	cfg := cw.current()
 	if !cfg.Reload.Watch {
 		cw.close()
@@ -162,7 +162,7 @@ func (cw *Watcher) Sync() {
 	}
 }
 
-func (cw *Watcher) close() {
+func (cw *configWatcher) close() {
 	if cw.w != nil {
 		_ = cw.w.Close()
 		cw.w = nil
@@ -172,7 +172,7 @@ func (cw *Watcher) close() {
 }
 
 // relevant reports whether a change at p is in the watch set.
-func (cw *Watcher) relevant(p string) bool {
+func (cw *configWatcher) relevant(p string) bool {
 	if pack.IgnoredChange(p) {
 		return false
 	}
@@ -190,7 +190,7 @@ func (cw *Watcher) relevant(p string) bool {
 
 // Changes yields debounced edits until ctx ends. Call Sync after reloading
 // each batch, since the new config may add or drop packs.
-func (cw *Watcher) Changes(ctx context.Context) iter.Seq[[]string] {
+func (cw *configWatcher) Changes(ctx context.Context) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		defer cw.close()
 		for {
@@ -227,7 +227,7 @@ func (cw *Watcher) Changes(ctx context.Context) iter.Seq[[]string] {
 }
 
 // event records a change and restarts the debounce.
-func (cw *Watcher) event(ev fsnotify.Event) {
+func (cw *configWatcher) event(ev fsnotify.Event) {
 	if ev.Op == fsnotify.Chmod || !cw.relevant(ev.Name) {
 		return
 	}

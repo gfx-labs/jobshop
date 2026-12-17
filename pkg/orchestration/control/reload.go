@@ -1,4 +1,4 @@
-package runtime
+package control
 
 import (
 	"context"
@@ -14,33 +14,24 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// Snapshot is one immutable configuration, including its validated lease and
-// pinned hook programs. Publish them together so readers cannot mix versions.
-type Snapshot struct {
-	*hooks.Runtime
-	Lease time.Duration
-}
-
-// Prepare validates the lease and verifies accepted hook manifests before
+// prepareConfig validates the lease and verifies accepted hook manifests before
 // the controller opens a store or changes its resource caps.
-func Prepare(cfg *config.Config, root config.Root) (Snapshot, error) {
+func prepareConfig(cfg *config.Config, root config.Root) (*liveConfig, error) {
 	lease := DefaultLease
 	if cfg.Lease != "" {
 		var err error
 		if lease, err = time.ParseDuration(string(cfg.Lease)); err != nil || lease <= 0 {
-			return Snapshot{}, fmt.Errorf("%s: lease %q: must be a positive duration", config.FileName, cfg.Lease)
+			return nil, fmt.Errorf("%s: lease %q: must be a positive duration", config.FileName, cfg.Lease)
 		}
 	}
 	programs, err := hooks.LoadPrograms(context.Background(), cfg, root)
 	if err != nil {
-		return Snapshot{}, err
+		return nil, err
 	}
 	snapshot := *cfg
 	snapshot.HookDigests = map[string]string{}
@@ -48,7 +39,7 @@ func Prepare(cfg *config.Config, root config.Root) (Snapshot, error) {
 		snapshot.HookDigests[entry] = program.Digest()
 	}
 	if cfg.HookDigests != nil && !maps.Equal(cfg.HookDigests, snapshot.HookDigests) {
-		return Snapshot{}, fmt.Errorf("accepted hook manifest changed: restore the accepted callback selectors, source, roots, instance scope and grants before using last-good configuration")
+		return nil, fmt.Errorf("accepted hook manifest changed: restore the accepted callback selectors, source, roots, instance scope and grants before using last-good configuration")
 	}
 	snapshot.HookRunPins = map[string]string{}
 	for name, w := range cfg.Workflows {
@@ -56,28 +47,11 @@ func Prepare(cfg *config.Config, root config.Root) (Snapshot, error) {
 			snapshot.HookRunPins[name] = hooks.RunPin(programs, cfg, name)
 		}
 	}
-	return Snapshot{Runtime: &hooks.Runtime{Config: &snapshot, Programs: programs}, Lease: lease}, nil
+	rt := &hooks.Runtime{Config: &snapshot, Programs: programs}
+	return &liveConfig{cfg: rt.Config, lease: lease, hooks: rt.Programs, runtime: rt}, nil
 }
 
-// Reloader coordinates the config watcher, scheduler and controller writes.
-type Reloader struct {
-	Root          config.Root
-	Log           *slog.Logger
-	Now           func() time.Time
-	Watch         *WatchState
-	Scheduler     *scaleplan.Scheduler
-	Events        *eventstream.Hub
-	SetResources  func(context.Context, domain.ResourceConfig) error
-	Preflight     func(context.Context, *config.Config) map[string]string
-	Swap          func(Snapshot) *config.Config
-	ForgetTokens  func()
-	Escalate      func(context.Context, string, string)
-	Tune          func(config.Limits)
-	ReportOrphans Step
-	Trace         Tracing
-}
-
-// Reload re-reads jobshop.yaml and its packs and swaps them in. On any
+// reloadWith re-reads jobshop.yaml and its packs and swaps them in. On any
 // error the old config stays active. Pool limits apply to every
 // supervisor pass that starts after reload returns; a pass in flight
 // finishes on the config it started with (JOB-104). Prompts and turn
@@ -85,44 +59,43 @@ type Reloader struct {
 // next spawned host (adopted hosts go through the env refresh path).
 // Running sessions are not stopped. Telemetry settings need a restart.
 //
-// by tags the cause: "watch" for the config
-// watcher (#533), which also names the changed files. A failed watch
-// reload raises a config-invalid attention item; any good reload clears
-// it. ctx carries the caller's span (the config.reload RPC, the watcher):
-// lock waits, the config load, the resource write and each pool's
-// preflight are its children, so a slow reload names its slow part
-// (JOB-105).
+// by tags the cause: "watch" for the config watcher (#533), which also
+// names the changed files. A failed watch reload raises a config-invalid
+// attention item; any good reload clears it. ctx carries the caller's span
+// (the config.reload RPC, the watcher): lock waits, the config load, the
+// resource write and each pool's preflight are its children, so a slow
+// reload names its slow part (JOB-105).
 //
 // It does not wait for a pass in flight: each pass reads the config once
 // at its start (JOB-104). What a pass reads outside the config, pool
-// quarantines, changes under the scheduler lock, conservatively: a pool the new
-// config's preflight fails is quarantined before the swap, and old
+// quarantines, changes under the scheduler lock, conservatively: a pool
+// the new config's preflight fails is quarantined before the swap, and old
 // quarantines are cleared after it.
-func (c *Reloader) Reload(ctx context.Context, by string, files []string) (err error) {
+func (c *Controller) reloadWith(ctx context.Context, by string, files []string) (err error) {
 	// A client that gives up (the CLI deadline) must not cancel a reload
 	// half done: keep the span and the metrics, drop the cancellation.
 	ctx, span := telemetry.StartSpan(context.WithoutCancel(ctx), "config reload", attribute.String("jobshop.reload.by", by))
 	defer func() { telemetry.End(span, err) }()
 	start := time.Now()
-	return c.Watch.Reload(by, c.Now, func() error {
+	return c.configWatch.Reload(by, c.now, func() error {
 		return c.applyReload(ctx, by, files, start)
 	})
 }
 
-func (c *Reloader) applyReload(ctx context.Context, by string, files []string, start time.Time) error {
+func (c *Controller) applyReload(ctx context.Context, by string, files []string, start time.Time) error {
 	telemetry.RecordSlow(ctx, "wait reloadMu", start, telemetry.LockSpanThreshold, nil, telemetry.AttrLock.String("reloadMu"))
 	// Where a slow reload spent its time (JOB-102).
 	locked := time.Now()
 	_, loadSpan := telemetry.StartSpan(ctx, "config load")
-	cfg, err := config.Load(c.Root)
+	cfg, err := config.Load(c.root)
 	telemetry.End(loadSpan, err)
 	loaded := time.Now()
 	if err == nil {
-		var lc Snapshot
-		if lc, err = Prepare(cfg, c.Root); err == nil {
+		var lc *liveConfig
+		if lc, err = prepareConfig(cfg, c.root); err == nil {
 			// Caps first: a failed write keeps the old config and caps.
 			resCtx, resSpan := telemetry.StartSpan(ctx, "set resources")
-			err = c.SetResources(resCtx, domain.ResourceConfig{Caps: cfg.ResourceCaps(), Providers: cfg.ResourceProviders()})
+			err = c.store.SetResources(resCtx, domain.ResourceConfig{Caps: cfg.ResourceCaps(), Providers: cfg.ResourceProviders()})
 			telemetry.End(resSpan, err)
 		}
 		if err == nil {
@@ -130,50 +103,51 @@ func (c *Reloader) applyReload(ctx context.Context, by string, files []string, s
 			// again now, not at its next spawn (#728). Checked on the new
 			// config before the swap, so no pass sees the pool open.
 			preflight := time.Now()
-			failed := c.Preflight(ctx, cfg)
+			failed := c.preflightFailures(ctx, cfg)
 			preflightTook := time.Since(preflight)
 			already := map[string]bool{}
 			for pool, reason := range failed {
-				already[pool] = c.Scheduler.Quarantine(pool, reason)
+				already[pool] = c.sched.Quarantine(pool, reason)
 			}
-			old := c.Swap(lc)
+			c.hookEngine().Remember(lc.runtime)
+			old := c.live.Swap(lc).cfg
 			if !reflect.DeepEqual(old.Telemetry, cfg.Telemetry) {
-				c.Log.WarnContext(ctx, "config reload: telemetry changes need a controller restart")
+				c.log.WarnContext(ctx, "config reload: telemetry changes need a controller restart")
 			}
 			if !reflect.DeepEqual(old.Identities, cfg.Identities) {
 				// A rotated key or moved installation must not serve old tokens.
-				c.ForgetTokens()
+				c.minter.Forget()
 			}
 			// The fix for a permanent spawn error is a config change.
-			if cleared := c.Scheduler.ClearExcept(failed); len(cleared) > 0 {
-				c.Log.InfoContext(ctx, "config reload: pools unquarantined", "pools", cleared)
+			if cleared := c.sched.ClearExcept(failed); len(cleared) > 0 {
+				c.log.InfoContext(ctx, "config reload: pools unquarantined", "pools", cleared)
 			}
 			for _, pool := range slices.Sorted(maps.Keys(failed)) {
 				if !already[pool] {
-					c.Log.WarnContext(ctx, "pool quarantined: permanent spawn error", "pool", pool, "err", failed[pool])
+					c.log.WarnContext(ctx, "pool quarantined: permanent spawn error", "pool", pool, "err", failed[pool])
 				}
-				c.Escalate(ctx, pool, failed[pool])
+				c.ensurePoolEscalation(ctx, pool, failed[pool])
 			}
 			// New weights and cap take effect now; hosts moved on first use.
-			c.Tune(cfg.Limits)
+			c.cgroups.Tune(cfg.Limits)
 			msg := "config reloaded"
 			if by != "" {
 				msg += " (" + by + ")"
 			}
-			c.Log.InfoContext(ctx, msg, "files", files, "pools", len(cfg.Pools), "agents", len(cfg.Agents), "triggers", len(cfg.Triggers), "workflows", len(cfg.Workflows),
+			c.log.InfoContext(ctx, msg, "files", files, "pools", len(cfg.Pools), "agents", len(cfg.Agents), "triggers", len(cfg.Triggers), "workflows", len(cfg.Workflows),
 				"took", time.Since(start), "lock_wait", locked.Sub(start), "load", loaded.Sub(locked), "preflight", preflightTook)
-			saveLastGood(c.Root, c.Log, lc.Config)
-			c.Watch.Accepted()
+			saveLastGood(c.root, c.log, lc.cfg)
+			c.configWatch.Accepted()
 			// Desk reads desk.embeds from the config: tell its live streams.
-			if c.Events != nil {
-				c.Events.Publish([]rpc.Event{{Kind: rpc.EventKindState}})
+			if c.events != nil {
+				c.events.Publish([]rpc.Event{{Kind: rpc.EventKindState}})
 			}
 			// A removed pool orphans its queue; say so now, not next tick.
-			c.Trace.PassStep(ctx, cfg, "report_orphans", c.ReportOrphans)
+			c.passStep(ctx, cfg, "report_orphans", c.reportOrphans)
 			return nil
 		}
 	}
-	c.Log.ErrorContext(ctx, "config reload failed, keeping old config", "err", err, "by", by, "files", files)
+	c.log.ErrorContext(ctx, "config reload failed, keeping old config", "err", err, "by", by, "files", files)
 	return err
 }
 
@@ -188,8 +162,28 @@ func saveLastGood(root config.Root, log *slog.Logger, cfg *config.Config) {
 	}
 }
 
-// Show returns the resolved configuration with the public YAML keys.
-func Show(cfg *config.Config) (any, error) {
+func (c *Controller) reloadConfig(ctx context.Context, sc scope, _ struct{}) (any, error) {
+	if err := c.requireGrant(sc, "config-reload", "config reload"); err != nil {
+		return nil, err
+	}
+	if err := c.reloadWith(ctx, "", nil); err != nil {
+		return nil, err
+	}
+	cfg := c.config()
+	return rpc.ReloadResult{Pools: len(cfg.Pools), Agents: len(cfg.Agents), Triggers: len(cfg.Triggers), Workflows: len(cfg.Workflows)}, nil
+}
+
+// configShow returns the active config, not a fresh read of the file, so
+// it shows what the controller runs with after the last good reload.
+func (c *Controller) configShow(_ context.Context, sc scope, _ struct{}) (any, error) {
+	if err := c.requireGrant(sc, "config-show", "config show"); err != nil {
+		return nil, err
+	}
+	return showConfig(c.config())
+}
+
+// showConfig returns the resolved configuration with the public YAML keys.
+func showConfig(cfg *config.Config) (any, error) {
 	// Round trip through YAML so keys match jobshop.yaml, not Go names.
 	b, err := yaml.Marshal(cfg)
 	if err != nil {
