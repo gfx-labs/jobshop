@@ -136,6 +136,9 @@ func CleanBasePath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
+	if strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/\\") {
+		return ""
+	}
 	if !strings.HasSuffix(p, "/") {
 		p += "/"
 	}

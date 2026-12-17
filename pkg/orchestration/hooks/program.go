@@ -3,6 +3,9 @@ package hooks
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,7 +164,7 @@ func hookManifestDigest(cfg *config.Config, root config.Root, entry, dir, module
 		if err != nil {
 			return "", err
 		}
-		credentials[name] = hookKey(string(data))
+		credentials[name] = secretDigest(data)
 	}
 	manifest := struct {
 		Version           int
@@ -179,7 +182,7 @@ func hookManifestDigest(cfg *config.Config, root config.Root, entry, dir, module
 		Jev               config.Jev
 		Credentials       map[string]string
 		JevKey            string
-	}{1, rootDir, assetDir, resolvedRoot, resolvedAsset, entry, modules, owners, append([]pack.Instance{}, cfg.Instances...), pools, workflows, cfg.Automation, cfg.Jev, credentials, hookKey(options.Jev.APIKey)}
+	}{1, rootDir, assetDir, resolvedRoot, resolvedAsset, entry, modules, owners, append([]pack.Instance{}, cfg.Instances...), pools, workflows, cfg.Automation, cfg.Jev, credentials, secretDigest([]byte(options.Jev.APIKey))}
 	if !surroundings {
 		manifest.Version, manifest.Owners, manifest.Instances, manifest.Pools, manifest.Workflows = 2, nil, nil, nil, nil
 	}
@@ -197,6 +200,14 @@ func hookManifestDigest(cfg *config.Config, root config.Root, entry, dir, module
 		return "", err
 	}
 	return hookKey(string(data)), nil
+}
+
+// secretDigest returns a domain-separated fingerprint of a secret for cache
+// invalidation without unkeyed hashing of credential material.
+func secretDigest(secret []byte) string {
+	m := hmac.New(sha256.New, secret)
+	_, _ = m.Write([]byte("jobshop-hook-manifest-v1"))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 // runPinPrefix marks a RunPin, whose run must carry its accepted reference scope.
