@@ -41,7 +41,8 @@ func (s *Sweeper) Running() bool { return s.running.Load() }
 // large journal takes seconds and the tick must not wait on it. Call it
 // from the tick only.
 func (s *Sweeper) Maybe(ctx context.Context, now time.Time, cfg config.JournalCompress, goFn func(func())) {
-	if cfg.AfterDuration() <= 0 {
+	after := cfg.After.Or(0)
+	if after <= 0 {
 		return
 	}
 	if !s.at.IsZero() && now.Sub(s.at) < CompressEvery {
@@ -51,7 +52,7 @@ func (s *Sweeper) Maybe(ctx context.Context, now time.Time, cfg config.JournalCo
 		return
 	}
 	s.at = now
-	cutoff := now.Add(-cfg.AfterDuration())
+	cutoff := now.Add(-after)
 	goFn(func() {
 		defer s.running.Store(false)
 		if _, err := Compress(ctx, s.Store, s.SessionDir, cutoff, cfg.Level, s.Log); err != nil && ctx.Err() == nil && s.Log != nil {

@@ -140,7 +140,7 @@ func (c *Housekeeping) pruneInbox(ctx context.Context, cfg *config.Config) {
 	if !c.Schedule.InboxDue(now) {
 		return
 	}
-	n, err := c.PruneInbox(ctx, now.Add(-cfg.Ingest.RetentionDuration()))
+	n, err := c.PruneInbox(ctx, now.Add(-cfg.Ingest.Retention.Or(config.DefaultInboxRetention)))
 	LogPrune(ctx, c.Log, "inbox prune", "inbox pruned", "items", n, err)
 }
 
@@ -152,7 +152,7 @@ func (c *Housekeeping) pruneWriteKeys(ctx context.Context, cfg *config.Config) {
 	if !c.Schedule.WriteKeysDue(now) {
 		return
 	}
-	n, err := c.PruneWriteKeys(ctx, now.Add(-cfg.WriteKeys.RetentionDuration()))
+	n, err := c.PruneWriteKeys(ctx, now.Add(-cfg.WriteKeys.Retention.Or(config.DefaultWriteKeyRetention)))
 	LogPrune(ctx, c.Log, "write key prune", "write keys pruned", "keys", n, err)
 }
 

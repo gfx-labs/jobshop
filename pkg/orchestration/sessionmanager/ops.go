@@ -157,7 +157,7 @@ func (c *Manager) Configure(ctx context.Context, actor string, p rpc.SessionConf
 // of closed sessions whose host is dead and which closed more than
 // sessions.prune_after ago (#1324). It runs after ScanSessions.
 func (c *Manager) PruneSessions(ctx context.Context, cfg *config.Config) {
-	after := cfg.Sessions.PruneAfterDuration()
+	after := cfg.Sessions.PruneAfter.Or(0)
 	if after <= 0 {
 		return
 	}

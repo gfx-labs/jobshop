@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -20,8 +19,8 @@ type ticketCmd struct {
 	List    ticketListCmd    `cmd:"" help:"List tickets."`
 	Update  ticketUpdateCmd  `cmd:"" help:"Change a ticket."`
 	Close   closeCmd         `cmd:"" help:"Close a ticket."`
-	Reopen  ticketReopenCmd  `cmd:"" help:"Reopen a closed ticket (admin)."`
-	Undefer ticketUndeferCmd `cmd:"" help:"Clear a ticket's deferral so it is ready now (admin, or pool grant ticket-undefer in the session's project)."`
+	Reopen  ticketReopenCmd  `cmd:"" set:"id_help=Ticket id." help:"Reopen a closed ticket (admin)."`
+	Undefer ticketUndeferCmd `cmd:"" set:"id_help=Ticket id." help:"Clear a ticket's deferral so it is ready now (admin, or pool grant ticket-undefer in the session's project)."`
 	Upsert  ticketUpsertCmd  `cmd:"" help:"Create or update the open ticket with a key, or close it (admin). For outside tools that report a problem and clear it."`
 }
 
@@ -65,7 +64,7 @@ func readBody(s string) (string, error) {
 	if s != "-" {
 		return s, nil
 	}
-	b, err := io.ReadAll(os.Stdin)
+	b, err := readInputFile("-", os.Stdin)
 	return strings.TrimRight(string(b), "\n"), err
 }
 
@@ -88,9 +87,13 @@ func (c ticketCreateCmd) Run(g *Globals) error {
 	}, nil)
 }
 
+type optTicketID struct {
+	ID string `arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
+}
+
 type ticketShowCmd struct {
-	ID   string `arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
-	JSON bool   `help:"Accepted and ignored: the output is always JSON."`
+	optTicketID
+	JSON bool `help:"Accepted and ignored: the output is always JSON."`
 }
 
 func (c ticketShowCmd) Run(g *Globals) error {
@@ -104,28 +107,11 @@ func (c ticketTraceCmd) Run(g *Globals) error {
 }
 
 type ticketListCmd struct {
-	Project string `help:"Project."`
-	Kind    string `help:"Kind."`
-	Status  string `short:"s" enum:",open,in_progress,closed" default:"" help:"Status."`
-	Pool    string `help:"Pool."`
-	Holder  string `help:"Holder session id."`
-	Parent  string `help:"Parent ticket id."`
-	Label   string `short:"l" help:"Label."`
-	Report  string `help:"Last worker report state (progress, waiting, ready, blocked, failed, dropped)."`
-	Limit   int    `short:"n" help:"Max results (default 500)."`
-
-	Orphaned bool `help:"Only open, unclaimed tickets with no pool or a pool not in the config."`
-}
-
-func (c ticketListCmd) params() rpc.ListParams {
-	return rpc.ListParams{
-		Project: c.Project, Kind: domain.Kind(c.Kind), Status: domain.Status(c.Status), Pool: c.Pool,
-		Holder: c.Holder, ParentID: c.Parent, Label: c.Label, Report: c.Report, Limit: c.Limit, Orphaned: c.Orphaned,
-	}
+	rpc.ListParams `embed:""`
 }
 
 func (c ticketListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodTicketList, c.params(), nil)
+	return g.call(rpc.MethodTicketList, c.ListParams, nil)
 }
 
 type ticketUpdateCmd struct {
@@ -188,17 +174,13 @@ func (c closeCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodTicketClose, rpc.CloseParams{ID: c.ID, Resolution: c.Resolution, Outcome: c.Outcome, Comment: comment, Output: output}, nil)
 }
 
-type ticketReopenCmd struct {
-	ID string `arg:"" help:"Ticket id."`
-}
+type ticketReopenCmd rpc.IDParams
 
 func (c ticketReopenCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodTicketReopen, rpc.IDParams(c), nil)
 }
 
-type ticketUndeferCmd struct {
-	ID string `arg:"" help:"Ticket id."`
-}
+type ticketUndeferCmd rpc.IDParams
 
 func (c ticketUndeferCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodTicketUndefer, rpc.IDParams(c), nil)
@@ -281,9 +263,7 @@ func (c claimCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodClaim, c.ClaimParams, nil)
 }
 
-type heartbeatCmd struct {
-	ID string `arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
-}
+type heartbeatCmd optTicketID
 
 func (c heartbeatCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodHeartbeat, rpc.IDParams(c), nil)
@@ -315,17 +295,15 @@ func (c releaseCmd) Run(g *Globals) error {
 }
 
 type handoffCmd struct {
-	ID    string `arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
-	To    string `required:"" help:"Pool to move the ticket to."`
-	Note  string `short:"r" aliases:"reason" help:"Comment to add for the next holder."`
-	Force bool   `help:"Hand off even though the current git branch has commits no remote has."`
+	rpc.HandoffParams `embed:""`
+	Force             bool `help:"Hand off even though the current git branch has commits no remote has."`
 }
 
 func (c handoffCmd) Run(g *Globals) error {
 	if err := checkPushed(".", "handoff", c.Force); err != nil {
 		return err
 	}
-	return g.call(rpc.MethodHandoff, rpc.HandoffParams{ID: c.ID, Pool: c.To, Note: c.Note}, nil)
+	return g.call(rpc.MethodHandoff, c.HandoffParams, nil)
 }
 
 // parseUntil reads a duration from now or an RFC3339 time.

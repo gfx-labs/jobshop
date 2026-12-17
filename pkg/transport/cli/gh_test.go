@@ -329,12 +329,12 @@ echo https://github.com/o/n/issues/9#issuecomment-1
 }
 
 func TestCutGHKey(t *testing.T) {
-	k, rest := cutGHKey([]string{"pr", "comment", "1", "--jobshop-key", "k1", "-b", "x"})
-	assert.Equal(t, "k1", k)
-	assert.Equal(t, []string{"pr", "comment", "1", "-b", "x"}, rest)
-	k, rest = cutGHKey([]string{"--jobshop-key=k2", "issue", "comment", "2"})
-	assert.Equal(t, "k2", k)
-	assert.Equal(t, []string{"issue", "comment", "2"}, rest)
+	p := parseGHArgs([]string{"pr", "comment", "1", "--jobshop-key", "k1", "-b", "x"})
+	assert.Equal(t, "k1", p.key)
+	assert.Equal(t, []string{"pr", "comment", "1", "-b", "x"}, p.args)
+	p = parseGHArgs([]string{"--jobshop-key=k2", "issue", "comment", "2"})
+	assert.Equal(t, "k2", p.key)
+	assert.Equal(t, []string{"issue", "comment", "2"}, p.args)
 }
 
 // TestGHKeyedCommentAfterLocalKeyGone: the first keyed comment carries the

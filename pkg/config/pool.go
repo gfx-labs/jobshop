@@ -133,7 +133,7 @@ type Pool struct {
 	MaxTickets int `yaml:"max_tickets"`
 	// ScaleDownAfter is how long demand must stay below the open count
 	// before surplus sessions are cordoned (Go duration). Default 10m.
-	ScaleDownAfter string `yaml:"scale_down_after"`
+	ScaleDownAfter Dur `yaml:"scale_down_after"`
 	// Priority orders pools when limits.max_sessions caps the host: lower
 	// gets its sessions first. Default 0.
 	Priority int `yaml:"priority"`
@@ -157,9 +157,9 @@ type Pool struct {
 	PromptFile string `yaml:"prompt_file"`
 	// IdleTimeout ends a session that found no work for this long. Default
 	// 5m, or 1h for chat pools (a message resets it).
-	IdleTimeout string `yaml:"idle_timeout"`
+	IdleTimeout Dur `yaml:"idle_timeout"`
 	// TurnTimeout cancels a single agent turn. Default 2h.
-	TurnTimeout string `yaml:"turn_timeout"`
+	TurnTimeout Dur `yaml:"turn_timeout"`
 	// Admin lists admin methods (PoolAdminMethods) this pool's session
 	// sockets may call, e.g. [config-reload, session-list] for an
 	// operator chat pool. Default none.

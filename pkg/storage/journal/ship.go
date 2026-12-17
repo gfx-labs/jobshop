@@ -475,7 +475,7 @@ func (sh *Shipper) LagAttention(cfg *config.Config) []rpc.AttentionItem {
 	if cfg.Journal.VictoriaLogs == nil {
 		return nil
 	}
-	maxLag := cfg.Journal.LagMaxDuration()
+	maxLag := cfg.Journal.LagMax.Or(config.DefaultJournalLagMax)
 	sh.lagMu.Lock()
 	defer sh.lagMu.Unlock()
 	var items []rpc.AttentionItem

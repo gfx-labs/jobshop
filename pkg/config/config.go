@@ -4,11 +4,8 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net/url"
-	"path"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -36,7 +33,7 @@ type Config struct {
 	// overrides it. Default sonyflake.
 	IDs ids.Spec `yaml:"ids"`
 	// Lease is the claim lease (Go duration). Default 30m.
-	Lease     string              `yaml:"lease"`
+	Lease     Dur                 `yaml:"lease"`
 	Agents    map[string]Agent    `yaml:"agents"`
 	Pools     map[string]Pool     `yaml:"pools"`
 	Triggers  map[string]Trigger  `yaml:"triggers"`
@@ -129,7 +126,7 @@ type LearningsConfig struct {
 	// ExpireAfter expires open learnings older than this (Go duration or
 	// Nd) that have no PR and that no open issue or PR cites (JOB-220).
 	// Default 14d; "0" turns it off.
-	ExpireAfter string `yaml:"expire_after,omitempty"`
+	ExpireAfter Days `yaml:"expire_after,omitempty"`
 }
 
 // LearningKinds is the resolved kind patterns: Learnings.Kinds, or the
@@ -144,28 +141,14 @@ func (c *Config) LearningKinds() []string {
 // DefaultLearningExpireAfter is the age at which an open learning expires.
 const DefaultLearningExpireAfter = 14 * 24 * time.Hour
 
-// LearningExpireAfter is Learnings.ExpireAfter parsed: the default when
-// unset, 0 when turned off.
-func (c *Config) LearningExpireAfter() time.Duration {
-	s := strings.TrimSpace(c.Learnings.ExpireAfter)
-	if s == "" {
-		return DefaultLearningExpireAfter
-	}
-	d, err := parseDays(s)
-	if err != nil || d < 0 {
-		return DefaultLearningExpireAfter
-	}
-	return d
-}
-
 // Subscriptions configures the GitHub thread poller (#187).
 type Subscriptions struct {
 	// Interval between polls (Go duration). Default 1m.
-	Interval string `yaml:"interval"`
+	Interval Dur `yaml:"interval"`
 	// ResumeWindow is how long after a ticket closed a new human comment
 	// still reopens it (Go duration). Older: the comment is only recorded.
 	// Default 168h.
-	ResumeWindow string `yaml:"resume_window"`
+	ResumeWindow Dur `yaml:"resume_window"`
 	// Ignore lists logins whose comments are dropped, beyond bots.
 	Ignore []string `yaml:"ignore"`
 	// Bots lists bot logins (exact, with the [bot] suffix on GitHub, the
@@ -186,9 +169,9 @@ type Subscriptions struct {
 type Activity struct {
 	// Interval between polls (Go duration). Default 1m; GitHub's
 	// X-Poll-Interval can only lengthen it.
-	Interval string `yaml:"interval"`
+	Interval Dur `yaml:"interval"`
 	// Window is how long items are kept (Go duration). Default 168h.
-	Window string `yaml:"window"`
+	Window Dur `yaml:"window"`
 	// MaxItems bounds the items kept per source (repo or team). Default 1000.
 	MaxItems int `yaml:"max_items"`
 	// Repos are polled besides the workflow repos.
@@ -222,7 +205,7 @@ type Gateway struct {
 	Escalations []string `yaml:"escalations,omitempty"`
 	// Poll is the GetTask interval for a peer task (Go duration).
 	// Default 30s.
-	Poll string `yaml:"poll,omitempty"`
+	Poll Dur `yaml:"poll,omitempty"`
 }
 
 // Desk is the desk section. Desk reads it through config.show, so a
@@ -243,10 +226,8 @@ type DeskRPC struct {
 }
 
 func (d Desk) validate() error {
-	for _, g := range slices.Concat(d.RPC.Allow, d.RPC.Deny) {
-		if _, err := path.Match(g, ""); err != nil {
-			return fmt.Errorf("desk.rpc: bad glob %q: %w", g, err)
-		}
+	if err := checkGlobs("desk.rpc", slices.Concat(d.RPC.Allow, d.RPC.Deny), false); err != nil {
+		return err
 	}
 	return checkEmbeds(d.Embeds)
 }
@@ -278,8 +259,6 @@ type Project struct {
 	// Identities the project's sessions may act as (#200).
 	Identities []string `yaml:"identities"`
 }
-
-var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 // RepoPattern is a GitHub owner/name.
 var RepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -322,11 +301,8 @@ func (c *Config) ActivityTeams() []string {
 }
 
 // Duration parses an optional duration string already checked by Parse.
-func Duration(s string, def time.Duration) time.Duration {
-	if d, err := time.ParseDuration(s); err == nil && d > 0 {
-		return d
-	}
-	return def
+func Duration[S ~string](s S, def time.Duration) time.Duration {
+	return Dur(s).Or(def)
 }
 
 // Prefix returns the id prefix for a project.
@@ -360,9 +336,9 @@ func (c *Config) KnownMetaPack(name string) bool {
 // checkA2AGateway checks a network: a2a gateway (#547). It has no rooms
 // or senders: its only traffic is escalations it sends to the peer.
 func (c *Config) checkA2AGateway(g Gateway) error {
-	u, err := url.Parse(g.URL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("url %q must be an http(s) URL", g.URL)
+	u, err := checkHTTPURL("url", g.URL)
+	if err != nil {
+		return err
 	}
 	if u.User != nil {
 		return errors.New("url must not hold credentials; use token_file")
@@ -382,10 +358,8 @@ func (c *Config) checkA2AGateway(g Gateway) error {
 			return fmt.Errorf("escalations: %q must be all or one of %v", k, EscalationCauses)
 		}
 	}
-	return checkMinDuration("poll", g.Poll, time.Second, "1s", false)
+	return g.Poll.checkMin("poll", time.Second, "1s", false)
 }
 
 // PollDuration is Poll parsed, or 30s.
-func (g Gateway) PollDuration() time.Duration {
-	return Duration(g.Poll, 30*time.Second)
-}
+func (g Gateway) PollDuration() time.Duration { return g.Poll.Or(30 * time.Second) }

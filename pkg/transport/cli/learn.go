@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -25,19 +26,16 @@ type learnCmd struct {
 	Edits      learnEditsCmd      `cmd:"" help:"List merged memory edits with their baseline and evaluation (#274)."`
 }
 
-type learnKindCmd struct {
-	Summary string `arg:"" help:"One line: what happened and what to do instead. Use - to read stdin."`
-	Fix     string `help:"The fix or the rule to follow next time."`
-	Scope   string `help:"global, repo:<owner/name> or pool:<name> (default: the ticket's repo or pool)."`
-	Ticket  string `short:"t" help:"Ticket it is about (default: the session's current ticket)."`
-}
+type learnKindCmd rpc.LearnParams
 
 func (c learnKindCmd) send(g *Globals, kind string) error {
 	s, err := readBody(c.Summary)
 	if err != nil {
 		return err
 	}
-	return g.call(rpc.MethodLearnAdd, rpc.LearnParams{Kind: kind, Summary: s, Fix: c.Fix, Scope: c.Scope, Ticket: c.Ticket}, nil)
+	p := rpc.LearnParams(c)
+	p.Kind, p.Summary = kind, s
+	return g.call(rpc.MethodLearnAdd, p, nil)
 }
 
 type learnCorrectionCmd struct{ learnKindCmd }
@@ -110,27 +108,22 @@ type memoryCmd struct {
 // the curator's write path. The controller writes the file, so the edit
 // and its previous text are recorded for the gate.
 type memoryWriteCmd struct {
-	Scope     string  `arg:"" help:"global, repo/<owner>__<name>, pool/<name> or skills/<name>."`
-	Learnings []int64 `help:"Learning ids the edit addresses (comma-separated)."`
-	FromFile  string  `name:"from-file" help:"Read the new file text from this path. Default: stdin."`
+	rpc.MemoryWriteParams `embed:""`
+	FromFile              string `name:"from-file" help:"Read the new file text from this path. Default: stdin."`
 }
 
 func (c memoryWriteCmd) Run(g *Globals) error {
-	var text string
-	if c.FromFile != "" {
-		b, err := os.ReadFile(c.FromFile)
-		if err != nil {
-			return err
-		}
-		text = string(b)
-	} else {
-		t, err := readBody("-")
-		if err != nil {
-			return err
-		}
-		text = t + "\n"
+	b, err := readInputFile(c.FromFile, os.Stdin)
+	if err != nil {
+		return err
 	}
-	return g.call(rpc.MethodMemoryWrite, rpc.MemoryWriteParams{Scope: c.Scope, Text: text, Learnings: c.Learnings}, nil)
+	text := string(b)
+	if c.FromFile == "" {
+		text = strings.TrimRight(text, "\n") + "\n"
+	}
+	p := c.MemoryWriteParams
+	p.Text = text
+	return g.call(rpc.MethodMemoryWrite, p, nil)
 }
 
 type memoryShowCmd rpc.MemoryShowParams

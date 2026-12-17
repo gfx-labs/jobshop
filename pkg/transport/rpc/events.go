@@ -61,9 +61,9 @@ const (
 // Kinds and Labels filter: an event matches if its kind is in Kinds and
 // its ticket has (or the label op names) one of Labels; empty matches all.
 type EventsSubscribeParams struct {
-	SinceSeq int64    `json:"since_seq,omitempty"`
-	Kinds    []string `json:"kinds,omitempty"`
-	Labels   []string `json:"labels,omitempty"`
+	SinceSeq int64    `json:"since_seq,omitempty" name:"since" help:"Replay history after this seq first."`
+	Kinds    []string `json:"kinds,omitempty" name:"kind" help:"Only these kinds (ticket, run, session); repeatable."`
+	Labels   []string `json:"labels,omitempty" name:"label" help:"Only tickets with one of these labels; repeatable."`
 }
 
 // EventsSubscribeResult is sent when the stream ends.
@@ -148,6 +148,17 @@ type journalMsg struct {
 	} `json:"error"`
 }
 
+type acpContentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	Data     string `json:"data"`
+	MimeType string `json:"mimeType"`
+}
+
+type acpToolContent struct {
+	Content acpContentBlock `json:"content"`
+}
+
 // Decode returns the event for one frame; ok is false for frames that
 // show nothing.
 func (e *EventDecoder) Decode(seq, t int64, from string, msg json.RawMessage) (SessionEvent, bool) {
@@ -177,12 +188,7 @@ func (e *EventDecoder) Decode(seq, t int64, from string, msg json.RawMessage) (S
 	case m.Method == "session/prompt":
 		var p struct {
 			Meta   map[string]json.RawMessage `json:"_meta"`
-			Prompt []struct {
-				Text     string `json:"text"`
-				Type     string `json:"type"`
-				Data     string `json:"data"`
-				MimeType string `json:"mimeType"`
-			} `json:"prompt"`
+			Prompt []acpContentBlock          `json:"prompt"`
 		}
 		_ = json.Unmarshal(m.Params, &p)
 		var parts []string
@@ -248,12 +254,7 @@ func (e *EventDecoder) update(out SessionEvent, params json.RawMessage) (Session
 	up := u.Update
 	switch up.Kind {
 	case "agent_message_chunk", "agent_thought_chunk":
-		var c struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			Data     string `json:"data"`
-			MimeType string `json:"mimeType"`
-		}
+		var c acpContentBlock
 		_ = json.Unmarshal(up.Content, &c)
 		if c.Type == "image" && up.Kind == "agent_message_chunk" {
 			out.Images = appendImage(nil, c.MimeType, c.Data)
@@ -291,26 +292,23 @@ func (e *EventDecoder) update(out SessionEvent, params json.RawMessage) (Session
 			status = "pending"
 		}
 		out.Type = EventTool
-		var blocks []struct {
-			Content struct {
-				Type     string `json:"type"`
-				MimeType string `json:"mimeType"`
-				Data     string `json:"data"`
-			} `json:"content"`
-		}
+		var blocks []acpToolContent
 		_ = json.Unmarshal(up.Content, &blocks)
+		var textBuf strings.Builder
 		for _, b := range blocks {
 			if b.Content.Type == "image" {
 				out.Images = appendImage(out.Images, b.Content.MimeType, b.Content.Data)
 			}
+			textBuf.WriteString(b.Content.Text)
 		}
 		// Text deltas stay bounded in tool summaries, but image deltas are content.
 		if up.Status == "" && up.Kind == "tool_call_update" && len(out.Images) == 0 {
 			return out, false
 		}
 		out.Tool = &ToolSummary{ID: up.ToolCallID, Title: l.title, Status: status, Input: e.io(up.RawInput), Output: e.io(up.RawOutput), Target: l.target, Intent: l.intent}
-		if out.Tool.Output == "" {
-			out.Tool.Output = e.io(toolText(up.Content))
+		if out.Tool.Output == "" && textBuf.Len() > 0 {
+			s, _ := json.Marshal(textBuf.String())
+			out.Tool.Output = e.io(s)
 		}
 		return out, true
 	}
@@ -340,27 +338,6 @@ func ValidImage(data []byte, mime string) bool {
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	return err == nil && http.DetectContentType(data) == mime && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= 64_000_000
-}
-
-// toolText is the text of a tool call's content blocks, as JSON string.
-func toolText(raw json.RawMessage) json.RawMessage {
-	var blocks []struct {
-		Content struct {
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if json.Unmarshal(raw, &blocks) != nil {
-		return nil
-	}
-	var b strings.Builder
-	for _, x := range blocks {
-		b.WriteString(x.Content.Text)
-	}
-	if b.Len() == 0 {
-		return nil
-	}
-	s, _ := json.Marshal(b.String())
-	return s
 }
 
 // toolLabel is what the decoder keeps of a tool call between frames:

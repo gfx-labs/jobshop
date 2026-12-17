@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/goccy/go-yaml"
 
@@ -51,9 +50,7 @@ func LoadPrograms(ctx context.Context, cfg *config.Config, root config.Root) (ma
 	}
 	options.Tickets, options.Now = hookTickets, hookNow
 	options.Limits.OutputBytes = cfg.Automation.OutputBytes
-	if cfg.Automation.Timeout != "" {
-		options.Limits.Duration, _ = time.ParseDuration(cfg.Automation.Timeout)
-	}
+	options.Limits.Duration = cfg.Automation.Timeout.Or(0)
 	for name, credential := range cfg.Automation.Credentials {
 		value, err := config.ReadSecret(ctx, credential.Secret.In(root.Dir))
 		if err != nil {

@@ -34,7 +34,7 @@ func Prepare(cfg *config.Config, root config.Root) (Snapshot, error) {
 	lease := DefaultLease
 	if cfg.Lease != "" {
 		var err error
-		if lease, err = time.ParseDuration(cfg.Lease); err != nil || lease <= 0 {
+		if lease, err = time.ParseDuration(string(cfg.Lease)); err != nil || lease <= 0 {
 			return Snapshot{}, fmt.Errorf("%s: lease %q: must be a positive duration", config.FileName, cfg.Lease)
 		}
 	}

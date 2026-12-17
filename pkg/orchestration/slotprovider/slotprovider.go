@@ -109,7 +109,7 @@ func (c *Client) HealthDue(cfg *config.Config, slots []domain.Slot) []domain.Slo
 		if !ok || r.Provider == nil {
 			continue
 		}
-		every := r.Provider.HealthEveryDuration()
+		every := r.Provider.HealthEvery.Or(0)
 		if every <= 0 {
 			continue
 		}
@@ -132,7 +132,7 @@ func (c *Client) Checked(sl domain.Slot) {
 
 // Call runs one provider call and reports whether it succeeded.
 func (c *Client) Call(ctx context.Context, p *config.Provider, call Call) error {
-	ctx, cancel := context.WithTimeout(ctx, p.TimeoutDuration())
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout.Or(config.DefaultProviderTimeout))
 	defer cancel()
 	body, err := json.Marshal(call)
 	if err != nil {
@@ -200,11 +200,11 @@ func (c *Client) Pass(ctx context.Context, cfg *config.Config) {
 			continue
 		}
 		d := prep.Demand
-		if last, ok := c.demandLast[name]; !ok || last != d || now.Sub(c.demandAt[name]) >= p.DemandEveryDuration() {
+		if last, ok := c.demandLast[name]; !ok || last != d || now.Sub(c.demandAt[name]) >= p.DemandEvery.Or(config.DefaultDemandEvery) {
 			c.demandAt[name], c.demandLast[name] = now, d
 			c.h.Go(func() { c.async(p, Call{Op: "demand", Resource: name, Demand: &d}) })
 		}
-		idle := p.IdleReleaseDuration()
+		idle := p.IdleRelease.Or(0)
 		if idle <= 0 || d.Waiting > 0 {
 			continue
 		}

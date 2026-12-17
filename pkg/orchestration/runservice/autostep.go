@@ -115,7 +115,7 @@ func (c *AutoSteps) startAutoStep(ctx context.Context, cfg *config.Config, t dom
 	}
 	// The lease covers the attempt plus a margin; the controller renews
 	// nothing, so an attempt that outlives it is a lost attempt.
-	lease := s.TimeoutDur() + time.Minute
+	lease := s.Timeout.Or(config.DefaultStepTimeout) + time.Minute
 	var err error
 	if held {
 		cl, err = c.Store.Heartbeat(ctx, cl, lease)
@@ -145,7 +145,7 @@ func (c *AutoSteps) runAutoAttempt(cfg *config.Config, t domain.Ticket, cl store
 		return
 	}
 	if res.Result == stepexec.ResultNotYet && res.RetryAfter <= 0 {
-		res.RetryAfter = s.RetryAfterDur()
+		res.RetryAfter = s.RetryAfter.Or(config.DefaultStepRetryAfter)
 	}
 	attrs := metric.WithAttributes(telemetry.AttrStep.String(s.ID), telemetry.AttrStepType.String(s.Type),
 		telemetry.AttrResult.String(res.Result))

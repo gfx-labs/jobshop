@@ -1,13 +1,15 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // Resource is a named slot pool steps hold while in progress (#400). A
@@ -62,8 +64,8 @@ func (c *Config) checkResources() error {
 }
 
 func (r Resource) check(name string) error {
-	if !namePattern.MatchString(name) {
-		return fmt.Errorf("resource %q: name must match %s", name, namePattern)
+	if !pack.NamePattern.MatchString(name) {
+		return fmt.Errorf("resource %q: name must match %s", name, pack.NamePattern)
 	}
 	if r.Provider != nil {
 		if r.Keyed || r.Max != 0 || r.CapacityPerKey != 0 {
@@ -140,14 +142,8 @@ func (c *Config) checkStepResources(w *Workflow, needs []string) error {
 		if n == "" {
 			return errors.New("needs_resources: empty entry")
 		}
-		vs, err := refs(n)
-		if err != nil {
-			return fmt.Errorf("needs_resources: %w", err)
-		}
-		for _, v := range vs {
-			if _, ok := w.PackVars[v]; !ok && !slices.Contains(w.Vars, v) {
-				return fmt.Errorf("needs_resources uses %s, not in workflow vars or pack vars", placeholder(v))
-			}
+		if _, err := w.checkVars("needs_resources", n); err != nil {
+			return err
 		}
 		name, _, _ := strings.Cut(n, ":")
 		if _, ok := c.Resources[name]; !ok {
@@ -169,18 +165,18 @@ type Provider struct {
 	// URL gets the call as a JSON POST. A 2xx status is ok.
 	URL string `yaml:"url"`
 	// Timeout bounds one call. Default 2m.
-	Timeout string `yaml:"timeout"`
+	Timeout Dur `yaml:"timeout"`
 	// IdleRelease asks the provider to remove a slot that has been ready
 	// this long while nothing waits for the resource. Empty: never.
-	IdleRelease string `yaml:"idle_release"`
+	IdleRelease Dur `yaml:"idle_release"`
 	// DemandEvery is how often demand is sent when it has not changed.
 	// Default 1m.
-	DemandEvery string `yaml:"demand_every"`
+	DemandEvery Dur `yaml:"demand_every"`
 	// HealthEvery checks a ready slot (`health <id>`) once it has been
 	// idle this long since its last check or state change (JOB-204). A
 	// failed check takes the slot out of the pool (gone) until the
 	// provider adds it again. Empty: never.
-	HealthEvery string `yaml:"health_every"`
+	HealthEvery Dur `yaml:"health_every"`
 }
 
 // Provider defaults.
@@ -189,33 +185,21 @@ const (
 	DefaultDemandEvery     = time.Minute
 )
 
-// TimeoutDuration is Timeout or its default.
-func (p *Provider) TimeoutDuration() time.Duration {
-	return Duration(p.Timeout, DefaultProviderTimeout)
-}
-
-// DemandEveryDuration is DemandEvery or its default.
-func (p *Provider) DemandEveryDuration() time.Duration {
-	return Duration(p.DemandEvery, DefaultDemandEvery)
-}
-
-// IdleReleaseDuration is IdleRelease, 0 when unset.
-func (p *Provider) IdleReleaseDuration() time.Duration { return Duration(p.IdleRelease, 0) }
-
-// HealthEveryDuration is HealthEvery, 0 (no checks) when unset.
-func (p *Provider) HealthEveryDuration() time.Duration { return Duration(p.HealthEvery, 0) }
-
 func (p *Provider) check() error {
 	if (p.Command == "") == (p.URL == "") {
 		return errors.New("provider: set exactly one of command and url")
 	}
 	if p.URL != "" {
-		u, err := url.Parse(p.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("provider: url %q must be an http or https URL", p.URL)
+		if _, err := checkHTTPURL("provider: url", p.URL); err != nil {
+			return err
 		}
 	}
-	if err := checkDurations("timeout", p.Timeout, "idle_release", p.IdleRelease, "demand_every", p.DemandEvery, "health_every", p.HealthEvery); err != nil {
+	if err := cmp.Or(
+		p.Timeout.check("timeout"),
+		p.IdleRelease.check("idle_release"),
+		p.DemandEvery.check("demand_every"),
+		p.HealthEvery.check("health_every"),
+	); err != nil {
 		return fmt.Errorf("provider: %w", err)
 	}
 	return nil

@@ -11,8 +11,8 @@ import (
 // DrainParams drains (or with Undrain, undrains) one pool, or every pool
 // and session when Pool is empty. Undrain with no Pool clears all drains.
 type DrainParams struct {
-	Pool    string `json:"pool,omitempty"`
-	Undrain bool   `json:"undrain,omitempty"`
+	Pool    string `json:"pool,omitempty" help:"${pool_help}"`
+	Undrain bool   `json:"undrain,omitempty" kong:"-"`
 }
 
 // PoolParams names one pool.
@@ -230,10 +230,10 @@ var (
 
 // SlotParams names one slot of a provider resource.
 type SlotParams struct {
-	Resource string            `json:"resource"`
-	Slot     string            `json:"slot"`
-	Env      map[string]string `json:"env,omitempty"`
-	Reason   string            `json:"reason,omitempty"`
+	Resource string            `json:"resource" arg:"" help:"Resource name."`
+	Slot     string            `json:"slot" arg:"" name:"id" help:"Slot id."`
+	Env      map[string]string `json:"env,omitempty" kong:"-"`
+	Reason   string            `json:"reason,omitempty" kong:"-"`
 }
 
 // SlotResult is resource.unhealthy: the slot and the ticket requeued.
@@ -250,10 +250,10 @@ type ResourceListResult struct {
 
 // AutomationListParams selects durable hook invocations for the operator.
 type AutomationListParams struct {
-	Run     string `json:"run,omitempty"`
-	Trigger string `json:"trigger,omitempty"`
-	State   string `json:"state,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Run     string `json:"run,omitempty" name:"run" help:"Filter by workflow run ticket ID."`
+	Trigger string `json:"trigger,omitempty" help:"Filter by trigger name."`
+	State   string `json:"state,omitempty" help:"Filter by invocation state."`
+	Limit   int    `json:"limit,omitempty" help:"Maximum invocations to return." default:"50"`
 }
 
 // AutomationResult links an event snapshot to attempts, calls and planned actions.

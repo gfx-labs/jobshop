@@ -24,7 +24,7 @@ import (
 // for less than that is still found.
 func (s *Service) PumpReconcile(ctx context.Context) {
 	for {
-		every := s.Config().Ingest.ReconcileEvery()
+		every := s.Config().Ingest.GitHubReconcile.OrOff(config.DefaultGitHubReconcile)
 		if every > 0 {
 			s.reconcileOnce(ctx, every)
 		} else {
@@ -118,7 +118,7 @@ func orphanReason(t domain.Ticket) string {
 // (#495): ad-hoc tickets nobody will claim otherwise sit in ready forever.
 // The title carries the command that closes one.
 func (s *Service) StaleAttention(ctx context.Context, cfg *config.Config) ([]rpc.AttentionItem, error) {
-	age := cfg.Attention.OrphanAgeDuration()
+	age := cfg.Attention.OrphanAge.OrOff(config.DefaultOrphanAge)
 	if age == 0 {
 		return nil, nil
 	}

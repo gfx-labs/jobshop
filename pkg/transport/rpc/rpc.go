@@ -109,10 +109,10 @@ type VersionResult struct {
 
 // IdentityParams names a target: an owner/repo or a Linear team key.
 type IdentityParams struct {
-	Target string `json:"target"`
+	Target string `json:"target" arg:"" help:"owner/repo or Linear team key."`
 	// Stale is a token the API refused. For a Linear app the controller
 	// then renews its token instead of handing back its cache (#866).
-	Stale string `json:"stale,omitempty"`
+	Stale string `json:"stale,omitempty" kong:"-"`
 }
 
 // IdentityInfo describes one identity, without secrets.
@@ -151,7 +151,7 @@ type IdentityTokenResult struct {
 // ShutdownParams stops the controller. All also ends every session; without
 // it, sessions keep running and the next controller adopts them.
 type ShutdownParams struct {
-	All bool `json:"all,omitempty"`
+	All bool `json:"all,omitempty" help:"Also end every session (stops agents and hosts)."`
 }
 
 // Whoami describes the caller's scope.

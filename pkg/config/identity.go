@@ -3,9 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -114,7 +114,7 @@ func checkIdentity(i Identity) error {
 		if len(i.Installations) == 0 || len(i.Repos) == 0 {
 			return errors.New("installations and repos are required")
 		}
-		if err := checkRepoGlobs(i.Repos); err != nil {
+		if err := checkGlobs("repos", i.Repos, false); err != nil {
 			return err
 		}
 		if !i.TokenFile.IsZero() || i.Workspace != "" || len(i.Teams) > 0 || i.linearAppSet() || !i.WebhookSecretFile.IsZero() {
@@ -124,7 +124,7 @@ func checkIdentity(i Identity) error {
 		if i.TokenFile.IsZero() || len(i.Repos) == 0 {
 			return errors.New("token_file and repos are required")
 		}
-		if err := checkRepoGlobs(i.Repos); err != nil {
+		if err := checkGlobs("repos", i.Repos, false); err != nil {
 			return err
 		}
 		if i.AppID != 0 || !i.PrivateKeyFile.IsZero() || len(i.Installations) > 0 {
@@ -164,15 +164,6 @@ func checkIdentity(i Identity) error {
 	return nil
 }
 
-func checkRepoGlobs(repos []string) error {
-	for _, g := range repos {
-		if _, err := path.Match(g, ""); err != nil {
-			return fmt.Errorf("repos: bad glob %q", g)
-		}
-	}
-	return nil
-}
-
 func (i Identity) githubSet() bool {
 	return i.AppID != 0 || !i.PrivateKeyFile.IsZero() || len(i.Installations) > 0 || len(i.Repos) > 0 || i.Slug != ""
 }
@@ -186,7 +177,7 @@ func (i Identity) linearAppSet() bool {
 // Linear. No match is "", false.
 func (c *Config) IdentityFor(names []string, target string) (string, bool) {
 	names = slices.Clone(names)
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, n := range names {
 		i, ok := c.Identities[n]
 		if !ok {
@@ -200,11 +191,4 @@ func (c *Config) IdentityFor(names []string, target string) (string, bool) {
 }
 
 // IdentityNames lists every configured identity, sorted.
-func (c *Config) IdentityNames() []string {
-	out := make([]string, 0, len(c.Identities))
-	for n := range c.Identities {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
-}
+func (c *Config) IdentityNames() []string { return slices.Sorted(maps.Keys(c.Identities)) }

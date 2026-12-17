@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path"
@@ -33,7 +34,7 @@ type AdmissionHook struct {
 	// (X-Jobshop-Signature-256). Required with url.
 	SecretFile    Secret         `yaml:"secret_file"`
 	Retry         HTTPRetry      `yaml:"retry"`   // url only
-	Timeout       string         `yaml:"timeout"` // Go duration per try, default 30s
+	Timeout       Dur            `yaml:"timeout"` // Go duration per try, default 30s
 	FailurePolicy string         `yaml:"failure_policy"`
 	Match         AdmissionMatch `yaml:"match"`
 	// Intake marks an on: intake hook (#288) run as a validating hook;
@@ -87,12 +88,7 @@ func (m AdmissionMatch) Matches(s AdmissionSubject) bool {
 }
 
 // Policy is FailurePolicy or the default fail.
-func (h AdmissionHook) Policy() string {
-	if h.FailurePolicy == "" {
-		return FailurePolicyFail
-	}
-	return h.FailurePolicy
-}
+func (h AdmissionHook) Policy() string { return cmp.Or(h.FailurePolicy, FailurePolicyFail) }
 
 func (c *Config) validateAdmission() error {
 	names := map[string]bool{}
@@ -119,7 +115,7 @@ func (c *Config) checkAdmission(h AdmissionHook, names map[string]bool) error {
 	if err := checkHookURL(h.Command, h.URL, h.SecretFile, h.Retry); err != nil {
 		return err
 	}
-	if err := checkDurations("timeout", h.Timeout); err != nil {
+	if err := h.Timeout.check("timeout"); err != nil {
 		return err
 	}
 	if p := h.FailurePolicy; p != "" && p != FailurePolicyFail && p != FailurePolicyIgnore {
@@ -130,10 +126,8 @@ func (c *Config) checkAdmission(h AdmissionHook, names map[string]bool) error {
 			return fmt.Errorf("match.sources %q must be github, linear or generic", s)
 		}
 	}
-	for _, g := range slices.Concat(h.Match.Repos, h.Match.Teams) {
-		if _, err := path.Match(g, ""); err != nil {
-			return fmt.Errorf("match glob %q: %w", g, err)
-		}
+	if err := checkGlobs("match", slices.Concat(h.Match.Repos, h.Match.Teams), false); err != nil {
+		return err
 	}
 	for _, p := range h.Match.Projects {
 		if _, ok := c.Projects[p]; !ok {

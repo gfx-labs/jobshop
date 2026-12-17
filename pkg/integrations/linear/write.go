@@ -360,13 +360,13 @@ func (t teamInfo) labelIDs(names []string) ([]string, error) {
 
 // CreateParams are the fields of a new issue. Team is a team key.
 type CreateParams struct {
-	Team        string
-	Title       string
-	Description string
-	State       string
-	Labels      []string
-	Assignee    string
-	Parent      string // issue key
+	Team        string   `required:"" help:"Team key, e.g. ENG."`
+	Title       string   `required:"" help:"Issue title."`
+	Description string   `help:"Issue description (markdown). Use - to read stdin."`
+	State       string   `help:"State name. Without it the issue lands in the team's default state (often Backlog), and Linear intake (linear_issue_no_run) only starts runs for issues in linear_intake_states (default Todo); a note on stderr says when it lands outside them."`
+	Labels      []string `name:"label" help:"Label name (repeatable)."`
+	Assignee    string   `help:"Assignee name, display name or email; me is the token's user."`
+	Parent      string   `help:"Parent issue key."` // issue key
 }
 
 const createMutation = `mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier url state { name } } } }`
@@ -420,13 +420,13 @@ func (c *Client) PlanCreate(ctx context.Context, p CreateParams, id string) (Mut
 
 // UpdateParams change an issue. Empty fields are left alone.
 type UpdateParams struct {
-	Title        string
-	State        string
-	Assignee     string
-	AddLabels    []string
-	RemoveLabels []string
+	Title        string   `help:"New title."`
+	State        string   `help:"State name."`
+	Assignee     string   `help:"Assignee name, display name or email; me is the token's user."`
+	AddLabels    []string `name:"add-label" help:"Label to add (repeatable)."`
+	RemoveLabels []string `name:"remove-label" help:"Label to remove (repeatable)."`
 	// IfUpdatedAt fails the update when the issue's updatedAt differs.
-	IfUpdatedAt time.Time
+	IfUpdatedAt time.Time `name:"if-updated-at" help:"Fail unless the issue's updated_at is this (RFC3339), so a concurrent change is not overwritten."`
 }
 
 const updateIssueMutation = `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id identifier url } } }`
@@ -536,9 +536,9 @@ func expect(field, got, want string) error {
 // AskParams is a comment that asks someone. Mention is a user name,
 // display name or email; ReplyTo a comment id to thread under.
 type AskParams struct {
-	Body    string
-	Mention []string
-	ReplyTo string
+	Body    string   `arg:"" help:"Question text. Use - to read stdin."`
+	Mention []string `help:"User to notify: name, display name or email (repeatable). Their profile URL goes in the body, since a plain @name does not notify."`
+	ReplyTo string   `name:"reply-to" help:"Comment id to reply under."`
 }
 
 const askMutation = `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url } } }`

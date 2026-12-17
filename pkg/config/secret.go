@@ -181,7 +181,7 @@ type RedactRule struct {
 func (r *Redact) compile() error {
 	rules := make([]redact.Rule, len(r.Rules))
 	for i, x := range r.Rules {
-		rules[i] = redact.Rule{ID: x.ID, Description: x.Description, Regex: x.Regex, Keywords: x.Keywords, ValueGroup: x.ValueGroup}
+		rules[i] = redact.Rule(x)
 	}
 	sc, err := redact.Compile(rules, r.DisabledRules)
 	if err != nil {

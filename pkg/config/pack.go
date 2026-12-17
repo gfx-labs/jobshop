@@ -172,12 +172,29 @@ func Fill(s string, vars map[string]any) (string, error) {
 	return tmpl.Render(s, vars)
 }
 
-// refs returns the var names s references.
-func refs(s string) ([]string, error) {
-	return tmpl.Vars(s)
+// checkTemplateVars parses template s and runs check on each referenced var.
+func checkTemplateVars(where, s string, check func(v string) error) error {
+	vs, err := tmpl.Vars(s)
+	if err != nil {
+		if where == "" {
+			return err
+		}
+		return fmt.Errorf("%s: %w", where, err)
+	}
+	for _, v := range vs {
+		if err := check(v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// placeholder is the reference to var name, as it reads in an error.
-func placeholder(name string) string {
-	return pack.Placeholder(name)
+// checkAllowedVars checks that template s references only vars in allowed.
+func checkAllowedVars(where, s string, allowed []string) error {
+	return checkTemplateVars(where, s, func(v string) error {
+		if !slices.Contains(allowed, v) {
+			return fmt.Errorf("%s uses %s; only %v are available", where, pack.Placeholder(v), allowed)
+		}
+		return nil
+	})
 }

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -22,37 +21,28 @@ type linearContextCmd struct {
 }
 
 type linearFilterFlags struct {
-	Team     string `help:"Team key, e.g. ENG. Default: the host's Linear team when it has exactly one."`
-	State    string `help:"State name, e.g. Todo."`
-	Label    string `help:"Label name."`
-	Assignee string `help:"Assignee name, or me."`
-	Limit    int    `default:"50" help:"Page size (max 250)."`
-	After    string `help:"Cursor: end_cursor of the previous page."`
-}
-
-func (f linearFilterFlags) filter() linear.Filter {
-	return linear.Filter{Team: f.Team, State: f.State, Label: f.Label, Assignee: f.Assignee, Limit: f.Limit, After: f.After}
+	linear.Filter `embed:""`
 }
 
 // withTeam fills in --team when it was left out: the host's one Linear
 // team, asked of the controller (the CLI never reads the config). None or
 // several is an error naming them, so the caller picks (JOB-201).
-func (f linearFilterFlags) withTeam(g *Globals) (linearFilterFlags, error) {
+func (f linearFilterFlags) withTeam(g *Globals) (linear.Filter, error) {
 	if strings.TrimSpace(f.Team) != "" {
-		return f, nil
+		return f.Filter, nil
 	}
 	var r rpc.LinearTeamsResult
 	if err := g.call(rpc.MethodLinearTeams, nil, &r); err != nil {
-		return f, fmt.Errorf("--team not given and the host's teams are unknown: %w", err)
+		return f.Filter, fmt.Errorf("--team not given and the host's teams are unknown: %w", err)
 	}
 	switch len(r.Teams) {
 	case 1:
 		f.Team = r.Teams[0]
-		return f, nil
+		return f.Filter, nil
 	case 0:
-		return f, errors.New("--team is required: the host has no Linear team configured")
+		return f.Filter, errors.New("--team is required: the host has no Linear team configured")
 	}
-	return f, fmt.Errorf("--team is required: the host has several Linear teams (%s)", strings.Join(r.Teams, ", "))
+	return f.Filter, fmt.Errorf("--team is required: the host has several Linear teams (%s)", strings.Join(r.Teams, ", "))
 }
 
 type linearListCmd struct {
@@ -74,26 +64,10 @@ type linearEligibleCmd struct {
 	SkipLabels []string `name:"skip-labels" sep:"," help:"Labels that make an issue ineligible (comma-separated; the pack's linear_skip_labels)."`
 }
 
-func printOut(v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(stdout, string(b))
-	return err
-}
-
 func (c linearContextCmd) Run(g *Globals, l *linearCmd) error {
-	cl, ctx, cancel, err := l.client(g, c.Key)
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	is, err := cl.GetContext(ctx, c.Key, c.AllComments)
-	if err != nil {
-		return err
-	}
-	return printOut(is)
+	return l.query(g, c.Key, func(ctx context.Context, cl *linear.Client) (any, error) {
+		return cl.GetContext(ctx, c.Key, c.AllComments)
+	})
 }
 
 // teamKey returns a key-shaped name for the team so client() can parse it.
@@ -104,16 +78,9 @@ func (c linearListCmd) Run(g *Globals, l *linearCmd) error {
 	if err != nil {
 		return err
 	}
-	cl, ctx, cancel, err := l.client(g, teamKey(f.Team))
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	p, err := cl.List(ctx, f.filter())
-	if err != nil {
-		return err
-	}
-	return printOut(p)
+	return l.query(g, teamKey(f.Team), func(ctx context.Context, cl *linear.Client) (any, error) {
+		return cl.List(ctx, f)
+	})
 }
 
 func (c linearSearchCmd) Run(g *Globals, l *linearCmd) error {
@@ -121,69 +88,52 @@ func (c linearSearchCmd) Run(g *Globals, l *linearCmd) error {
 	if err != nil {
 		return err
 	}
-	cl, ctx, cancel, err := l.client(g, teamKey(f.Team))
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	p, err := cl.Search(ctx, c.Query, f.filter())
-	if err != nil {
-		return err
-	}
-	return printOut(p)
+	return l.query(g, teamKey(f.Team), func(ctx context.Context, cl *linear.Client) (any, error) {
+		return cl.Search(ctx, c.Query, f)
+	})
 }
 
 func (c linearCatalogCmd) Run(g *Globals, l *linearCmd) error {
-	cl, ctx, cancel, err := l.client(g, teamKey(c.Team))
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	es, err := cl.Catalog(ctx, strings.ToUpper(c.Team), c.Kind)
-	if err != nil {
-		return err
-	}
-	return printOut(es)
+	return l.query(g, teamKey(c.Team), func(ctx context.Context, cl *linear.Client) (any, error) {
+		return cl.Catalog(ctx, strings.ToUpper(c.Team), c.Kind)
+	})
 }
 
 // errNotEligible exits 1 after the JSON answer is printed.
 var errNotEligible = errors.New("not eligible")
 
 func (c linearEligibleCmd) Run(g *Globals, l *linearCmd) error {
-	cl, ctx, cancel, err := l.client(g, c.Key)
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	is, err := cl.GetContext(ctx, c.Key, false)
-	if err != nil {
-		return err
-	}
-	var runs []domain.Ticket
-	for _, st := range []string{domain.RunRunning, domain.RunNeedsHuman} {
-		var rs []domain.Ticket
-		if err := g.call(rpc.MethodRunList, rpc.RunListParams{State: st}, &rs); err != nil {
+	return l.withClient(g, c.Key, func(ctx context.Context, cl *linear.Client) error {
+		is, err := cl.GetContext(ctx, c.Key, false)
+		if err != nil {
 			return err
 		}
-		runs = append(runs, rs...)
-	}
-	e := linear.Eligible(is, c.SkipLabels, openLinearRun(runs, is.Identifier))
-	if e.Eligible {
-		// Stated GitHub dependencies (JOB-68) cost a gh call each, so
-		// only check them when nothing else already blocks.
-		owner, _, _ := strings.Cut(originRepo(), "/")
-		if err := is.CheckDeps(ctx, owner, ghIssueOpen); err != nil {
+		var runs []domain.Ticket
+		for _, st := range []string{domain.RunRunning, domain.RunNeedsHuman} {
+			var rs []domain.Ticket
+			if err := g.call(rpc.MethodRunList, rpc.RunListParams{State: st}, &rs); err != nil {
+				return err
+			}
+			runs = append(runs, rs...)
+		}
+		e := linear.Eligible(is, c.SkipLabels, openLinearRun(runs, is.Identifier))
+		if e.Eligible {
+			// Stated GitHub dependencies (JOB-68) cost a gh call each, so
+			// only check them when nothing else already blocks.
+			owner, _, _ := strings.Cut(originRepo(), "/")
+			if err := is.CheckDeps(ctx, owner, ghIssueOpen); err != nil {
+				return err
+			}
+			e = linear.Eligible(is, c.SkipLabels, openLinearRun(runs, is.Identifier))
+		}
+		if err := printJSON(e); err != nil {
 			return err
 		}
-		e = linear.Eligible(is, c.SkipLabels, openLinearRun(runs, is.Identifier))
-	}
-	if err := printOut(e); err != nil {
-		return err
-	}
-	if !e.Eligible {
-		return fmt.Errorf("%w: %s", errNotEligible, e.Reason)
-	}
-	return nil
+		if !e.Eligible {
+			return fmt.Errorf("%w: %s", errNotEligible, e.Reason)
+		}
+		return nil
+	})
 }
 
 // ghIssueOpen reads a GitHub issue's state with gh.

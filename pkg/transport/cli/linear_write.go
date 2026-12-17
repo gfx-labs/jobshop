@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -31,12 +30,18 @@ func (f linearWriteFlags) id() string {
 	return linear.KeyID(f.Key)
 }
 
-func (f linearWriteFlags) run(ctx context.Context, g *Globals, cl *linear.Client, m linear.Mutation) error {
-	out, err := f.do(ctx, g, cl, m)
-	if err != nil {
-		return err
-	}
-	return printOut(out)
+func (f linearWriteFlags) mutate(g *Globals, l *linearCmd, key string, plan func(context.Context, *linear.Client) (linear.Mutation, error)) error {
+	return l.withClient(g, key, func(ctx context.Context, cl *linear.Client) error {
+		m, err := plan(ctx, cl)
+		if err != nil {
+			return err
+		}
+		out, err := f.do(ctx, g, cl, m)
+		if err != nil {
+			return err
+		}
+		return printJSON(out)
+	})
 }
 
 // do sends m under the key; out is a linear.Result, or m on --dry-run.
@@ -68,50 +73,39 @@ func (k rpcKeys) Finish(_ context.Context, key, result string) (string, error) {
 }
 
 type linearCreateCmd struct {
-	Team        string   `required:"" help:"Team key, e.g. ENG."`
-	Title       string   `required:"" help:"Issue title."`
-	Description string   `help:"Issue description (markdown). Use - to read stdin."`
-	State       string   `help:"State name. Without it the issue lands in the team's default state (often Backlog), and Linear intake (linear_issue_no_run) only starts runs for issues in linear_intake_states (default Todo); a note on stderr says when it lands outside them."`
-	Label       []string `help:"Label name (repeatable)."`
-	Assignee    string   `help:"Assignee name, display name or email; me is the token's user."`
-	Parent      string   `help:"Parent issue key."`
+	linear.CreateParams `embed:""`
 	linearWriteFlags
 }
 
 func (c linearCreateCmd) Run(g *Globals, l *linearCmd) error {
-	desc := c.Description
-	if desc == "-" {
+	p := c.CreateParams
+	if p.Description == "-" {
 		b, err := readBody("-")
 		if err != nil {
 			return err
 		}
-		desc = b
+		p.Description = b
 	}
-	if err := checkOut(g, "linear create", l.AllowSecretFindings, outText{"title", c.Title}, outText{"description", desc}); err != nil {
+	if err := checkOut(g, "linear create", l.AllowSecretFindings, outText{"title", p.Title}, outText{"description", p.Description}); err != nil {
 		return err
 	}
-	cl, ctx, cancel, err := l.client(g, teamKey(c.Team))
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	m, err := cl.PlanCreate(ctx, linear.CreateParams{
-		Team: c.Team, Title: c.Title, Description: desc, State: c.State, Labels: c.Label, Assignee: c.Assignee, Parent: c.Parent,
-	}, c.id())
-	if err != nil {
-		return err
-	}
-	out, err := c.do(ctx, g, cl, m)
-	if err != nil {
-		return err
-	}
-	if err := printOut(out); err != nil {
-		return err
-	}
-	if res, ok := out.(linear.Result); ok && c.State == "" && !res.Replayed {
-		intakeNote(g, c.Team, res)
-	}
-	return nil
+	return l.withClient(g, teamKey(p.Team), func(ctx context.Context, cl *linear.Client) error {
+		m, err := cl.PlanCreate(ctx, p, c.id())
+		if err != nil {
+			return err
+		}
+		out, err := c.do(ctx, g, cl, m)
+		if err != nil {
+			return err
+		}
+		if err := printJSON(out); err != nil {
+			return err
+		}
+		if res, ok := out.(linear.Result); ok && p.State == "" && !res.Replayed {
+			intakeNote(g, p.Team, res)
+		}
+		return nil
+	})
 }
 
 // intakeNote warns on stderr when an issue created without --state landed
@@ -140,13 +134,8 @@ func intakeNote(g *Globals, team string, res linear.Result) {
 }
 
 type linearUpdateCmd struct {
-	IssueKey    string    `arg:"" name:"issue" help:"Issue key."`
-	Title       string    `help:"New title."`
-	State       string    `help:"State name."`
-	Assignee    string    `help:"Assignee name, display name or email; me is the token's user."`
-	AddLabel    []string  `name:"add-label" help:"Label to add (repeatable)."`
-	RemoveLabel []string  `name:"remove-label" help:"Label to remove (repeatable)."`
-	IfUpdatedAt time.Time `name:"if-updated-at" help:"Fail unless the issue's updated_at is this (RFC3339), so a concurrent change is not overwritten."`
+	IssueKey            string `arg:"" name:"issue" help:"Issue key."`
+	linear.UpdateParams `embed:""`
 	linearWriteFlags
 }
 
@@ -154,25 +143,14 @@ func (c linearUpdateCmd) Run(g *Globals, l *linearCmd) error {
 	if err := checkOut(g, "linear update", l.AllowSecretFindings, outText{"title", c.Title}); err != nil {
 		return err
 	}
-	cl, ctx, cancel, err := l.client(g, c.IssueKey)
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	m, err := cl.PlanUpdate(ctx, c.IssueKey, linear.UpdateParams{
-		Title: c.Title, State: c.State, Assignee: c.Assignee, AddLabels: c.AddLabel, RemoveLabels: c.RemoveLabel, IfUpdatedAt: c.IfUpdatedAt,
+	return c.mutate(g, l, c.IssueKey, func(ctx context.Context, cl *linear.Client) (linear.Mutation, error) {
+		return cl.PlanUpdate(ctx, c.IssueKey, c.UpdateParams)
 	})
-	if err != nil {
-		return err
-	}
-	return c.run(ctx, g, cl, m)
 }
 
 type linearAskCmd struct {
-	IssueKey string   `arg:"" name:"issue" help:"Issue key."`
-	Body     string   `arg:"" help:"Question text. Use - to read stdin."`
-	Mention  []string `help:"User to notify: name, display name or email (repeatable). Their profile URL goes in the body, since a plain @name does not notify."`
-	ReplyTo  string   `name:"reply-to" help:"Comment id to reply under."`
+	IssueKey         string `arg:"" name:"issue" help:"Issue key."`
+	linear.AskParams `embed:""`
 	linearWriteFlags
 }
 
@@ -184,16 +162,11 @@ func (c linearAskCmd) Run(g *Globals, l *linearCmd) error {
 	if err := checkOut(g, "linear ask", l.AllowSecretFindings, outText{"body", body}); err != nil {
 		return err
 	}
-	cl, ctx, cancel, err := l.client(g, c.IssueKey)
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	m, err := cl.PlanAsk(ctx, c.IssueKey, linear.AskParams{Body: body, Mention: c.Mention, ReplyTo: c.ReplyTo}, c.id())
-	if err != nil {
-		return err
-	}
-	return c.run(ctx, g, cl, m)
+	p := c.AskParams
+	p.Body = body
+	return c.mutate(g, l, c.IssueKey, func(ctx context.Context, cl *linear.Client) (linear.Mutation, error) {
+		return cl.PlanAsk(ctx, c.IssueKey, p, c.id())
+	})
 }
 
 // linearLabelCmd adds or removes labels (JOB-9), like `jobshop label add`
@@ -209,9 +182,9 @@ type linearLabelCmd struct {
 func (c linearLabelCmd) Run(g *Globals, l *linearCmd) error {
 	u := linearUpdateCmd{IssueKey: c.IssueKey, linearWriteFlags: c.linearWriteFlags}
 	if c.Op == "add" {
-		u.AddLabel = c.Labels
+		u.AddLabels = c.Labels
 	} else {
-		u.RemoveLabel = c.Labels
+		u.RemoveLabels = c.Labels
 	}
 	return u.Run(g, l)
 }
@@ -225,7 +198,11 @@ type linearAssignCmd struct {
 }
 
 func (c linearAssignCmd) Run(g *Globals, l *linearCmd) error {
-	return linearUpdateCmd{IssueKey: c.IssueKey, Assignee: c.User, State: c.State, linearWriteFlags: c.linearWriteFlags}.Run(g, l)
+	return linearUpdateCmd{
+		IssueKey:         c.IssueKey,
+		UpdateParams:     linear.UpdateParams{Assignee: c.User, State: c.State},
+		linearWriteFlags: c.linearWriteFlags,
+	}.Run(g, l)
 }
 
 type linearRelateCmd struct {
@@ -240,14 +217,7 @@ func (c linearRelateCmd) Run(g *Globals, l *linearCmd) error {
 	if c.Related != "" {
 		typ, other = linear.RelRelated, c.Related
 	}
-	cl, ctx, cancel, err := l.client(g, c.IssueKey)
-	if err != nil {
-		return err
-	}
-	defer cancel()
-	m, err := cl.PlanRelate(ctx, c.IssueKey, typ, strings.ToUpper(other), c.id())
-	if err != nil {
-		return err
-	}
-	return c.run(ctx, g, cl, m)
+	return c.mutate(g, l, c.IssueKey, func(ctx context.Context, cl *linear.Client) (linear.Mutation, error) {
+		return cl.PlanRelate(ctx, c.IssueKey, typ, strings.ToUpper(other), c.id())
+	})
 }

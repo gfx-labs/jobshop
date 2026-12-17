@@ -103,7 +103,7 @@ func (cp *Pass) note(n Need) {
 
 // checkKey names a check run: the same command with the same timeout is
 // one run, whichever signal or trigger asked.
-func checkKey(w config.TriggerWhen) string { return w.CheckTimeout + "\x00" + w.Check }
+func checkKey(w config.TriggerWhen) string { return string(w.CheckTimeout) + "\x00" + w.Check }
 
 // checkJob is a trigger evaluation that waits for its checks. run
 // evaluates the trigger again on the config of the pass it replays in.

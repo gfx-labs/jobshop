@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/automation"
@@ -57,7 +56,7 @@ type Hook struct {
 	Actions []string `yaml:"actions"`
 	// Pools limits the hook to sessions of these pools; empty is all.
 	Pools   []string `yaml:"pools"`
-	Timeout string   `yaml:"timeout"` // Go duration per try, default 30s
+	Timeout Dur      `yaml:"timeout"` // Go duration per try, default 30s
 }
 
 // Applies reports whether h runs for point on, the action and pool.
@@ -99,7 +98,7 @@ func (c *Config) checkHook(h Hook) error {
 			return fmt.Errorf("unknown pool %q", p)
 		}
 	}
-	return checkDurations("timeout", h.Timeout)
+	return h.Timeout.check("timeout")
 }
 
 // checkHookPrograms compiles callbacks without credentials or capability grants.
@@ -118,9 +117,7 @@ func (c *Config) checkHookPrograms(watch *pack.WatchPaths) error {
 	options := automation.Options{}
 	options.Limits.Steps = c.Automation.MaxSteps
 	options.Limits.OutputBytes = c.Automation.OutputBytes
-	if c.Automation.Timeout != "" {
-		options.Limits.Duration, _ = time.ParseDuration(c.Automation.Timeout)
-	}
+	options.Limits.Duration = c.Automation.Timeout.Or(0)
 	for _, dir := range slices.Sorted(maps.Keys(groups)) {
 		entries := groups[dir]
 		slices.Sort(entries)
@@ -283,7 +280,7 @@ type Automation struct {
 	// Linear enables the linear built-in, authenticated by the Linear
 	// identity covering the team of each call.
 	Linear      bool                            `yaml:"linear,omitempty"`
-	Timeout     string                          `yaml:"timeout,omitempty"`
+	Timeout     Dur                             `yaml:"timeout,omitempty"`
 	MaxSteps    uint64                          `yaml:"max_steps,omitempty"`
 	OutputBytes int                             `yaml:"output_bytes,omitempty"`
 	Credentials map[string]AutomationCredential `yaml:"credentials,omitempty"`
@@ -305,14 +302,14 @@ type Jev struct {
 }
 
 func (c *Config) checkAutomation() error {
-	if err := checkDurations("automation.timeout", c.Automation.Timeout); err != nil {
+	if err := c.Automation.Timeout.check("automation.timeout"); err != nil {
 		return err
 	}
 	if c.Automation.OutputBytes < 0 {
 		return errors.New("automation.output_bytes must not be negative")
 	}
 	for name, credential := range c.Automation.Credentials {
-		if !namePattern.MatchString(name) {
+		if !pack.NamePattern.MatchString(name) {
 			return fmt.Errorf("automation.credentials: invalid name %q", name)
 		}
 		if len(credential.Origins) == 0 || credential.Secret.IsZero() {
@@ -343,11 +340,8 @@ func (c *Config) checkAutomation() error {
 }
 
 func automationURL(value string) (*url.URL, error) {
-	u, err := url.Parse(value)
-	if err != nil {
-		return nil, err
-	}
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+	u, err := checkHTTPURL("url", value)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return nil, errors.New("expected an absolute HTTP(S) URL without credentials or fragment")
 	}
 	return u, nil

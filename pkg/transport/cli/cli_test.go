@@ -73,14 +73,14 @@ func TestTicketListOrphaned(t *testing.T) {
 	require.NoError(t, err)
 	_, err = p.Parse([]string{"ticket", "list", "--orphaned", "--project", "js"})
 	require.NoError(t, err)
-	got := r.Ticket.List.params()
+	got := r.Ticket.List.ListParams
 	assert.True(t, got.Orphaned)
 	assert.Equal(t, "js", got.Project)
 
 	r = root{}
 	_, err = p.Parse([]string{"ticket", "list"})
 	require.NoError(t, err)
-	assert.False(t, r.Ticket.List.params().Orphaned)
+	assert.False(t, r.Ticket.List.Orphaned)
 }
 
 // TestVersionServer: `version --server` prints the controller's commit,

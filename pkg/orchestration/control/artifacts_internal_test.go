@@ -115,7 +115,7 @@ func TestDeliverAckAndPrune(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, ls.([]rpc.Artifact), 1)
 
-	ret := h.c.config().Artifacts.RetentionDuration()
+	ret := h.c.config().Artifacts.Retention.Or(config.DefaultArtifactRetention)
 	n, err := h.c.pruneArtifactsBefore(ctx, h.clk.Now().Add(-ret))
 	require.NoError(t, err)
 	assert.Zero(t, n)

@@ -93,8 +93,8 @@ func (e DeskEmbed) SandboxTokens() []string {
 
 // Check validates one entry. It does not check uniqueness across entries.
 func (e DeskEmbed) Check() error {
-	if !namePattern.MatchString(e.ID) {
-		return fmt.Errorf("id %q must match %s", e.ID, namePattern)
+	if err := checkName("id", e.ID); err != nil {
+		return err
 	}
 	if slices.Contains(embedReserved, e.ID) {
 		return fmt.Errorf("id %q is reserved for a built-in view", e.ID)

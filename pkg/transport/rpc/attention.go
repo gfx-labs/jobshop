@@ -220,8 +220,8 @@ func FillHolders(out map[string]HolderInfo, list []SessionInfo) map[string]Holde
 			continue
 		}
 		h := HolderInfo{
-			ID: si.ID, DisplayName: si.DisplayName, Model: si.Model, Alive: si.Alive, Busy: si.Busy, Tool: si.Tool,
-			ToolTarget: si.ToolTarget, ToolIntent: si.ToolIntent, Agent: si.Agent,
+			ID: si.ID, DisplayName: si.DisplayName, Model: si.Model, Alive: si.Alive,
+			SessionActivity: si.SessionActivity,
 		}
 		if si.Ticket != nil {
 			h.Pool = si.Ticket.Pool

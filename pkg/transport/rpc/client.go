@@ -100,8 +100,41 @@ func FromWire(err error) error {
 type Client struct {
 	nc       net.Conn
 	conn     *acp.Connection
-	onEvent  atomic.Pointer[func(SessionEvent)]
-	onChange atomic.Pointer[func(Event)]
+	onEvent  eventSlot[SessionEvent]
+	onChange eventSlot[Event]
+}
+
+type eventSlot[E any] struct {
+	fn atomic.Pointer[func(E)]
+}
+
+func (s *eventSlot[E]) dispatch(params json.RawMessage) (any, *acp.RequestError) {
+	fn := s.fn.Load()
+	if fn == nil {
+		return nil, nil
+	}
+	var ev E
+	if err := json.Unmarshal(params, &ev); err != nil {
+		return nil, acp.NewInvalidParams(err.Error())
+	}
+	(*fn)(ev)
+	return nil, nil
+}
+
+func streamCall[E, R any](ctx context.Context, c *Client, slot *eventSlot[E], method string, params any, since int64, seqOf func(E) int64, fn func(E)) (R, int64, error) {
+	var seen atomic.Int64
+	seen.Store(since)
+	wrap := func(ev E) {
+		if seq := seqOf(ev); seq > seen.Load() {
+			seen.Store(seq)
+		}
+		fn(ev)
+	}
+	slot.fn.Store(&wrap)
+	defer slot.fn.Store(nil)
+	var res R
+	err := c.Call(ctx, method, params, &res)
+	return res, seen.Load(), err
 }
 
 // Dial connects to a unix socket.
@@ -284,19 +317,8 @@ func (c *Client) Close() error {
 // One subscription per client at a time. The result's Seq is the last seq
 // seen even when ctx ends the call, so it can be passed to the next one.
 func (c *Client) Subscribe(ctx context.Context, p SessionSubscribeParams, fn func(SessionEvent)) (SessionSubscribeResult, error) {
-	var seen atomic.Int64
-	seen.Store(p.SinceSeq)
-	wrap := func(ev SessionEvent) {
-		if ev.Seq > seen.Load() {
-			seen.Store(ev.Seq)
-		}
-		fn(ev)
-	}
-	c.onEvent.Store(&wrap)
-	defer c.onEvent.Store(nil)
-	var res SessionSubscribeResult
-	err := c.Call(ctx, MethodSessionSubscribe, p, &res)
-	res.Seq = max(res.Seq, seen.Load())
+	res, seen, err := streamCall[SessionEvent, SessionSubscribeResult](ctx, c, &c.onEvent, MethodSessionSubscribe, p, p.SinceSeq, func(ev SessionEvent) int64 { return ev.Seq }, fn)
+	res.Seq = max(res.Seq, seen)
 	return res, err
 }
 
@@ -304,47 +326,19 @@ func (c *Client) Subscribe(ctx context.Context, p SessionSubscribeParams, fn fun
 // stream ends or ctx is done. fn runs on the connection's reader, in
 // order. The result's Seq is the last seq seen.
 func (c *Client) Events(ctx context.Context, p EventsSubscribeParams, fn func(Event)) (EventsSubscribeResult, error) {
-	var seen atomic.Int64
-	seen.Store(p.SinceSeq)
-	wrap := func(ev Event) {
-		if ev.Seq > seen.Load() {
-			seen.Store(ev.Seq)
-		}
-		fn(ev)
-	}
-	c.onChange.Store(&wrap)
-	defer c.onChange.Store(nil)
-	var res EventsSubscribeResult
-	err := c.Call(ctx, MethodEventsSubscribe, p, &res)
-	res.Seq = max(res.Seq, seen.Load())
+	res, seen, err := streamCall[Event, EventsSubscribeResult](ctx, c, &c.onChange, MethodEventsSubscribe, p, p.SinceSeq, func(ev Event) int64 { return ev.Seq }, fn)
+	res.Seq = max(res.Seq, seen)
 	return res, err
 }
 
 // handle receives notifications from the controller.
 func (c *Client) handle(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
-	if method == NotifyEvent {
-		fn := c.onChange.Load()
-		if fn == nil {
-			return nil, nil
-		}
-		var ev Event
-		if err := json.Unmarshal(params, &ev); err != nil {
-			return nil, acp.NewInvalidParams(err.Error())
-		}
-		(*fn)(ev)
-		return nil, nil
-	}
-	if method != NotifySessionEvent {
+	switch method {
+	case NotifyEvent:
+		return c.onChange.dispatch(params)
+	case NotifySessionEvent:
+		return c.onEvent.dispatch(params)
+	default:
 		return nil, acp.NewMethodNotFound(method)
 	}
-	fn := c.onEvent.Load()
-	if fn == nil {
-		return nil, nil
-	}
-	var ev SessionEvent
-	if err := json.Unmarshal(params, &ev); err != nil {
-		return nil, acp.NewInvalidParams(err.Error())
-	}
-	(*fn)(ev)
-	return nil, nil
 }

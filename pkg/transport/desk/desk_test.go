@@ -159,13 +159,13 @@ func TestHolderSessions(t *testing.T) {
 		},
 		rpc.MethodTicketTrace: rpc.TraceNode{ID: "r1", Children: []rpc.TraceNode{{ID: "s1", Holder: "js-s-abc123"}}},
 		rpc.MethodSessionList: []rpc.SessionInfo{
-			{ID: "js-s-abc123", DisplayName: "dev worker", Alive: true, Busy: true, Tool: "go test", Ticket: &domain.Ticket{Pool: "dev"}},
+			{ID: "js-s-abc123", DisplayName: "dev worker", Alive: true, SessionActivity: rpc.SessionActivity{Busy: true, Tool: "go test"}, Ticket: &domain.Ticket{Pool: "dev"}},
 			{ID: "js-s-other"},
 		},
 	}}
 	h := New(Config{}, ctl, nil).Handler()
 
-	want := rpc.HolderInfo{ID: "js-s-abc123", DisplayName: "dev worker", Pool: "dev", Alive: true, Busy: true, Tool: "go test"}
+	want := rpc.HolderInfo{ID: "js-s-abc123", DisplayName: "dev worker", Pool: "dev", Alive: true, SessionActivity: rpc.SessionActivity{Busy: true, Tool: "go test"}}
 	var tv TicketView
 	get(t, h, "/api/trace/r1", &tv)
 	assert.Equal(t, want, tv.Sessions["js-s-abc123"])
@@ -423,7 +423,7 @@ func TestTraceTimelineHolders(t *testing.T) {
 		rpc.MethodTicketShow:  rpc.ShowResult{Ticket: domain.Ticket{ID: "r1"}},
 		rpc.MethodTicketTrace: rpc.TraceNode{ID: "r1"},
 		rpc.MethodSessionList: []rpc.SessionInfo{
-			{ID: "js-s-live", Alive: true, Busy: true, Tool: "go test"},
+			{ID: "js-s-live", Alive: true, SessionActivity: rpc.SessionActivity{Busy: true, Tool: "go test"}},
 			{ID: "js-s-dead", HostPid: 42, Exit: "crashed"},
 			{ID: "js-s-ext"},
 			{ID: "js-s-old", Alive: true},
@@ -432,7 +432,7 @@ func TestTraceTimelineHolders(t *testing.T) {
 	h := New(Config{}, ctl, nil).Handler()
 	var tv TicketView
 	get(t, h, "/api/trace/r1?timeline=1", &tv)
-	assert.Equal(t, rpc.HolderInfo{ID: "js-s-live", Alive: true, Busy: true, Tool: "go test"}, tv.Sessions["js-s-live"])
+	assert.Equal(t, rpc.HolderInfo{ID: "js-s-live", Alive: true, SessionActivity: rpc.SessionActivity{Busy: true, Tool: "go test"}}, tv.Sessions["js-s-live"])
 	assert.True(t, tv.Sessions["js-s-dead"].HostLost)
 	assert.False(t, tv.Sessions["js-s-ext"].HostLost, "an external session has no host to lose")
 	assert.NotContains(t, tv.Sessions, "js-s-old", "a closed bar's holder is not looked up")

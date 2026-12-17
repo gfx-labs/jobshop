@@ -31,14 +31,7 @@ type statusCmd struct {
 // Run prints the summary. It is not `jobshop system status`, which prints
 // the controller's supervisor pass timings.
 func (c statusCmd) Run(g *Globals) error {
-	if c.JSON {
-		return g.call(rpc.MethodStatusSummary, struct{}{}, nil)
-	}
-	var s rpc.StatusSummary
-	if err := g.call(rpc.MethodStatusSummary, struct{}{}, &s); err != nil {
-		return err
-	}
-	return writeStatus(stdout, s)
+	return callOrPrint(g, rpc.MethodStatusSummary, struct{}{}, c.JSON, func(s rpc.StatusSummary) error { return writeStatus(stdout, s) })
 }
 
 // writeStatus prints counts per section, then one line per item with its
@@ -164,32 +157,31 @@ type resourceCmd struct {
 }
 
 type resourceAddCmd struct {
-	Resource string            `arg:"" help:"Resource name."`
-	ID       string            `arg:"" help:"Slot id."`
-	Env      map[string]string `help:"Env the claim gets, k=v (repeatable)."`
+	rpc.SlotParams `embed:""`
+	Env            map[string]string `help:"Env the claim gets, k=v (repeatable)."`
 }
 
 func (c resourceAddCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodResourceAdd, rpc.SlotParams{Resource: c.Resource, Slot: c.ID, Env: c.Env}, nil)
+	p := c.SlotParams
+	p.Env = c.Env
+	return g.call(rpc.MethodResourceAdd, p, nil)
 }
 
-type resourceRemoveCmd struct {
-	Resource string `arg:"" help:"Resource name."`
-	ID       string `arg:"" help:"Slot id."`
-}
+type resourceRemoveCmd rpc.SlotParams
 
 func (c resourceRemoveCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodResourceRemove, rpc.SlotParams{Resource: c.Resource, Slot: c.ID}, nil)
+	return g.call(rpc.MethodResourceRemove, rpc.SlotParams(c), nil)
 }
 
 type resourceUnhealthyCmd struct {
-	Resource string `arg:"" help:"Resource name."`
-	ID       string `arg:"" help:"Slot id."`
-	Reason   string `short:"r" help:"Why, for the requeued ticket's comment."`
+	rpc.SlotParams `embed:""`
+	Reason         string `short:"r" help:"Why, for the requeued ticket's comment."`
 }
 
 func (c resourceUnhealthyCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodResourceUnhealthy, rpc.SlotParams{Resource: c.Resource, Slot: c.ID, Reason: c.Reason}, nil)
+	p := c.SlotParams
+	p.Reason = c.Reason
+	return g.call(rpc.MethodResourceUnhealthy, p, nil)
 }
 
 type resourceListCmd struct{}
@@ -200,25 +192,18 @@ func (resourceListCmd) Run(g *Globals) error {
 
 type automationCmd struct {
 	List automationListCmd `cmd:"" help:"List durable hook invocations, newest first (admin)."`
-	Show automationShowCmd `cmd:"" help:"Show a hook invocation, attempts and ordered external-call evidence (admin)."`
+	Show automationShowCmd `cmd:"" set:"id_help=Durable hook invocation ID." help:"Show a hook invocation, attempts and ordered external-call evidence (admin)."`
 }
 
 type automationListCmd struct {
-	RunID   string `name:"run" help:"Filter by workflow run ticket ID."`
-	Trigger string `help:"Filter by trigger name."`
-	State   string `help:"Filter by invocation state."`
-	Limit   int    `help:"Maximum invocations to return." default:"50"`
+	rpc.AutomationListParams `embed:""`
 }
 
 func (c automationListCmd) Run(g *Globals) error {
-	return g.call(rpc.MethodAutomationList, rpc.AutomationListParams{
-		Run: c.RunID, Trigger: c.Trigger, State: c.State, Limit: c.Limit,
-	}, nil)
+	return g.call(rpc.MethodAutomationList, c.AutomationListParams, nil)
 }
 
-type automationShowCmd struct {
-	ID string `arg:"" help:"Durable hook invocation ID."`
-}
+type automationShowCmd rpc.IDParams
 
 func (c automationShowCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodAutomationShow, rpc.IDParams(c), nil)

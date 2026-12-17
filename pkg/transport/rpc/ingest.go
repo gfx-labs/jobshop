@@ -11,7 +11,7 @@ import (
 // IngestDrainParams is ingest.drain. Spool, if set, drains that spool
 // database instead of the configured one.
 type IngestDrainParams struct {
-	Spool string `json:"spool,omitempty"`
+	Spool string `json:"spool,omitempty" help:"Spool database to drain (default the controller's ingest.spool)."`
 }
 
 // IngestDrainResult counts one `ingest drain` pass (#335): spool rows

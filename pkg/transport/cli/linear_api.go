@@ -62,12 +62,9 @@ func (c linearAPICmd) Run(g *Globals, l *linearCmd) error {
 	}
 	command := strings.TrimSpace("linear api " + op.kind + " " + op.name)
 	record := func(decision string, code int) {
-		err := g.call(rpc.MethodActivityRecord, rpc.ActivityRecordParams{
+		recordActivity(g, "jobshop linear api", rpc.ActivityRecordParams{
 			Action: action, Target: team, Decision: decision, ExitCode: code, Command: command,
-		}, &struct{}{})
-		if err != nil {
-			warn(stderr, "jobshop linear api: activity record: "+err.Error())
-		}
+		}, stderr)
 	}
 	// The guard is about what the agent does, so it runs whoever's key
 	// makes the call. No controller, no answer: a write fails closed.
@@ -77,18 +74,12 @@ func (c linearAPICmd) Run(g *Globals, l *linearCmd) error {
 			record("secret", 1)
 			return err
 		}
-		var r rpc.GuardResult
 		detail := strings.TrimSpace(op.name + " " + strings.Join(op.fields, " "))
-		if err := g.call(rpc.MethodGuard, rpc.GuardParams{Action: action, Target: team, Detail: detail}, &r); err != nil {
-			return fmt.Errorf("linear api: guard %s: %w (not sent)", action, err)
-		}
-		if r.Decision != domain.GuardAllow {
-			record(r.Decision, 1)
-			msg := fmt.Sprintf("linear api: guard %s %s: %s: %s (not sent)", action, team, r.Decision, r.Reason)
-			if r.Ticket != "" {
-				msg += "; waiting on " + r.Ticket
+		if dec, err := checkGuard(g, "linear api", "not sent", rpc.GuardParams{Action: action, Target: team, Detail: detail}); err != nil {
+			if dec != "" {
+				record(dec, 1)
 			}
-			return errors.New(msg)
+			return err
 		}
 	}
 	var src apicall.Source = apicall.Static(token)
@@ -130,13 +121,7 @@ func (c linearAPICmd) request(in io.Reader) (string, map[string]any, error) {
 	query := c.Query
 	vars := map[string]any{}
 	if c.Input != "" {
-		var b []byte
-		var err error
-		if c.Input == "-" {
-			b, err = io.ReadAll(in)
-		} else {
-			b, err = os.ReadFile(c.Input)
-		}
+		b, err := readInputFile(c.Input, in)
 		if err != nil {
 			return "", nil, fmt.Errorf("linear api: input: %w", err)
 		}

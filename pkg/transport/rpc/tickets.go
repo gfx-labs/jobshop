@@ -28,7 +28,7 @@ type CreateParams struct {
 // IDParams names one ticket. An empty ID in a session scope means the
 // session's current ticket.
 type IDParams struct {
-	ID string `json:"id,omitempty"`
+	ID string `json:"id,omitempty" arg:"" help:"${id_help}"`
 }
 
 // ShowResult is a ticket with its relations and timeline.
@@ -42,37 +42,37 @@ type ShowResult struct {
 // ListParams filters tickets.
 type ListParams struct {
 	// Query matches literal case-insensitive terms in id, title, body, fields and metadata.
-	Query    string        `json:"query,omitempty"`
-	Project  string        `json:"project,omitempty"`
-	Kind     domain.Kind   `json:"kind,omitempty"`
-	Status   domain.Status `json:"status,omitempty"`
-	Pool     string        `json:"pool,omitempty"`
-	Holder   string        `json:"holder,omitempty"`
-	ParentID string        `json:"parent_id,omitempty"`
-	Label    string        `json:"label,omitempty"`
+	Query    string        `json:"query,omitempty" kong:"-"`
+	Project  string        `json:"project,omitempty" help:"Project."`
+	Kind     domain.Kind   `json:"kind,omitempty" placeholder:"STRING" help:"Kind."`
+	Status   domain.Status `json:"status,omitempty" short:"s" enum:",open,in_progress,closed" default:"" help:"Status."`
+	Pool     string        `json:"pool,omitempty" help:"Pool."`
+	Holder   string        `json:"holder,omitempty" help:"Holder session id."`
+	ParentID string        `json:"parent_id,omitempty" name:"parent" help:"Parent ticket id."`
+	Label    string        `json:"label,omitempty" short:"l" help:"Label."`
 	// Meta matches "pack.key" to a string value, all required, at most
 	// store.MaxMetaFilters (#541). A plugin keeps state in meta.<plugin>
 	// and lists it back with this.
-	Meta map[string]string `json:"meta,omitempty"`
+	Meta map[string]string `json:"meta,omitempty" kong:"-"`
 	// Workflow and State match fields.workflow and fields.state (runs).
-	Workflow string `json:"workflow,omitempty"`
-	State    string `json:"state,omitempty"`
+	Workflow string `json:"workflow,omitempty" kong:"-"`
+	State    string `json:"state,omitempty" kong:"-"`
 	// Run lists a run's steps (its children); same as ParentID.
-	Run string `json:"run,omitempty"`
+	Run string `json:"run,omitempty" kong:"-"`
 	// Order is "priority" (default) or "newest". Newest is the old form.
-	Order string `json:"order,omitempty"`
+	Order string `json:"order,omitempty" kong:"-"`
 	// Since keeps tickets updated at or after it (RFC 3339).
-	Since time.Time `json:"since,omitzero"`
+	Since time.Time `json:"since,omitzero" kong:"-"`
 	// After is a cursor: the id of the last ticket of the previous page.
-	After string `json:"after,omitempty"`
+	After string `json:"after,omitempty" kong:"-"`
 	// Newest lists the most recently created first.
-	Newest bool `json:"newest,omitempty"`
+	Newest bool `json:"newest,omitempty" kong:"-"`
 	// Report matches tickets whose last worker report has this state (#186).
-	Report string `json:"report,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Report string `json:"report,omitempty" help:"Last worker report state (progress, waiting, ready, blocked, failed, dropped)."`
+	Limit  int    `json:"limit,omitempty" short:"n" help:"Max results (default 500)."`
 	// Orphaned lists open, unclaimed tickets with no pool or a pool not in
 	// the loaded config. Other filters except Project and Limit are ignored.
-	Orphaned bool `json:"orphaned,omitempty"`
+	Orphaned bool `json:"orphaned,omitempty" help:"Only open, unclaimed tickets with no pool or a pool not in the config."`
 }
 
 // ReadyParams selects the ready frontier.
@@ -182,9 +182,9 @@ type SubscribeParams struct {
 // HandoffParams moves a ticket to another pool, releasing its holder and
 // adding Note as a comment, in one transaction (#492).
 type HandoffParams struct {
-	ID   string `json:"id,omitempty"`
-	Pool string `json:"pool"`
-	Note string `json:"note,omitempty"`
+	ID   string `json:"id,omitempty" arg:"" optional:"" help:"Ticket id (default: the session's current ticket)."`
+	Pool string `json:"pool" name:"to" required:"" help:"Pool to move the ticket to."`
+	Note string `json:"note,omitempty" short:"r" aliases:"reason" help:"Comment to add for the next holder."`
 }
 
 // ReleaseParams releases a held ticket.
@@ -253,12 +253,12 @@ type ReportResult struct {
 
 // AnswerParams answers a question ticket (admin).
 type AnswerParams struct {
-	ID   string `json:"id"`
-	Text string `json:"text,omitempty"`
+	ID   string `json:"id" arg:"" name:"question" help:"Question ticket id."`
+	Text string `json:"text,omitempty" arg:"" optional:"" help:"Answer text, or with --option a note. Use - to read stdin."`
 	// Option picks one of the question's options (1..n); Text is then an
 	// optional note. Without Option, Text is required.
-	Option int    `json:"option,omitempty"`
-	From   string `json:"from,omitempty"` // who answered, e.g. a chat sender; default the caller
+	Option int    `json:"option,omitempty" placeholder:"N" help:"Pick the question's option N (1-based); the asking session gets the option's title and description, plus the note."`
+	From   string `json:"from,omitempty" kong:"-"` // who answered, e.g. a chat sender; default the caller
 }
 
 // AnswerResult is the closed question and the message to the asking
@@ -357,10 +357,10 @@ type ArtifactMeta struct {
 
 // ArtifactListParams filters artifact.list.
 type ArtifactListParams struct {
-	Unread  bool   `json:"unread,omitempty"`
-	Trigger string `json:"trigger,omitempty"`
-	Pool    string `json:"pool,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Unread  bool   `json:"unread,omitempty" help:"Only unread (open) artifacts."`
+	Trigger string `json:"trigger,omitempty" help:"Only artifacts from this trigger."`
+	Pool    string `json:"pool,omitempty" help:"Only artifacts from this pool."`
+	Limit   int    `json:"limit,omitempty" kong:"-"`
 }
 
 // Artifact is one artifact ticket with its parsed meta.

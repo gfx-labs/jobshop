@@ -255,7 +255,7 @@ func (c *Controller) pruneArtifacts(ctx context.Context, cfg *config.Config) {
 	if !c.cleanup.ArtifactsDue(now) {
 		return
 	}
-	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.RetentionDuration()))
+	n, err := c.pruneArtifactsBefore(ctx, now.Add(-cfg.Artifacts.Retention.Or(config.DefaultArtifactRetention)))
 	c.logPrune(ctx, "artifact prune", "artifacts pruned", "artifacts", int64(n), err)
 }
 

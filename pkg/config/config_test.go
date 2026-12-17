@@ -109,15 +109,15 @@ func TestParseJournal(t *testing.T) {
 	c := MustParseConfig(t, "projects:\n  js: {}\njournal:\n  victorialogs:\n    url: http://127.0.0.1:9428\n    headers: {Authorization: \"Bearer ${VL_TOKEN}\"}\n")
 	require.NotNil(t, c.Journal.VictoriaLogs)
 	assert.Equal(t, "Bearer t", c.Journal.VictoriaLogs.HeaderValues(func(string) string { return "t" })["Authorization"])
-	assert.Equal(t, DefaultJournalLagMax, c.Journal.LagMaxDuration())
+	assert.Equal(t, DefaultJournalLagMax, c.Journal.LagMax.Or(DefaultJournalLagMax))
 }
 
 // TestParseSessionsPrune (#1324): empty is off; Nd and durations parse.
 func TestParseSessionsPrune(t *testing.T) {
 	c := MustParseConfig(t, "projects:\n  js: {}\n")
-	assert.Zero(t, c.Sessions.PruneAfterDuration())
+	assert.Zero(t, c.Sessions.PruneAfter.Or(0))
 	c = MustParseConfig(t, "projects:\n  js: {}\nsessions:\n  prune_after: 30d\n")
-	assert.Equal(t, 30*24*time.Hour, c.Sessions.PruneAfterDuration())
+	assert.Equal(t, 30*24*time.Hour, c.Sessions.PruneAfter.Or(0))
 	// Without a range check this wraps to a short positive retention period.
 	_, err := Parse([]byte("projects: {js: {}}\nsessions: {prune_after: 213504d}\n"))
 	require.ErrorContains(t, err, "sessions.prune_after")
@@ -182,7 +182,7 @@ func TestParseTriggers(t *testing.T) {
 	r := c.Triggers["replan"]
 	require.NotNil(t, r.When.ReadyBelow)
 	assert.Equal(t, 1, *r.When.ReadyBelow)
-	assert.Equal(t, "2h", r.CooldownMax)
+	assert.Equal(t, Dur("2h"), r.CooldownMax)
 	assert.Equal(t, "js", r.Ticket.Project, "project from the ticket's pool")
 	assert.Equal(t, "js", c.Triggers["nightly"].Ticket.Project, "project defaults to default_project")
 
@@ -324,9 +324,9 @@ gateway:
 }
 
 func TestIngestRetention(t *testing.T) {
-	assert.Equal(t, DefaultInboxRetention, Ingest{}.RetentionDuration())
-	assert.Equal(t, 3*24*time.Hour, Ingest{Retention: "3d"}.RetentionDuration())
-	assert.Equal(t, 36*time.Hour, Ingest{Retention: "36h"}.RetentionDuration())
+	assert.Equal(t, DefaultInboxRetention, Ingest{}.Retention.Or(DefaultInboxRetention))
+	assert.Equal(t, 3*24*time.Hour, Ingest{Retention: "3d"}.Retention.Or(DefaultInboxRetention))
+	assert.Equal(t, 36*time.Hour, Ingest{Retention: "36h"}.Retention.Or(DefaultInboxRetention))
 }
 
 const ingestApp = "identities:\n  lapp: {kind: linear-app, client_id_file: /i, client_secret_file: /s, webhook_secret_file: /w, workspace: w, teams: [ENG]}\n"
@@ -367,9 +367,9 @@ func TestIngestPollers(t *testing.T) {
 	c := MustParseConfig(t, pat+"ingest:\n  pollers:\n    - {name: p, source: github, repos: [me/app], identity: me}\n    - {name: q, source: github, repos: [x/y], events: [issues], interval: 30s}\n")
 	ps := c.Ingest.Pollers
 	require.Len(t, ps, 2)
-	assert.Equal(t, time.Minute, ps[0].Every())
+	assert.Equal(t, time.Minute, ps[0].Interval.Or(DefaultPollInterval))
 	assert.Equal(t, PollerEvents, ps[0].EventSet())
-	assert.Equal(t, 30*time.Second, ps[1].Every())
+	assert.Equal(t, 30*time.Second, ps[1].Interval.Or(DefaultPollInterval))
 	assert.Equal(t, []string{"issues"}, ps[1].EventSet())
 
 	for name, tc := range map[string]struct{ yaml, want string }{

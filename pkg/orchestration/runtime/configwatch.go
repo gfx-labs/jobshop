@@ -238,5 +238,5 @@ func (cw *Watcher) event(ev fsnotify.Event) {
 	if !slices.Contains(cw.changed, ev.Name) {
 		cw.changed = append(cw.changed, ev.Name)
 	}
-	cw.timer = cw.clock.After(cw.current().Reload.DebounceDuration())
+	cw.timer = cw.clock.After(cw.current().Reload.Debounce.Or(config.DefaultReloadDebounce))
 }

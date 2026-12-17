@@ -208,7 +208,7 @@ func profileScanEval(t *testing.T, root config.Root, cfg *config.Config, st stor
 		for _, sig := range tr.When.Scan {
 			if storeOnly[sig.Signal] && sig.Check == "" && sig.Script == "" {
 				if after := os.Getenv(scanAfterEnv); after != "" {
-					sig.After = after
+					sig.After = config.Dur(after)
 				}
 				kept = append(kept, sig)
 			} else {

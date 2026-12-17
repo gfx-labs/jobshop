@@ -9,11 +9,11 @@ import (
 // the ticket's repo or pool, else global). Ticket defaults to the
 // session's current ticket.
 type LearnParams struct {
-	Kind    string `json:"kind"`
-	Summary string `json:"summary"`
-	Fix     string `json:"fix,omitempty"`
-	Scope   string `json:"scope,omitempty"`
-	Ticket  string `json:"ticket,omitempty"`
+	Kind    string `json:"kind" kong:"-"`
+	Summary string `json:"summary" arg:"" help:"One line: what happened and what to do instead. Use - to read stdin."`
+	Fix     string `json:"fix,omitempty" help:"The fix or the rule to follow next time."`
+	Scope   string `json:"scope,omitempty" help:"global, repo:<owner/name> or pool:<name> (default: the ticket's repo or pool)."`
+	Ticket  string `json:"ticket,omitempty" short:"t" help:"Ticket it is about (default: the session's current ticket)."`
 }
 
 // LearnListParams filters learn.list. The result is []store.Learning,
@@ -82,9 +82,9 @@ type LearnEditsParams struct {
 // not_helped. Learnings are the ids the write addresses. The result is
 // the recorded store.MemoryEdit.
 type MemoryWriteParams struct {
-	Scope     string  `json:"scope"`
-	Text      string  `json:"text"`
-	Learnings []int64 `json:"learnings,omitempty"`
+	Scope     string  `json:"scope" arg:"" help:"global, repo/<owner>__<name>, pool/<name> or skills/<name>."`
+	Text      string  `json:"text" kong:"-"`
+	Learnings []int64 `json:"learnings,omitempty" help:"Learning ids the edit addresses (comma-separated)."`
 }
 
 // MemoryShowParams lists the local memory files; Scope narrows to one.

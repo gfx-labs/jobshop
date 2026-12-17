@@ -148,6 +148,12 @@ type SessionInfo struct {
 	Model    string            `json:"model,omitempty"`
 	Effort   string            `json:"effort,omitempty"`
 	Override map[string]string `json:"override,omitempty"`
+	SessionActivity
+}
+
+// SessionActivity is the live turn, tool and agent metadata shared by
+// SessionInfo and HolderInfo (JOB-54).
+type SessionActivity struct {
 	// Busy is set while the controller runs a turn on the session;
 	// Tool is the title of its running tool call, if any (JOB-54).
 	Busy bool   `json:"busy,omitempty"`
@@ -182,9 +188,9 @@ type SessionReapResult struct {
 // SessionCordonParams cordons one session (no new claims), with Drain
 // also ends it once idle, or with Uncordon returns it to rotation.
 type SessionCordonParams struct {
-	ID       string `json:"id"`
-	Drain    bool   `json:"drain,omitempty"`
-	Uncordon bool   `json:"uncordon,omitempty"`
+	ID       string `json:"id" arg:"" help:"Session id."`
+	Drain    bool   `json:"drain,omitempty" kong:"-"`
+	Uncordon bool   `json:"uncordon,omitempty" kong:"-"`
 }
 
 // SessionConfigParams sets ACP config options on one session (#304),

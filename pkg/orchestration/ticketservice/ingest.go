@@ -112,7 +112,7 @@ func (s *Service) IngestAttention(ctx context.Context, cfg *config.Config) ([]rp
 		return nil, err
 	}
 	if ok {
-		items = append(items, rpc.AttentionItem{Kind: rpc.AttentionIngest, ID: "ingest-backlog", Title: f.Detail, Since: s.Clock.Now().Add(-cfg.Ingest.BacklogAge())})
+		items = append(items, rpc.AttentionItem{Kind: rpc.AttentionIngest, ID: "ingest-backlog", Title: f.Detail, Since: s.Clock.Now().Add(-cfg.Ingest.BacklogAfter.Or(config.DefaultBacklogAfter))})
 	}
 	return items, nil
 }
@@ -125,7 +125,7 @@ func (s *Service) missingWorker(cfg *config.Config) (triggers.Finding, bool) {
 		return triggers.Finding{}, false
 	}
 	last := s.lastWorkerBeat()
-	if s.Clock.Now().Sub(last) < in.WorkerMissingAfter() {
+	if s.Clock.Now().Sub(last) < in.WorkerMissing.Or(config.DefaultWorkerMissing) {
 		return triggers.Finding{}, false
 	}
 	return triggers.Finding{
@@ -138,13 +138,14 @@ func (s *Service) missingWorker(cfg *config.Config) (triggers.Finding, bool) {
 // ingest.backlog_after.
 func (s *Service) ingestBacklog(ctx context.Context, cfg *config.Config) (triggers.Finding, bool, error) {
 	in := cfg.Ingest
-	n, err := ingest.InboxCountOlder(ctx, s.Store, domain.InboxPending, s.Clock.Now().Add(-in.BacklogAge()))
+	age := in.BacklogAfter.Or(config.DefaultBacklogAfter)
+	n, err := ingest.InboxCountOlder(ctx, s.Store, domain.InboxPending, s.Clock.Now().Add(-age))
 	if err != nil || n <= int64(in.BacklogMax) {
 		return triggers.Finding{}, false, err
 	}
 	return triggers.Finding{
 		Signal: config.SignalIngestBacklog, Subject: "ingest-backlog",
-		Detail: fmt.Sprintf("%d pending inbox items older than %s (ingest.backlog_max %d)", n, in.BacklogAge(), in.BacklogMax),
+		Detail: fmt.Sprintf("%d pending inbox items older than %s (ingest.backlog_max %d)", n, age, in.BacklogMax),
 	}, true, nil
 }
 
@@ -172,7 +173,7 @@ func (s *Service) RecordInboxGauges(ctx context.Context, cfg *config.Config) {
 	for st, n := range counts {
 		s.Metrics.Inbox.Record(ctx, n, metric.WithAttributes(telemetry.AttrState.String(st)))
 	}
-	s.Metrics.IngestWorkers.Record(ctx, s.Queue.Live(s.Clock.Now().Add(-cfg.Ingest.WorkerMissingAfter())))
+	s.Metrics.IngestWorkers.Record(ctx, s.Queue.Live(s.Clock.Now().Add(-cfg.Ingest.WorkerMissing.Or(config.DefaultWorkerMissing))))
 }
 
 // The queue coordinates admission and dispatch (#442). The controller

@@ -44,7 +44,7 @@ type PromptRule struct {
 	// adds nothing.
 	Command string `yaml:"command"`
 	// Timeout bounds Command (Go duration). Default 10s.
-	Timeout string `yaml:"timeout"`
+	Timeout Dur `yaml:"timeout"`
 	// Memory adds the memory files and skills index from a git directory
 	// (#266), read each turn so a pull is live without a reload.
 	Memory *RuleMemory `yaml:"memory,omitempty"`
@@ -162,8 +162,8 @@ func (c *Config) checkRules() error {
 				where = fmt.Sprintf("%s: %s", s[len(s)-1], where)
 			}
 		}
-		if !namePattern.MatchString(r.Name) {
-			return fmt.Errorf("%s: name %q must match %s", where, r.Name, namePattern)
+		if err := checkName(where+": name", r.Name); err != nil {
+			return err
 		}
 		if seen[r.Name] {
 			return fmt.Errorf("%s: duplicate name (declared in %v); a pack cannot replace another file's rule", where, c.Sources["prompt_rules."+r.Name])
@@ -196,25 +196,19 @@ func (c *Config) checkRules() error {
 			if r.Command == "" {
 				return fmt.Errorf("%s: timeout needs a command", where)
 			}
-			if err := checkDurations("timeout", r.Timeout); err != nil {
+			if err := r.Timeout.check("timeout"); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 		}
-		for _, g := range ruleGlobs(r.Match) {
-			if _, err := path.Match(g, ""); err != nil {
-				return fmt.Errorf("%s: bad glob %q", where, g)
-			}
+		if err := checkGlobs(where, ruleGlobs(r.Match), false); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func ruleGlobs(m RuleMatch) []string {
-	var out []string
-	for _, l := range [][]string{m.Pools, m.Agents, m.Packs, m.Projects, m.Repos, m.Workflows, m.Steps, m.Labels, m.Keys} {
-		out = append(out, l...)
-	}
-	return out
+	return slices.Concat(m.Pools, m.Agents, m.Packs, m.Projects, m.Repos, m.Workflows, m.Steps, m.Labels, m.Keys)
 }
 
 // PoolPacks returns the asset directory names of instances using pool,

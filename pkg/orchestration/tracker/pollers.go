@@ -20,7 +20,7 @@ func (s *Service) PumpPollers() {
 		wait := time.Minute
 		now := s.d.Now()
 		for _, pc := range cfg.Ingest.Pollers {
-			every := pc.Every()
+			every := pc.Interval.Or(config.DefaultPollInterval)
 			wait = min(wait, every)
 			if now.Sub(last[pc.Name]) < every {
 				continue

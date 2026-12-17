@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -149,11 +148,7 @@ type reportDroppedCmd struct{ reportArgs }
 
 func (c reportDroppedCmd) Run(g *Globals) error { return c.send(g, rpc.ReportDropped, "", false) }
 
-type answerCmd struct {
-	Question string `arg:"" help:"Question ticket id."`
-	Text     string `arg:"" optional:"" help:"Answer text, or with --option a note. Use - to read stdin."`
-	Option   int    `placeholder:"N" help:"Pick the question's option N (1-based); the asking session gets the option's title and description, plus the note."`
-}
+type answerCmd rpc.AnswerParams
 
 func (c answerCmd) Run(g *Globals) error {
 	text, err := readBody(c.Text)
@@ -163,7 +158,9 @@ func (c answerCmd) Run(g *Globals) error {
 	if strings.TrimSpace(text) == "" && c.Option == 0 {
 		return errors.New("give the answer text, or --option N")
 	}
-	return g.call(rpc.MethodQuestionAnswer, rpc.AnswerParams{ID: c.Question, Text: text, Option: c.Option}, nil)
+	p := rpc.AnswerParams(c)
+	p.Text = text
+	return g.call(rpc.MethodQuestionAnswer, p, nil)
 }
 
 // wait (#381): park a ticket until outside state holds.
@@ -304,7 +301,7 @@ func (c waitClearCmd) Run(g *Globals) error {
 type artifactCmd struct {
 	Deliver artifactDeliverCmd `cmd:"" help:"Deliver a report for a human to read in Desk, with optional attachments."`
 	List    artifactListCmd    `cmd:"" help:"List artifacts, unread first."`
-	Show    artifactShowCmd    `cmd:"" help:"Show an artifact with its comments and history."`
+	Show    artifactShowCmd    `cmd:"" set:"id_help=Artifact ticket id." help:"Show an artifact with its comments and history."`
 	Ack     artifactAckCmd     `cmd:"" help:"Acknowledge (close) an artifact as read (admin)."`
 }
 
@@ -316,13 +313,7 @@ type artifactDeliverCmd struct {
 }
 
 func (c artifactDeliverCmd) Run(g *Globals) error {
-	var body []byte
-	var err error
-	if c.File == "" || c.File == "-" {
-		body, err = io.ReadAll(os.Stdin)
-	} else {
-		body, err = os.ReadFile(c.File)
-	}
+	body, err := readInputFile(c.File, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -338,36 +329,28 @@ func (c artifactDeliverCmd) Run(g *Globals) error {
 }
 
 type artifactListCmd struct {
-	Unread  bool   `help:"Only unread (open) artifacts."`
-	Trigger string `help:"Only artifacts from this trigger."`
-	Pool    string `help:"Only artifacts from this pool."`
-	JSON    bool   `name:"json" help:"Print JSON."`
+	rpc.ArtifactListParams `embed:""`
+	JSON                   bool `name:"json" help:"Print JSON."`
 }
 
 func (c artifactListCmd) Run(g *Globals) error {
-	p := rpc.ArtifactListParams{Unread: c.Unread, Trigger: c.Trigger, Pool: c.Pool}
-	if c.JSON {
-		return g.call(rpc.MethodArtifactList, p, nil)
-	}
-	var res []rpc.Artifact
-	if err := g.call(rpc.MethodArtifactList, p, &res); err != nil {
-		return err
-	}
-	w := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tSTATE\tSOURCE\tAGE\tFILES\tTITLE")
-	for _, a := range res {
-		state := "unread"
-		if a.Read {
-			state = "read"
+	return callOrPrint(g, rpc.MethodArtifactList, c.ArtifactListParams, c.JSON, func(res []rpc.Artifact) error {
+		w := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "ID\tSTATE\tSOURCE\tAGE\tFILES\tTITLE")
+		for _, a := range res {
+			state := "unread"
+			if a.Read {
+				state = "read"
+			}
+			src := a.Meta.Trigger
+			if src == "" {
+				src = a.Meta.Pool
+			}
+			age := time.Since(a.Ticket.CreatedAt).Round(time.Minute)
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n", a.Ticket.ID, state, orDash(src), age, len(a.Meta.Files), a.Ticket.Title)
 		}
-		src := a.Meta.Trigger
-		if src == "" {
-			src = a.Meta.Pool
-		}
-		age := time.Since(a.Ticket.CreatedAt).Round(time.Minute)
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n", a.Ticket.ID, state, orDash(src), age, len(a.Meta.Files), a.Ticket.Title)
-	}
-	return w.Flush()
+		return w.Flush()
+	})
 }
 
 func orDash(s string) string {
@@ -377,9 +360,7 @@ func orDash(s string) string {
 	return s
 }
 
-type artifactShowCmd struct {
-	ID string `arg:"" help:"Artifact ticket id."`
-}
+type artifactShowCmd rpc.IDParams
 
 func (c artifactShowCmd) Run(g *Globals) error {
 	return g.call(rpc.MethodArtifactShow, rpc.IDParams(c), nil)

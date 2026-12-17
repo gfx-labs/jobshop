@@ -55,7 +55,7 @@ func scanManager(t *testing.T, pruneAfter string) (*sessionmanager.Manager, stor
 		Projects: map[string]config.Project{"js": {}},
 		Agents:   map[string]config.Agent{"fake": {Command: "/bin/false"}},
 		Pools:    map[string]config.Pool{"dev": {Agent: "fake", Dir: dir}},
-		Sessions: config.Sessions{PruneAfter: pruneAfter},
+		Sessions: config.Sessions{PruneAfter: config.Days(pruneAfter)},
 	}
 	var logBuf lockedBuf
 	var gitMu sync.Mutex

@@ -47,7 +47,7 @@ func (c *Service) resetSlots(ctx context.Context, cfg *config.Config) {
 		p := r.Provider
 		key := "slot\x00" + sl.Pool + "\x00" + sl.ID
 		call := slotprovider.Call{Op: "reset", Resource: sl.Pool, Slot: sl.ID, Env: sl.Env}
-		v, done := c.providerResult(key, p.TimeoutDuration(), func(ctx context.Context) any {
+		v, done := c.providerResult(key, p.Timeout.Or(config.DefaultProviderTimeout), func(ctx context.Context) any {
 			return c.slots.Call(ctx, p, call)
 		})
 		if !done {
@@ -102,7 +102,7 @@ func (c *Service) checkSlots(ctx context.Context, cfg *config.Config) {
 		key := "health\x00" + sl.Pool + "\x00" + sl.ID
 		call := slotprovider.Call{Op: "health", Resource: sl.Pool, Slot: sl.ID, Env: sl.Env}
 		at := sl.UpdatedAt
-		v, done := c.providerResult(key, p.TimeoutDuration(), func(ctx context.Context) any {
+		v, done := c.providerResult(key, p.Timeout.Or(config.DefaultProviderTimeout), func(ctx context.Context) any {
 			return healthResult{err: sp.Call(ctx, p, call), at: at}
 		})
 		if !done {

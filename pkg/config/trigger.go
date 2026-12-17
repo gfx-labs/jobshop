@@ -3,13 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/pack"
 )
 
 // Trigger creates a ticket from Ticket, or starts a workflow run from Run,
@@ -24,13 +24,13 @@ type Trigger struct {
 	Run     *TriggerRun    `yaml:"run"`
 	// Cooldown is the minimum time after its last ticket closed before the
 	// trigger fires again (Go duration).
-	Cooldown string `yaml:"cooldown"`
+	Cooldown Dur `yaml:"cooldown"`
 	// CooldownMax lets the cooldown grow: each consecutive pass (a ticket
 	// the trigger filed) after which nothing else in the store was
 	// created or closed doubles it, up to this duration (Go duration, at
 	// least cooldown, which it needs). Something created or closed by
 	// anyone but the trigger resets it to cooldown. Not for scan triggers.
-	CooldownMax string `yaml:"cooldown_max,omitempty"`
+	CooldownMax Dur `yaml:"cooldown_max,omitempty"`
 	// MaxRuns caps the runs a scan trigger starts per key (one finding);
 	// after that the finding is left to the escalation of the last run.
 	// Default 3. Scan triggers only.
@@ -47,7 +47,7 @@ type Trigger struct {
 	// Fallback is how often the trigger is polled (Go duration). Empty:
 	// every tick, or DefaultTriggerFallback with on:. A trigger with on:
 	// and no when conditions is never polled.
-	Fallback string `yaml:"fallback"`
+	Fallback Dur `yaml:"fallback"`
 	// Command runs a host command instead of creating a ticket or run.
 	Command *TriggerCommand `yaml:"command"`
 }
@@ -93,7 +93,7 @@ var EventFields = []string{"source", "event", "action", "repo", "branch", "workf
 // held until a human closes it.
 type TriggerCommand struct {
 	Run     string `yaml:"run"`
-	Timeout string `yaml:"timeout"` // Go duration, default 1m
+	Timeout Dur    `yaml:"timeout"` // Go duration, default 1m
 }
 
 // Store scan signals, computed by the controller from the store and its
@@ -139,7 +139,7 @@ const (
 // detail.
 type ScanSignal struct {
 	Signal string         `yaml:"signal"`
-	After  string         `yaml:"after"` // Go duration threshold
+	After  Dur            `yaml:"after"` // Go duration threshold
 	Check  string         `yaml:"check"`
 	Script string         `yaml:"script,omitempty"`
 	Args   map[string]any `yaml:"args,omitempty"`
@@ -155,11 +155,11 @@ type ScanSignal struct {
 	States     string `yaml:"states"`
 	Labels     string `yaml:"labels"`
 	SkipLabels string `yaml:"skip_labels"`
-	Poll       string `yaml:"poll"`
+	Poll       Dur    `yaml:"poll"`
 	// Grace skips issues updated (moved to Todo, edited) within it (JOB-26).
 	// Go duration; empty is off, so a fresh Todo issue starts at once. The
 	// fire-time store recheck already covers a run the planner just started.
-	Grace string `yaml:"grace"`
+	Grace Dur `yaml:"grace"`
 	// Start names a workflow (tracker linear, one issue var) the controller
 	// starts itself for each finding, with key linear-<KEY>, instead of the
 	// trigger's run (JOB-211). Empty: the trigger's run (a triage) takes it.
@@ -207,7 +207,7 @@ type TriggerWhen struct {
 	// It runs only after the store conditions hold.
 	Check string `yaml:"check"`
 	// CheckTimeout bounds one check run (Go duration, default 1m).
-	CheckTimeout string `yaml:"check_timeout"`
+	CheckTimeout Dur `yaml:"check_timeout"`
 
 	// Scan lists scan signals. Each finding (signal and subject) starts
 	// its own run with key scan:<signal>:<subject> (run.key_prefix
@@ -227,16 +227,16 @@ type TriggerWhen struct {
 // EditsWhen holds when a merged curator edit saw Runs runs in its pools
 // or Age passed since its merge (defaults 20 and 72h).
 type EditsWhen struct {
-	Runs int    `yaml:"runs"`
-	Age  string `yaml:"age"` // Go duration
+	Runs int `yaml:"runs"`
+	Age  Dur `yaml:"age"` // Go duration
 }
 
 // LearningsWhen holds when at least Min open learnings were recorded
 // since the trigger last fired (or, never fired, since the controller
 // started), or when Every passed since then and at least one was.
 type LearningsWhen struct {
-	Min   int    `yaml:"min"`
-	Every string `yaml:"every"` // Go duration; empty: threshold only
+	Min   int `yaml:"min"`
+	Every Dur `yaml:"every"` // Go duration; empty: threshold only
 	// Filters (#524), all optional and ANDed: kind globs, scope globs
 	// (global, repo:<owner/name>, pool:<name>) and source (agent or
 	// controller). Min and Every count only matching learnings.
@@ -271,8 +271,8 @@ type TriggerTicket struct {
 }
 
 func (c *Config) checkTrigger(name string, tr *Trigger) error {
-	if !namePattern.MatchString(name) {
-		return fmt.Errorf("name must match %s", namePattern)
+	if !pack.NamePattern.MatchString(name) {
+		return fmt.Errorf("name must match %s", pack.NamePattern)
 	}
 	w := tr.When
 	if len(w.Scan) > 0 {
@@ -297,7 +297,7 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if e.Runs < 0 {
 			return errors.New("when: edits.runs must be >= 0")
 		}
-		if err := checkDurations("when: edits.age", e.Age); err != nil {
+		if err := e.Age.check("when: edits.age"); err != nil {
 			return err
 		}
 	}
@@ -305,7 +305,7 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if l.Min < 1 {
 			return errors.New("when: learnings.min must be >= 1")
 		}
-		if err := checkDurations("when: learnings.every", l.Every); err != nil {
+		if err := l.Every.check("when: learnings.every"); err != nil {
 			return err
 		}
 		for _, k := range l.Kinds {
@@ -313,10 +313,8 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 				return fmt.Errorf("when: learnings.kinds: %w", err)
 			}
 		}
-		for _, s := range l.Scope {
-			if _, err := path.Match(s, ""); err != nil || s == "" {
-				return fmt.Errorf("when: learnings.scope %q is not a valid glob", s)
-			}
+		if err := checkGlobs("when: learnings.scope", l.Scope, true); err != nil {
+			return err
 		}
 		if l.Source != "" && l.Source != domain.LearningSourceAgent && l.Source != domain.LearningSourceController {
 			return fmt.Errorf("when: learnings.source %q must be agent or controller", l.Source)
@@ -326,7 +324,7 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if w.Check == "" {
 			return errors.New("when: check_timeout needs check")
 		}
-		if err := checkDurations("when: check_timeout", w.CheckTimeout); err != nil {
+		if err := w.CheckTimeout.check("when: check_timeout"); err != nil {
 			return err
 		}
 	}
@@ -356,14 +354,14 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 			return fmt.Errorf("when: timezone: %w", err)
 		}
 	}
-	if err := checkNonNegativeDuration("cooldown", tr.Cooldown); err != nil {
+	if err := tr.Cooldown.checkNonNeg("cooldown"); err != nil {
 		return err
 	}
 	if tr.CooldownMax != "" {
-		if err := checkDurations("cooldown_max", tr.CooldownMax); err != nil {
+		if err := tr.CooldownMax.check("cooldown_max"); err != nil {
 			return err
 		}
-		if base := Duration(tr.Cooldown, 0); base == 0 || Duration(tr.CooldownMax, 0) < base {
+		if base := tr.Cooldown.Or(0); base == 0 || tr.CooldownMax.Or(0) < base {
 			return errors.New("cooldown_max needs a cooldown and must be at least as long")
 		}
 	}
@@ -386,7 +384,7 @@ func (c *Config) checkTrigger(name string, tr *Trigger) error {
 		if strings.TrimSpace(cm.Run) == "" {
 			return errors.New("command: run is required")
 		}
-		if err := checkDurations("command: timeout", cm.Timeout); err != nil {
+		if err := cm.Timeout.check("command: timeout"); err != nil {
 			return err
 		}
 		return checkTriggerTemplates(tr, map[string]string{"command.run": cm.Run})

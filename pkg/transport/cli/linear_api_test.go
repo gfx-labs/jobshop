@@ -20,6 +20,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
@@ -258,7 +259,7 @@ func TestLinearCreateIntakeNote(t *testing.T) {
 			stdout, stderr = &out, &errb
 			t.Cleanup(func() { stdout, stderr = oldOut, oldErr })
 
-			err := linearCreateCmd{Team: "JOB", Title: "t", State: tc.state}.Run(g, l)
+			err := linearCreateCmd{CreateParams: linear.CreateParams{Team: "JOB", Title: "t", State: tc.state}}.Run(g, l)
 			require.NoError(t, err)
 			assert.Contains(t, out.String(), `"identifier": "JOB-9"`)
 			if !tc.note {

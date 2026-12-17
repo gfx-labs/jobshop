@@ -27,12 +27,9 @@ const maxChatText = 32 << 10
 // chat pool (an escalation thread or a desk:<id> session). Giving both
 // identifies an existing managed chat without scanning all sessions.
 type ChatSend struct {
-	Attachments []rpc.AttachmentContent `json:"attachments,omitempty"`
-	Session     string                  `json:"session,omitempty"`
-	Key         string                  `json:"key,omitempty"`
-	Text        string                  `json:"text"`
-	Interrupt   bool                    `json:"interrupt,omitempty"`
-	Refs        []string                `json:"refs,omitempty"`
+	rpc.SessionSendParams
+	Session string   `json:"session,omitempty"`
+	Refs    []string `json:"refs,omitempty"`
 }
 
 // errBadRequest marks client errors (400).
@@ -58,7 +55,8 @@ func (s *Server) chatSend(r *http.Request) (any, error) {
 	if (strings.TrimSpace(b.Text) == "" && len(b.Attachments) == 0) || len(b.Text) > maxChatText {
 		return nil, fmt.Errorf("%w: text must be 1 to %d bytes", errBadRequest, maxChatText)
 	}
-	p := rpc.SessionSendParams{Text: b.Text, Interrupt: b.Interrupt, Attachments: b.Attachments}
+	p := b.SessionSendParams
+	p.ID, p.Pool, p.Key, p.Attach = "", "", "", false
 	context, err := s.referenceContext(r, b.Refs)
 	if err != nil {
 		return nil, err
