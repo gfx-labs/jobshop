@@ -434,7 +434,7 @@ func TestQuestionAnswerGrant(t *testing.T) {
 	got = mustGet(t, c, chat.ID)
 	f, _ = domain.DecodeFields[domain.SessionFields](got)
 	assert.False(t, c.questionChatOpen(ctx, got, f), "settled")
-	unwatch := c.super.Watch(chat.ID)
+	unwatch := c.super.watch(chat.ID)
 	assert.True(t, c.questionChatOpen(ctx, got, f), "a Desk client is attached")
 	unwatch()
 }

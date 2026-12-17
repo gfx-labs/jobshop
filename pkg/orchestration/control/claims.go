@@ -130,7 +130,7 @@ func (c *Controller) claim(ctx context.Context, sc scope, p rpc.ClaimParams) (an
 			// claim a ticket pre-assigned to it by id.
 			return nil, fmt.Errorf("%w: session %s is cordoned", domain.ErrNoWork, holder)
 		}
-		r.Ticket, r.Claim, err = c.store.ClaimNext(ctx, c.claimNext(c.config(), pool, c.sessionRepo(ctx, holder), store.ClaimNext{
+		r.Ticket, r.Claim, err = c.store.ClaimNext(ctx, claimNext(c.config(), pool, c.sessionRepo(ctx, holder), store.ClaimNext{
 			Project: proj, Pool: pool, Holder: holder, Lease: c.leaseDur(),
 		}))
 		if err == nil && len(held) == 0 {

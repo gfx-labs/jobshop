@@ -24,7 +24,6 @@ import (
 	idgen "github.com/gfx-labs/jobshop/pkg/ids"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
@@ -209,7 +208,7 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	c.log, c.incidents, c.metrics = log, incidents, m
 	c.tracer, c.opt.Tracer = opt.Tracer, opt.Tracer
 	c.cgroups = sandbox.Cgroups{Setup: sandbox.Setup, Log: c.log}
-	c.super, c.minter = sessionmanager.NewSupervisor(), identity.NewMinter()
+	c.minter = identity.NewMinter()
 	c.backgroundChecks, c.offWake = true, make(chan struct{}, 1)
 	c.hookEngine().Remember(lc.runtime)
 	// The stream starts at the current end of history. Older rows are replay only.
@@ -285,7 +284,7 @@ func (c *Controller) serve() error {
 	for _, t := range open {
 		f, decodeErr := domain.DecodeFields[domain.SessionFields](t)
 		if decodeErr == nil && f.ReadOnly {
-			c.super.SetReadOnly(t.ID, true)
+			c.super.setReadOnly(t.ID, true)
 		}
 		if err := c.openSession(t); err != nil {
 			c.log.Warn("session socket", "session", t.ID, "err", err)

@@ -90,7 +90,7 @@ func (c *Controller) queueMessage(ctx context.Context, sess domain.Ticket, id, t
 	}
 	m, err := store.Create(ctx, c.store, f.From, draft)
 	if err == nil {
-		c.super.WakeRunner(sess.ID)
+		c.super.wakeRunner(sess.ID)
 	}
 	return m, err
 }
@@ -423,5 +423,5 @@ func (c *Controller) threadQuestion(ctx context.Context, q domain.Ticket, qm que
 
 // questionChatOpen keeps a chat open for follow-ups, threaded questions or Desk watchers.
 func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f domain.SessionFields) bool {
-	return conversation.QuestionChatOpen(ctx, c.store, f, c.super.Watched(s.ID))
+	return conversation.QuestionChatOpen(ctx, c.store, f, c.super.watched(s.ID))
 }

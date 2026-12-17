@@ -24,7 +24,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/eventstream"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/outage"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/stepexec"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
@@ -53,7 +52,7 @@ type Controller struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	configWatch    watchState
-	super          *sessionmanager.Supervisor
+	super          sessionSupervisor
 	sessionSocksMu sync.Mutex
 	sessionSocks   map[string]context.CancelFunc
 	draining       atomic.Bool
@@ -72,6 +71,10 @@ type Controller struct {
 	// scanHook, if set, runs at the end of each scan_sessions substep
 	// with its name (tests move a fake clock there, JOB-221).
 	scanHook func(substep string)
+	// hostAlive and ruleCmd let internal tests inject fakes; nil uses
+	// session.HostAlive and runRuleCommand.
+	hostAlive func(string) bool
+	ruleCmd   ruleCommandFunc
 	// gitMu serializes git commands on pool repos: concurrent fetches in
 	// one repo fail on the remote-ref lock.
 	gitMu sync.Mutex

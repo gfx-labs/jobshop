@@ -1,4 +1,4 @@
-package sessionmanager
+package control
 
 import (
 	"context"
@@ -17,35 +17,45 @@ import (
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
-	"github.com/gfx-labs/jobshop/pkg/storage/journal"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/logctx"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
 
 const (
-	defaultIdle     = 5 * time.Minute
-	defaultChatIdle = time.Hour
-	defaultTurn     = 2 * time.Hour
-	resolutionIdle  = "idle"
-	// Crashed is the resolution of a failed spawn or exhausted restart budget.
-	Crashed              = "crashed"
+	defaultIdle          = 5 * time.Minute
+	defaultChatIdle      = time.Hour
+	defaultTurn          = 2 * time.Hour
+	resolutionIdle       = "idle"
 	resolutionDrained    = "drained"
 	resolutionScaledDown = "scaled_down"
 	resolutionOOM        = "oom"
+	// resolutionConfigFailed ends a session whose agent refused a configured
+	// option (#304): a turn on the wrong model must not run silently.
+	resolutionConfigFailed = "config_failed"
 )
+
+// sessionEnd closes a session instead of retrying the host connection.
+type sessionEnd struct {
+	resolution, reason string
+	// permanent marks a spawn error that will repeat (host.Permanent).
+	permanent bool
+}
+
+func (e sessionEnd) Error() string { return "session ended: " + e.resolution }
 
 // One goroutine drives a runner. A controller restart builds another for
 // each open session, restoring the stored fields below (JOB-196).
 type runner struct {
 	// Fixed at startup from the controller and session ticket.
-	c                  *Manager
+	c                  *Controller
 	id, pool, dir      string
 	agent, projectName string
 	repo, traceParent  string
@@ -77,9 +87,14 @@ type runner struct {
 	traffic     session.Traffic // per turn; ACP callbacks take its own lock
 
 	// Only the runner goroutine accesses the ACP conversation.
-	conversation sessionrun.Conversation
-	jobsSince    time.Time // reset the grace period for background jobs
-	unclosed     sessionrun.Unclosed
+	// Persist the marks, not the summary itself. After a restart the journal
+	// or recall index supplies it again.
+	recoveryDue, seedDue bool
+	seed                 string
+	model, effort        string
+	skippedOpts          map[string]bool
+	jobsSince            time.Time // reset the grace period for background jobs
+	unclosed             unclosedState
 
 	// Per-turn state resets on restart.
 	turnTicket string
@@ -97,15 +112,6 @@ func (r *runner) setACPID(id string) {
 	r.mu.Lock()
 	r.acpSession = id
 	r.mu.Unlock()
-}
-
-// replaceConversation recovers when an agent forgets the session mid-turn.
-func (r *runner) replaceConversation(ctx context.Context, conn *acp.ClientSideConnection) error {
-	t, fields, err := r.c.LoadSession(ctx, r.id)
-	if err != nil {
-		return err
-	}
-	return r.conversation.Replace(ctx, conn, r.c.sessionCwd(t), fields)
 }
 
 // resetInjected forgets what the conversation holds: a new conversation
@@ -129,7 +135,7 @@ func (r *runner) saveOwn(what string, fn func(*domain.SessionFields)) {
 		return
 	}
 	ctx := context.WithoutCancel(r.ctx)
-	if err := r.c.UpdateSessionFields(ctx, r.id, fn); err != nil {
+	if err := r.c.updateSessionFields(ctx, r.id, fn); err != nil {
 		r.log.WarnContext(ctx, what, "err", err)
 	}
 }
@@ -168,7 +174,7 @@ func (r *runner) waitBackoff(ctx context.Context, conn *acp.ClientSideConnection
 		return nil
 	}
 	for {
-		d := until.Sub(r.c.Clock.Now())
+		d := until.Sub(r.c.now())
 		if d <= 0 {
 			r.setBackoff(time.Time{})
 			return nil
@@ -179,7 +185,7 @@ func (r *runner) waitBackoff(ctx context.Context, conn *acp.ClientSideConnection
 			return r.dropped(conn)
 		case <-r.restartWake:
 			return nil
-		case <-r.c.Clock.After(d):
+		case <-r.c.after(d):
 		}
 	}
 }
@@ -190,53 +196,49 @@ func (r *runner) backoff() time.Time {
 	return r.backoffUntil
 }
 
-// StartRunner drives a session only if its agent is configured here.
-func (c *Manager) StartRunner(cfg *config.Config, t domain.Ticket, f domain.SessionFields) {
+// startRunner drives a session only if its agent is configured here.
+func (c *Controller) startRunner(cfg *config.Config, t domain.Ticket, f domain.SessionFields) {
 	if _, ok := cfg.Agents[f.Agent]; !ok {
 		return
 	}
-	c.Super.mu.Lock()
-	defer c.Super.mu.Unlock()
-	if _, ok := c.Super.runners[t.ID]; ok {
+	c.super.mu.Lock()
+	defer c.super.mu.Unlock()
+	if c.super.runners == nil {
+		c.super.runners = map[string]*runner{}
+	}
+	if _, ok := c.super.runners[t.ID]; ok {
 		return
 	}
 	// Session and pool ride in ctx (JOB-49): every log call, store write
 	// and span under the runner carries them.
-	ctx := logctx.With(logctx.With(c.Context, "session", t.ID), "pool", t.Pool)
+	ctx := logctx.With(logctx.With(c.ctx, "session", t.ID), "pool", t.Pool)
 	ctx, cancel := context.WithCancel(ctx)
 	r := &runner{
-		c: c, id: t.ID, pool: t.Pool, dir: c.Root.SessionDir(t.ID),
+		c: c, id: t.ID, pool: t.Pool, dir: c.root.SessionDir(t.ID),
 		projectName: t.Project, traceParent: f.TraceParent, agent: f.Agent, repo: f.Repo,
 		injected: f.Injected, systemDue: f.SystemDue,
-		log: c.Log, ctx: ctx, cancel: cancel,
+		recoveryDue: f.RecoveryDue, seedDue: f.SeedDue,
+		log: c.log, ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), turnEnd: make(chan struct{}, 1),
 		restartWake: make(chan struct{}, 1), restartNow: make(chan struct{}, 1),
 		cancelNow: make(chan struct{}, 1),
 	}
-	r.conversation = sessionrun.Conversation{
-		Dir: r.dir, Log: r.log, SeedDue: f.SeedDue, RecoveryDue: f.RecoveryDue,
-		ResetInjected: r.resetInjected, SetID: r.setACPID, Dropped: r.dropped, Save: r.saveOwn,
-		Edit: func(ctx context.Context, fn func(*domain.SessionFields)) error {
-			return c.UpdateSessionFields(ctx, r.id, fn)
-		},
-		Recall: func(ctx context.Context) (string, error) { return journal.Load(ctx, c.Store, r.id) },
-	}
-	if f.BackoffUntil != nil && f.BackoffUntil.After(c.Clock.Now()) {
+	if f.BackoffUntil != nil && f.BackoffUntil.After(c.now()) {
 		r.backoffUntil = *f.BackoffUntil
 	}
 	if f.Delivered != nil {
 		r.delivered = *f.Delivered
 	}
-	c.Super.runners[t.ID] = r
-	c.Go(func() {
+	c.super.runners[t.ID] = r
+	c.wg.Go(func() {
 		defer close(r.done)
 		r.run()
 	})
 }
 
-// StopRunner ends a session's driver, agent and host, and waits for them.
-func (c *Manager) StopRunner(id string) {
-	r := c.Super.lookup(id)
+// stopRunner ends a session's driver, agent and host, and waits for them.
+func (c *Controller) stopRunner(id string) {
+	r := c.super.lookup(id)
 	if r != nil {
 		r.mu.Lock()
 		r.stopping = true
@@ -244,14 +246,14 @@ func (c *Manager) StopRunner(id string) {
 		r.cancel()
 		<-r.done
 	}
-	c.StopHost(c.Root.SessionDir(id))
+	c.stopHost(c.root.SessionDir(id))
 }
 
 func (r *runner) run() {
 	defer func() {
-		r.c.Super.mu.Lock()
-		delete(r.c.Super.runners, r.id)
-		r.c.Super.mu.Unlock()
+		r.c.super.mu.Lock()
+		delete(r.c.super.runners, r.id)
+		r.c.super.mu.Unlock()
 	}()
 	for r.ctx.Err() == nil {
 		err := r.session()
@@ -273,27 +275,29 @@ func (r *runner) run() {
 			}
 			continue
 		}
-		var end sessionrun.End
+		var end sessionEnd
 		if errors.As(err, &end) {
-			if end.Permanent {
+			if end.permanent {
 				// Before finish, which releases the ticket: no tick may start
 				// another session into the same error.
-				r.c.QuarantinePool(context.WithoutCancel(r.ctx), r.pool, end.Reason)
+				r.c.quarantinePool(context.WithoutCancel(r.ctx), r.pool, end.reason)
 			}
-			r.finish(end.Resolution, end.Reason)
+			r.finish(end.resolution, end.reason)
 			return
 		}
 		r.log.WarnContext(r.ctx, "session interrupted, restarting", "err", err)
 		r.lifecycle("restart", attribute.String("error", err.Error()))
-		r.c.Metrics.Restarts.Add(r.ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool)))
+		if r.c.metrics != nil {
+			r.c.metrics.Restarts.Add(r.ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool)))
+		}
 		if r.crashed() {
-			r.finish(Crashed, fmt.Sprintf("%d restarts in %s: %v", scaleplan.RestartLimit, scaleplan.RestartWindow, err))
+			r.finish(resolutionCrashed, fmt.Sprintf("%d restarts in %s: %v", scaleplan.RestartLimit, scaleplan.RestartWindow, err))
 			return
 		}
 		select {
 		case <-r.ctx.Done():
 			return
-		case <-r.c.Clock.After(r.c.Options.RestartDelay):
+		case <-r.c.after(r.c.opt.RestartDelay):
 		}
 	}
 }
@@ -301,47 +305,75 @@ func (r *runner) run() {
 func (r *runner) crashed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	recent, exhausted := scaleplan.RunnerCrash(r.crashes, r.c.Clock.Now())
+	recent, exhausted := scaleplan.RunnerCrash(r.crashes, r.c.now())
 	r.crashes = recent
 	return exhausted
+}
+
+// lifecycle records one session lifecycle event (spawn, adopt, restart,
+// end) as a span in the session's trace.
+func (r *runner) lifecycle(event string, attrs ...attribute.KeyValue) {
+	if r.c.tracer == nil {
+		return
+	}
+	ctx := telemetry.WithTraceParent(r.ctx, r.traceParent)
+	_, span := r.c.tracer.Start(ctx, "session "+event, trace.WithAttributes(append(attrs,
+		telemetry.AttrSession.String(r.id), telemetry.AttrPool.String(r.pool),
+		telemetry.AttrModel.String(r.model), telemetry.AttrEffort.String(r.effort))...))
+	span.End()
+}
+
+// client is the ACP client side for this runner's connection. A read-only
+// attention chat (#606) reads; it does not edit, run or delete until the
+// operator writes.
+func (r *runner) client() *session.Client {
+	return &session.Client{
+		Traffic: &r.traffic,
+		TurnEnd: r.turnEnd,
+		Refuse: func(kind *acp.ToolKind) bool {
+			return r.c.super.isReadOnly(r.id) && !conversation.ReadOnlyTool(kind)
+		},
+	}
 }
 
 // finish closes the session ticket, which releases its claims and socket.
 func (r *runner) finish(resolution, reason string) {
 	r.log.InfoContext(r.ctx, "session ended", "resolution", resolution, "reason", reason)
 	r.lifecycle("end", telemetry.AttrResolution.String(resolution))
-	r.c.StopHost(r.dir)
+	r.c.stopHost(r.dir)
 	ctx := context.WithoutCancel(r.ctx)
-	if resolution == Crashed || resolution == sessionrun.ConfigFailed {
+	if resolution == resolutionCrashed || resolution == resolutionConfigFailed {
 		// Pause before closing: a closed session frees a pool slot, and a
 		// supervisor tick before the pause would start another (#237).
 		// A rejected model repeats on every new session the same way.
-		r.c.PoolCrashed(r.pool, reason)
+		r.c.poolCrashed(r.pool, reason)
 	}
-	r.c.Metrics.SessionsEnded.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool),
-		telemetry.AttrResolution.String(resolution)))
-	if closed, err := store.Close(ctx, r.c.Store, "controller", r.id, nil, resolution); err != nil && !errors.Is(err, domain.ErrClosed) {
+	if r.c.metrics != nil {
+		r.c.metrics.SessionsEnded.Add(ctx, 1, metric.WithAttributes(telemetry.AttrPool.String(r.pool),
+			telemetry.AttrResolution.String(resolution)))
+	}
+	if closed, err := store.Close(ctx, r.c.store, "controller", r.id, nil, resolution); err != nil && !errors.Is(err, domain.ErrClosed) {
 		r.log.ErrorContext(r.ctx, "close session ticket", "err", err)
 	} else if err == nil {
-		r.c.CountClose(ctx, closed)
+		r.c.countClose(ctx, closed)
 	}
 	if reason != "" {
-		_, _ = store.AddComment(ctx, r.c.Store, "controller", r.id, reason)
+		_, _ = store.AddComment(ctx, r.c.store, "controller", r.id, reason)
 	}
-	if resolution == Crashed {
-		r.c.CrashRelease(ctx, r.id)
+	if resolution == resolutionCrashed {
+		r.c.crashRelease(ctx, r.id)
 	}
-	r.c.EndSession(ctx, r.c.Config(), r.id, "session "+resolution)
+	r.c.endSession(ctx, r.c.config(), r.id, "session "+resolution)
 }
 
 // session runs one host connection until it drops or the session ends.
 func (r *runner) session() error {
-	t, err := r.c.Store.Get(r.ctx, r.id)
+	t, err := r.c.store.Get(r.ctx, r.id)
 	if err != nil {
 		return err
 	}
 	if t.Status == domain.StatusClosed {
-		return sessionrun.End{Resolution: t.Resolution}
+		return sessionEnd{resolution: t.Resolution}
 	}
 	fields, err := domain.DecodeFields[domain.SessionFields](t)
 	if err != nil {
@@ -364,7 +396,7 @@ func (r *runner) session() error {
 				// counting toward the crash limit, as then.
 				return fmt.Errorf("spawn: %w", err)
 			}
-			return sessionrun.End{Resolution: Crashed, Reason: "spawn: " + err.Error(), Permanent: host.Permanent(err)}
+			return sessionEnd{resolution: resolutionCrashed, reason: "spawn: " + err.Error(), permanent: host.Permanent(err)}
 		}
 		r.lifecycle("spawn")
 		r.mu.Lock()
@@ -401,7 +433,7 @@ func (r *runner) session() error {
 	ctx, disconnect := session.WatchConnection(r.ctx, nc, conn)
 	defer disconnect()
 
-	if err := r.conversation.Open(ctx, conn, welcome.Initialize, fresh, fields, func() string { return r.c.sessionCwd(t) }); err != nil {
+	if err := r.openConversation(ctx, conn, welcome.Initialize, fresh, fields, t); err != nil {
 		return err
 	}
 
@@ -441,7 +473,7 @@ func (r *runner) staleEnv(t domain.Ticket, f domain.SessionFields) bool {
 	if err != nil {
 		return false
 	}
-	want, _, err := r.c.HostSpec(t, f)
+	want, _, err := r.c.hostSpec(t, f)
 	if err != nil {
 		return false
 	}
@@ -450,13 +482,13 @@ func (r *runner) staleEnv(t domain.Ticket, f domain.SessionFields) bool {
 
 // currentEnvStale is staleEnv for the session as stored now.
 func (r *runner) currentEnvStale() bool {
-	t, f, err := r.c.LoadSession(r.ctx, r.id)
+	t, f, err := r.c.loadSession(r.ctx, r.id)
 	return err == nil && r.staleEnv(t, f)
 }
 
 // idle: the session holds no in_progress ticket.
 func (r *runner) idle() bool {
-	held, err := r.c.Store.List(r.ctx, store.Filter{Holder: r.id, Status: domain.StatusInProgress})
+	held, err := r.c.store.List(r.ctx, store.Filter{Holder: r.id, Status: domain.StatusInProgress})
 	return err == nil && len(held) == 0
 }
 
@@ -466,22 +498,22 @@ func (r *runner) idle() bool {
 // session may end, and the commands it kills are logged and commented
 // on the session ticket.
 func (r *runner) holdForJobs(ctx context.Context) bool {
-	exe, _ := r.c.HostExe()
+	exe, _ := r.c.hostExe()
 	jobs := session.BackgroundJobs(r.agentPid, exe)
 	if len(jobs) == 0 {
 		r.jobsSince = time.Time{}
 		return false
 	}
 	if r.jobsSince.IsZero() {
-		r.jobsSince = r.c.Clock.Now()
+		r.jobsSince = r.c.now()
 		r.log.InfoContext(ctx, "idle session kept open for background jobs", "jobs", jobs)
 	}
-	if r.c.Clock.Now().Sub(r.jobsSince) < r.c.LeaseDur() {
+	if r.c.now().Sub(r.jobsSince) < r.c.leaseDur() {
 		return true
 	}
 	r.log.WarnContext(ctx, "ending idle session with background jobs still running", "jobs", jobs)
 	note := "Session ended with background jobs still running; they are killed with it:\n- " + strings.Join(jobs, "\n- ")
-	_, _ = store.AddComment(ctx, r.c.Store, "controller", r.id, note)
+	_, _ = store.AddComment(ctx, r.c.store, "controller", r.id, note)
 	return false
 }
 
@@ -531,7 +563,7 @@ func (r *runner) crashCount() int {
 	defer r.mu.Unlock()
 	n := 0
 	for _, t := range r.crashes {
-		if r.c.Clock.Now().Sub(t) < scaleplan.RestartWindow {
+		if r.c.now().Sub(t) < scaleplan.RestartWindow {
 			n++
 		}
 	}
@@ -541,11 +573,11 @@ func (r *runner) crashCount() int {
 // worktreeMissing reports whether the session's git worktree was deleted
 // under a live host (only pools with a repo get one).
 func (r *runner) worktreeMissing() bool {
-	t, err := r.c.Store.Get(r.ctx, r.id)
+	t, err := r.c.store.Get(r.ctx, r.id)
 	if err != nil {
 		return false
 	}
-	if repo, _ := r.c.sessionCheckout(r.c.Config(), t); repo == "" {
+	if repo, _ := r.c.sessionCheckout(r.c.config(), t); repo == "" {
 		return false
 	}
 	_, err = os.Stat(r.c.sessionCwd(t))
@@ -559,7 +591,7 @@ func (r *runner) refresh(nc net.Conn) error {
 
 func (r *runner) respawn(nc net.Conn) error {
 	_ = nc.Close()
-	r.c.StopHost(r.dir)
+	r.c.stopHost(r.dir)
 	return errRefresh
 }
 
@@ -573,7 +605,7 @@ func (r *runner) dropped(conn *acp.ClientSideConnection) error {
 			if ex.OOMKill {
 				// The pool's memory limit killed the agent; a restart would
 				// hit it again (#388).
-				return sessionrun.End{Resolution: resolutionOOM, Reason: fmt.Sprintf("memory limit: agent OOM killed (%s)", ex.Reason)}
+				return sessionEnd{resolution: resolutionOOM, reason: fmt.Sprintf("memory limit: agent OOM killed (%s)", ex.Reason)}
 			}
 			return fmt.Errorf("host exited: %s (code %d %s)", ex.Reason, ex.ExitCode, ex.Signal)
 		}

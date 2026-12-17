@@ -20,7 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	isolation "github.com/gfx-labs/jobshop/pkg/execution/sandbox"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
@@ -31,7 +30,7 @@ import (
 func TestNoteChangeWakes(t *testing.T) {
 	t.Parallel()
 	newCtrl := func() *Controller {
-		return &Controller{super: sessionmanager.NewSupervisor()}
+		return &Controller{}
 	}
 
 	open := domain.Ticket{Kind: domain.KindTask, Status: domain.StatusOpen, Pool: "dev"}

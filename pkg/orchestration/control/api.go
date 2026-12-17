@@ -7,7 +7,6 @@ import (
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ticketview"
@@ -92,19 +91,13 @@ func (c *Controller) now() time.Time { return c.clk().Now() }
 // after is time.After on the controller's clock.
 func (c *Controller) after(d time.Duration) <-chan time.Time { return c.clk().After(d) }
 
-// endSession stops a session's socket, frees everything it held and removes
-// its worktree.
-func (c *Controller) endSession(ctx context.Context, cfg *config.Config, id, reason string) {
-	c.sessions().EndSession(ctx, cfg, id, reason)
-}
-
 // sessionInfoOf is sessionInfo given the session's ticket (nil if it has
 // none) and the in-progress tickets it holds.
 func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain.Ticket) rpc.SessionInfo {
 	dir := c.root.SessionDir(id)
 	info := rpc.LiveSessionInfo(id, sess, held)
 	info.Alive, info.HostPid = session.HostAlive(dir), session.HostPid(dir)
-	c.super.FillInfo(id, &info)
+	c.super.fillInfo(id, &info)
 	if info.ToolTarget != "" || info.ToolIntent != "" {
 		// A command line can carry a secret: redact as the journal is.
 		red := c.redactor(sessionEnv(dir))
@@ -124,7 +117,7 @@ func (c *Controller) sessionInfoOf(id string, sess *domain.Ticket, held []domain
 
 // sessionBusy reports whether the controller runs a turn on the session now.
 func (c *Controller) sessionBusy(id string) bool {
-	return c.super.Busy(id)
+	return c.super.busy(id)
 }
 
 func (c *Controller) whoami(_ context.Context, sc scope, _ struct{}) (any, error) {

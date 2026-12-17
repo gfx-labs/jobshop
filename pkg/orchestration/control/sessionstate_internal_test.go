@@ -114,7 +114,7 @@ func TestDetachedHostSpawnStop(t *testing.T) {
 	dir := detachedHostDir(t)
 	testutil.WriteText(t, filepath.Join(dir, host.ExitFile), `{"reason":"old"}`)
 
-	d, err := c.sessions().StartDetachedHost("js-s1", dir)
+	d, err := c.startDetachedHost("js-s1", dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { session.StopDetached(dir, time.Second) })
 	assert.Equal(t, d.Pid, session.HostPid(dir), "host pid from supervisor.pid")
@@ -146,7 +146,7 @@ func TestDetachedHostCgroupFallback(t *testing.T) {
 		return sandbox.Delegation{Hosts: filepath.Join(t.TempDir(), "missing")}
 	}}
 	dir := detachedHostDir(t)
-	d, err := c.sessions().StartDetachedHost("js-s1", dir)
+	d, err := c.startDetachedHost("js-s1", dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { session.StopDetached(dir, time.Second) })
 	assert.True(t, d.Running())
@@ -163,7 +163,7 @@ func TestDetachedHostScopeFallback(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	c, logs := rulesController(t, rulesBase+"limits:\n  cgroup_driver: systemd\n")
 	dir := detachedHostDir(t)
-	d, err := c.sessions().StartDetachedHost("js-s1", dir)
+	d, err := c.startDetachedHost("js-s1", dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { session.StopDetached(dir, time.Second) })
 	assert.True(t, d.Running())

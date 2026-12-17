@@ -20,7 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/scaleplan"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionrun"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -70,8 +69,7 @@ func (c *Controller) saveScale(st scaleplan.Overrides) error {
 // cordon or uncordon, then start sessions within the brakes and host cap.
 func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map[string]bool) {
 	now := c.now()
-	backingOff := c.super.BackingOffPools()
-	sessionsSvc := c.sessions()
+	backingOff := c.super.backingOffPools()
 	var starts scaleplan.Starts
 	for _, name := range slices.Sorted(maps.Keys(cfg.Pools)) {
 		p := cfg.Pools[name]
@@ -88,9 +86,9 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if len(parked) > 0 && !c.sched.Drained(name) {
 			hostFree := -1
 			if cfg.Limits.MaxSessions > 0 {
-				hostFree = max(cfg.Limits.MaxSessions-sessionsSvc.HostCounted(ctx, cfg), 0)
+				hostFree = max(cfg.Limits.MaxSessions-c.hostCounted(ctx, cfg), 0)
 			}
-			if sessionsSvc.ResumeReady(ctx, name, p, len(sessions), hostFree, parked) > 0 {
+			if c.resumeReady(ctx, name, p, len(sessions), hostFree, parked) > 0 {
 				if sessions, working, parked, err = c.scaleSessions(ctx, name, held); err != nil {
 					continue
 				}
@@ -100,7 +98,7 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if p.MaxSessions == 0 {
 			continue // manual sessions only
 		}
-		ready, keyReady, err := sessionrun.ScaleDemand(ctx, c.store.List, name, p, parked)
+		ready, keyReady, err := scaleDemand(ctx, c.store.List, name, p, parked)
 		if err != nil {
 			continue
 		}
@@ -116,7 +114,7 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		plan, keys := scaleplan.Reconcile(desired, keyReady, sessions)
 		apply := func(op string, ids []string, cd *domain.Cordon) {
 			for _, id := range ids {
-				if err := sessionsSvc.SetCordon(ctx, "controller", id, cd); err != nil {
+				if err := c.setCordon(ctx, "controller", id, cd); err != nil {
 					c.log.WarnContext(ctx, "scale: "+op, "session", id, "err", err)
 					continue
 				}
@@ -128,14 +126,14 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		// Backoff (rate limit), a crash-loop pause, a host outage and spawn
 		// quarantine block scale up only: they never cordon.
 		if plan.Start > 0 && !backingOff[name] && !c.sched.Paused(name, c.now()) && !c.outages.Paused(name) {
-			starts.Request(name, p.Priority, plan.Start, sessionsSvc.SlotCapacity(ctx, cfg, name), keys)
+			starts.Request(name, p.Priority, plan.Start, c.slotCapacity(ctx, cfg, name), keys)
 		}
 	}
 	for _, grant := range starts.Grants(cfg.Limits.MaxSessions) {
 		name := grant.Pool
 		p := cfg.Pools[name]
 		for i := range grant.Count {
-			if _, err := sessionsSvc.NewSession(ctx, cfg, "controller", p.Project, name, p.Agent, "", "", "", grant.Repo(i)); err != nil {
+			if _, err := c.newSession(ctx, cfg, "controller", p.Project, name, p.Agent, "", "", "", grant.Repo(i)); err != nil {
 				c.log.ErrorContext(ctx, "start session", "pool", name, "err", err)
 				break
 			}
@@ -190,10 +188,6 @@ func (c *Controller) keepWarm(ctx context.Context, pool string) bool {
 	}
 	cordoned, _ := scaleplan.Rotation(sessions)
 	return len(sessions)-cordoned <= floor
-}
-
-func (c *Controller) sessionCordon(ctx context.Context, id string) *domain.Cordon {
-	return c.sessions().SessionCordon(ctx, id)
 }
 
 // scaleEvent counts a scale change and publishes it on events.subscribe.
@@ -254,7 +248,7 @@ func (c *Controller) sessionCordonRPC(ctx context.Context, sc scope, p rpc.Sessi
 		cd = &domain.Cordon{Reason: reason, By: sc.actor, At: c.now()}
 		op = "cordon"
 	}
-	if err := c.sessions().SetCordon(ctx, sc.actor, p.ID, cd); err != nil {
+	if err := c.setCordon(ctx, sc.actor, p.ID, cd); err != nil {
 		return rpc.SessionInfo{}, err
 	}
 	c.scaleEvent(ctx, t.Pool, op, p.ID, c.sched.View(t.Pool).Desired)
@@ -557,8 +551,8 @@ func (c *Controller) noteChange(h store.HistoryEntry, t *domain.Ticket) {
 		}
 		// Work pre-assigned to a session is claimed by that session whatever
 		// the ticket's pool.
-		if t.Holder != "" && t.Status == domain.StatusOpen && c.super != nil {
-			if pool, ok := c.super.Pool(t.Holder); ok {
+		if t.Holder != "" && t.Status == domain.StatusOpen {
+			if pool, ok := c.super.pool(t.Holder); ok {
 				c.sched.WakePool(pool)
 			}
 		}
@@ -578,11 +572,9 @@ func (c *Controller) wakeMessage(t *domain.Ticket) {
 		c.sched.WakePool(pool)
 		return
 	}
-	if c.super != nil {
-		if pool, ok := c.super.Pool(f.To); ok {
-			c.sched.WakePool(pool)
-			return
-		}
+	if pool, ok := c.super.pool(f.To); ok {
+		c.sched.WakePool(pool)
+		return
 	}
 	c.sched.WakeAllPools()
 }

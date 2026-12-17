@@ -132,7 +132,6 @@ func owners() []Owner {
 
 		// orchestration
 		{Pkg: "./pkg/orchestration/knowledgesvc", Target: "orchestration/knowledgesvc", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/sessionmanager", Target: "orchestration/sessionmanager", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/control/controltest", Target: "stay", Family: "orchestration", Child: "-", Harness: true},
 		{Pkg: "./pkg/orchestration/activity", Target: "stay", Family: "orchestration", Child: "-"},
@@ -145,7 +144,6 @@ func owners() []Owner {
 		{Pkg: "./pkg/orchestration/stepexec", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/threads", Target: "stay", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/triggers", Target: "stay", Family: "orchestration", Child: "-"},
-		{Pkg: "./pkg/orchestration/sessionrun", Target: "orchestration/sessionrun", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/eventstream", Target: "orchestration/eventstream", Family: "orchestration", Child: "-"},
 		{Pkg: "./pkg/orchestration/ticketview", Target: "orchestration/ticketview", Family: "orchestration", Child: "#1454"},
 		{Pkg: "./pkg/orchestration/tickprobe", Target: "orchestration/tickprobe", Family: "orchestration", Child: "#1454"},

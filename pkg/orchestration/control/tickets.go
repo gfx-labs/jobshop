@@ -210,10 +210,6 @@ func (c *Controller) labelRemove(ctx context.Context, sc scope, p rpc.LabelParam
 
 func countedSessions(open []domain.Ticket) int { return scaleplan.Counted(open) }
 
-func (c *Controller) assignDeferred(ctx context.Context, t domain.Ticket, session string) {
-	c.sessions().AssignDeferred(ctx, t, session)
-}
-
 // setPackMeta replaces one pack without overwriting concurrent edits to other packs.
 func (c *Controller) setPackMeta(ctx context.Context, actor, id, pack string, value any) (domain.Ticket, error) {
 	return c.editMeta(ctx, actor, id, func(_ domain.Ticket, m map[string]json.RawMessage) (bool, error) {

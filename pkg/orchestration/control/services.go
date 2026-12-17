@@ -12,7 +12,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/orchestration/knowledgesvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/offpass"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/sessionmanager"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/slotprovider"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/triggers"
@@ -32,7 +31,6 @@ type services struct {
 	ship      lazy[journal.Shipper]
 	off       lazy[offpass.Calls]
 	slots     lazy[slotprovider.Client]
-	sessions  lazy[sessionmanager.Manager]
 	knowledge lazy[knowledgesvc.Service]
 }
 
