@@ -112,6 +112,9 @@ func BaseListWhere(w *bqb.Query, f store.Filter, terms, ks []string, holderHint 
 		}
 	}
 	eq("project", f.Project)
+	if len(f.Projects) > 0 {
+		w.And("t.project IN (?)", f.Projects)
+	}
 	eq("pool", f.Pool)
 	if holderHint && f.Holder != "" {
 		// tickets_holder is a partial index (holder <> ''). SQLite cannot

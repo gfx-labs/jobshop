@@ -454,6 +454,8 @@ type Whoami struct {
 	User string `json:"user"`
 	// Role is the user's desk.access role; empty without a proxy user.
 	Role string `json:"role,omitempty"`
+	// Projects limits the user (desk.access.projects); empty is every project.
+	Projects []string `json:"projects,omitempty"`
 }
 
 func (s *Server) whoami(r *http.Request) (any, error) {
@@ -465,7 +467,7 @@ func (s *Server) whoami(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Whoami{User: u, Role: w.Role}, nil
+	return Whoami{User: u, Role: w.Role, Projects: w.Projects}, nil
 }
 
 // AttentionItem is one thing waiting on a human.

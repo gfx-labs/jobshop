@@ -126,6 +126,27 @@ desk:
 `whoami` and Desk's `/api/whoami` return the caller's role, so a UI can
 hide what it cannot do. The controller enforces it either way.
 
+`desk.access.projects` limits a viewer or operator to some projects:
+
+```yaml
+desk:
+  access:
+    users: {carol@example.com: operator}
+    projects:
+      carol@example.com: [hed]
+```
+
+Carol then sees and changes only tickets, runs, sessions, chats,
+artifacts and attention items in `hed`, gets only its events, and new
+tickets, runs and sessions default to it when it is her only project.
+Methods that span every project (config, pools, resources, learnings,
+journal search, recall, activity, triggers, identities) are refused, so
+Desk's system and improvements views stay empty for her, and she cannot
+subscribe to push notifications. A push subscription made before the
+limit keeps receiving every project's attention titles until it is
+removed from Desk's push state file. `whoami` lists her projects. Users
+not listed see every project; an admin cannot be listed.
+
 A run records the person it is for as `meta.requester.user` on the run
 and its steps:
 

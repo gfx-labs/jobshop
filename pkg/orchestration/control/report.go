@@ -143,13 +143,13 @@ func (c *Controller) answerQuestion(ctx context.Context, sc scope, p rpc.AnswerP
 	if err != nil {
 		return nil, err
 	}
+	if !sc.sees(qt.Project) {
+		return nil, sc.notIn(qt.Project)
+	}
 	from := sc.actor
 	switch {
 	case !sc.admin:
 		// A session cannot name someone else as the answerer.
-		if qt.Project != sc.project {
-			return nil, forbidden("question %s is in project %s, not %s", qt.ID, qt.Project, sc.project)
-		}
 		from = c.chatAnswerFrom(ctx, sc)
 	case p.From != "":
 		from = p.From

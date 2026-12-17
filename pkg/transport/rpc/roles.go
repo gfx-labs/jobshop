@@ -40,6 +40,32 @@ var operatorMethods = []string{
 	MethodArtifactAck, MethodLearnAdd, MethodLearnUpdate,
 }
 
+// projectLimitMethods are what a user limited by desk.access.projects may
+// call: each checks the project of every ticket, session or pool it reads
+// or changes, or filters its results. The rest span every project (config,
+// pools, learnings, journal search, activity) and are refused, so a new
+// method is refused until it is checked and added here.
+var projectLimitMethods = []string{
+	MethodWhoami, MethodVersion, MethodDeskConfig, MethodEventsSubscribe, MethodSessionSubscribe,
+	MethodTicketShow, MethodTicketTrace, MethodTicketGraph, MethodTicketTimeline, MethodTicketList, MethodReady,
+	MethodRunShow, MethodRunList, MethodBatchShow, MethodBatchList, MethodAttention,
+	MethodSessionList, MethodSessionJournal, MethodSessionPrompt, MethodSessionSandbox,
+	MethodArtifactList, MethodArtifactShow, MethodWaitList, MethodSystemStatus,
+	MethodTicketCreate, MethodTicketUpdate, MethodTicketClose, MethodTicketReopen, MethodTicketUndefer,
+	MethodCommentAdd, MethodLabelAdd, MethodLabelRemove, MethodEdgeAdd, MethodEdgeRemove,
+	MethodRunStart, MethodRunCancel, MethodRunResume, MethodBatchStart,
+	MethodAttentionAnswer, MethodAttentionChat, MethodQuestionAnswer, MethodDecisionResolve,
+	MethodChatManage, MethodDeskCommand, MethodSessionNew, MethodSessionSend, MethodSessionCancel,
+	MethodSessionRename, MethodSessionClose, MethodSessionRestart, MethodWaitAdd, MethodWaitClear,
+	MethodArtifactAck,
+}
+
+// ProjectLimitAllows reports whether a project-limited Desk user may call
+// method. Its role is checked separately.
+func ProjectLimitAllows(method string) bool {
+	return slices.Contains(projectLimitMethods, method)
+}
+
 // RoleAllows reports whether role may call method. An unknown role allows
 // nothing.
 func RoleAllows(role, method string) bool {

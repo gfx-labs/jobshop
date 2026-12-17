@@ -42,6 +42,9 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 	if err != nil {
 		return nil, err
 	}
+	if !sc.sees(t.Project) {
+		return nil, sc.notIn(t.Project)
+	}
 	if t.Kind != domain.KindSession {
 		return nil, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
 	}

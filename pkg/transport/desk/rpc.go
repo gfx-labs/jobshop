@@ -88,6 +88,9 @@ func (s *Server) rpcList(r *http.Request) (any, error) {
 		if user != "" && !rpc.RoleAllows(dc.RoleOf(user), m) {
 			continue
 		}
+		if user != "" && len(dc.ProjectsOf(user)) > 0 && !rpc.ProjectLimitAllows(m) {
+			continue
+		}
 		out.Methods = append(out.Methods, m)
 		spec := rpc.Specs[m]
 		out.Schemas[m] = RPCSchema{

@@ -54,8 +54,8 @@ func (c *Controller) sessionCloseRPC(ctx context.Context, sc scope, p rpc.Sessio
 	if t.Kind != domain.KindSession {
 		return nil, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
 	}
-	if !sc.admin && t.Project != sc.project {
-		return nil, forbidden("session %s is not in project %s", p.ID, sc.project)
+	if !sc.sees(t.Project) {
+		return nil, sc.notIn(t.Project)
 	}
 	if t.Status == domain.StatusClosed {
 		return nil, fmt.Errorf("%w: session %s", domain.ErrClosed, p.ID)
@@ -171,6 +171,9 @@ func (c *Controller) sessionRenameRPC(ctx context.Context, sc scope, p rpc.Sessi
 			return nil, err
 		}
 	}
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
+	}
 	name := strings.Join(strings.Fields(p.Name), " ")
 	if utf8.RuneCountInString(name) > maxDisplayName {
 		return nil, fmt.Errorf("%w: name is longer than %d characters", domain.ErrInvalid, maxDisplayName)
@@ -190,6 +193,9 @@ func (c *Controller) sessionNew(ctx context.Context, sc scope, p rpc.SessionNewP
 	}
 	proj, err := c.project(sc, p.Project)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.checkPool(sc, p.Pool); err != nil {
 		return nil, err
 	}
 	cfg := c.config()
@@ -218,9 +224,13 @@ func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionLis
 	if err != nil {
 		return nil, err
 	}
+	_, projects, err := sc.listProject("")
+	if err != nil {
+		return nil, err
+	}
 	var tickets []domain.Ticket
 	for _, s := range q.Statuses {
-		ts, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: s, Limit: store.NoLimit})
+		ts, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: s, Projects: projects, Limit: store.NoLimit})
 		if err != nil {
 			return nil, err
 		}
@@ -271,7 +281,8 @@ func (c *Controller) sessionList(ctx context.Context, sc scope, p rpc.SessionLis
 		delete(orphans, t.ID)
 		out = append(out, info)
 	}
-	if q.EndedOnly {
+	if q.EndedOnly || sc.limited() {
+		// Orphan hosts have no ticket to place them in a project.
 		return out, nil
 	}
 
@@ -318,6 +329,9 @@ func (c *Controller) sessionRestart(ctx context.Context, sc scope, p rpc.Session
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
 	}
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
+	}
 	if _, err := c.openSessionTicket(ctx, p.ID); err != nil {
 		return nil, err
 	}
@@ -338,6 +352,9 @@ func (c *Controller) sessionCancel(ctx context.Context, sc scope, p rpc.IDParams
 	}
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
+	}
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
 	}
 	cancelled, err := c.super.cancel(p.ID)
 	if err != nil {
@@ -421,6 +438,9 @@ func (c *Controller) sessionPrompt(ctx context.Context, sc scope, p rpc.SessionP
 	}
 	if p.ID == "" {
 		return nil, fmt.Errorf("%w: session id is required", domain.ErrInvalid)
+	}
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
 	}
 	sess, err := c.openSessionTicket(ctx, p.ID)
 	if err != nil {

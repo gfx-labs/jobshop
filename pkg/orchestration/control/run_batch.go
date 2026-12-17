@@ -188,8 +188,8 @@ func (c *Controller) batchShow(ctx context.Context, sc scope, p rpc.IDParams) (a
 	if b.Kind != domain.KindBatch {
 		return nil, fmt.Errorf("%w: %s is a %s, not a batch", domain.ErrInvalid, p.ID, b.Kind)
 	}
-	if !sc.admin && b.Project != sc.project {
-		return nil, forbidden("session is scoped to project %s", sc.project)
+	if !sc.sees(b.Project) {
+		return nil, sc.notIn(b.Project)
 	}
 	res, err := c.batchResult(ctx, b)
 	if err != nil {
@@ -205,10 +205,11 @@ func (c *Controller) batchShow(ctx context.Context, sc scope, p rpc.IDParams) (a
 
 // batchList returns open batches in the requested scope.
 func (c *Controller) batchList(ctx context.Context, sc scope, p rpc.BatchListParams) (any, error) {
-	if !sc.admin {
-		p.Project = sc.project
+	project, projects, err := sc.listProject(p.Project)
+	if err != nil {
+		return nil, err
 	}
-	return c.store.List(ctx, store.Filter{Project: p.Project, Kind: domain.KindBatch, Status: domain.StatusOpen, Order: store.OrderNewest, Limit: p.Limit})
+	return c.store.List(ctx, store.Filter{Project: project, Projects: projects, Kind: domain.KindBatch, Status: domain.StatusOpen, Order: store.OrderNewest, Limit: p.Limit})
 }
 
 // Run titles (JOB-133). A run of a workflow with an issue or PR var is

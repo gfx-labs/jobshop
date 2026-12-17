@@ -299,7 +299,7 @@ func (c *Config) checkRuntime() error {
 	if err := c.validateIngest(); err != nil {
 		return err
 	}
-	if err := c.Desk.validate(); err != nil {
+	if err := c.Desk.validate(c.Projects); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
 	if err := c.validateAdmission(); err != nil {

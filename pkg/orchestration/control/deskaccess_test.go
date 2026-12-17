@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,10 +22,11 @@ import (
 func accessRoot(t *testing.T) *controltest.Controller {
 	t.Helper()
 	t.Parallel()
-	root := newConfig().pack("pack.cue").idlePool("dev", "").with(`
+	root := newConfig().projects("js", "hed").defaultProject("js").pack("pack.cue").idlePool("dev", "").idlePool("hp", "project: hed").with(`
 desk:
   access:
-    users: {op@x: operator, boss@x: admin}
+    users: {op@x: operator, boss@x: admin, hed@x: operator}
+    projects: {hed@x: [hed]}
 `).root(t)
 	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {
 	path:   "."
@@ -32,6 +34,7 @@ desk:
 	workflows: {
 		ask: steps: [{id: "do", pool: "dev", title: "Do", prompt: "For {{.requested_by}}"}]
 		cmd: steps: [{id: "echo", type: "command", run: "printf 'by=%s' '{{.requested_by}}'"}]
+		hask: steps: [{id: "do", pool: "hp", title: "Do", prompt: "Do"}]
 	}
 }
 `)
@@ -144,4 +147,56 @@ func TestRunRequester(t *testing.T) {
 	var follow rpc.RunResult
 	require.NoError(t, s.Call(ctx, rpc.MethodRunStart, rpc.RunStartParams{Workflow: "ask", Key: "d"}, &follow))
 	assert.Equal(t, "op@x", domain.RequesterOf(follow.Run.Meta), "a session's run inherits its ticket's requester")
+}
+
+// TestDeskProjectLimit: a user in desk.access.projects reads, changes and
+// is notified about only its projects, and cannot call what spans them all.
+func TestDeskProjectLimit(t *testing.T) {
+	c := accessRoot(t)
+	admin := c.Admin
+	ctx := t.Context()
+	hed := rpc.WithActor(ctx, rpc.DeskActorPrefix+"hed@x")
+	events, _ := subscribe(hed, t, c, c.Root.AdminSocket(), rpc.EventsSubscribeParams{})
+
+	var other, mine domain.Ticket
+	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "js work"}, &other))
+	require.NoError(t, admin.Call(hed, rpc.MethodTicketCreate, rpc.CreateParams{Title: "hed work"}, &mine))
+	assert.Equal(t, "hed", mine.Project, "the only listed project is the default")
+	require.ErrorIs(t, admin.Call(hed, rpc.MethodTicketCreate, rpc.CreateParams{Title: "x", Project: "js"}, nil), rpc.ErrForbidden)
+	require.ErrorIs(t, admin.Call(hed, rpc.MethodTicketCreate, rpc.CreateParams{Title: "x", ParentID: other.ID}, nil), rpc.ErrForbidden)
+
+	var list []domain.Ticket
+	require.NoError(t, admin.Call(hed, rpc.MethodTicketList, rpc.ListParams{}, &list))
+	require.Len(t, list, 1)
+	assert.Equal(t, mine.ID, list[0].ID)
+	require.ErrorIs(t, admin.Call(hed, rpc.MethodTicketList, rpc.ListParams{Project: "js"}, nil), rpc.ErrForbidden)
+
+	require.NoError(t, admin.Call(hed, rpc.MethodTicketShow, rpc.IDParams{ID: mine.ID}, nil))
+	for method, params := range map[string]any{
+		rpc.MethodTicketShow:  rpc.IDParams{ID: other.ID},
+		rpc.MethodTicketGraph: rpc.GraphParams{ID: other.ID},
+		rpc.MethodTicketTrace: rpc.TraceParams{ID: other.ID},
+		rpc.MethodCommentAdd:  rpc.CommentParams{ID: other.ID, Body: "hi"},
+		rpc.MethodTicketClose: rpc.CloseParams{ID: other.ID},
+		rpc.MethodEdgeAdd:     rpc.EdgeParams{From: mine.ID, To: other.ID, Kind: domain.EdgeBlocks},
+		rpc.MethodRunStart:    rpc.RunStartParams{Workflow: "ask"},
+		rpc.MethodConfigShow:  struct{}{},
+		rpc.MethodSessionNew:  rpc.SessionNewParams{Agent: "fake", Pool: "dev"},
+	} {
+		assert.ErrorIs(t, admin.Call(hed, method, params, nil), rpc.ErrForbidden, method)
+	}
+
+	var run rpc.RunResult
+	require.NoError(t, admin.Call(hed, rpc.MethodRunStart, rpc.RunStartParams{Workflow: "hask"}, &run))
+	require.NoError(t, admin.Call(ctx, rpc.MethodRunStart, rpc.RunStartParams{Workflow: "ask"}, nil))
+	var runs []domain.Ticket
+	require.NoError(t, admin.Call(hed, rpc.MethodRunList, rpc.RunListParams{}, &runs))
+	require.Len(t, runs, 1)
+	assert.Equal(t, run.Run.ID, runs[0].ID)
+
+	// Events arrive in order, so the js ticket's create came before this.
+	require.Eventually(t, func() bool { return events.has(rpc.EventKindTicket, "create", mine.ID) }, controltest.DialWait, 10*time.Millisecond)
+	for _, ev := range events.get() {
+		assert.NotEqual(t, other.ID, ev.ID, "no events about another project's tickets")
+	}
 }

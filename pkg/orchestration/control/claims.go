@@ -257,6 +257,9 @@ func (c *Controller) closeTicketIn(ctx context.Context, cfg *config.Config, sc s
 	if err != nil {
 		return nil, err
 	}
+	if err := c.checkTickets(ctx, sc, id); err != nil {
+		return nil, err
+	}
 	if err := p.Normalize(); err != nil {
 		return nil, err
 	}

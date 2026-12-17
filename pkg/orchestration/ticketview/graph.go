@@ -109,7 +109,7 @@ func (c *View) graphWalk(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) 
 		if err != nil {
 			return rpc.GraphResult{}, nil, err
 		}
-		if !sc.Admin && t.Project != sc.Project {
+		if !sc.Sees(t.Project) {
 			if i == 0 {
 				return rpc.GraphResult{}, nil, fmt.Errorf("%w: ticket belongs to another project", rpc.ErrForbidden)
 			}

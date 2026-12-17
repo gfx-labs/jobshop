@@ -1,8 +1,10 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
@@ -16,11 +18,72 @@ import (
 )
 
 func scopeOf(w rpc.Whoami) scope {
-	return scope{admin: w.Admin, actor: w.Actor, role: w.Role, session: w.Session, project: w.Project, pool: w.Pool}
+	return scope{admin: w.Admin, actor: w.Actor, role: w.Role, session: w.Session, project: w.Project, pool: w.Pool, projects: w.Projects}
 }
 
 func (sc scope) identity() rpc.Whoami {
-	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Role: sc.role, Session: sc.session, Project: sc.project, Pool: sc.pool}
+	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Role: sc.role, Session: sc.session, Project: sc.project, Pool: sc.pool, Projects: sc.projects}
+}
+
+// sees reports whether the caller may read or act in project (rpc.Whoami.Sees).
+func (sc scope) sees(project string) bool { return sc.identity().Sees(project) }
+
+// notIn refuses a project the caller does not see.
+func (sc scope) notIn(project string) error {
+	if !sc.admin {
+		return forbidden("session is scoped to project %s", sc.project)
+	}
+	return forbidden("%s is limited to projects %s, not %s", sc.actor, strings.Join(sc.projects, ", "), project)
+}
+
+// limited reports a project-limited Desk user, the one admin caller whose
+// reads are narrowed to some projects.
+func (sc scope) limited() bool { return sc.admin && len(sc.projects) > 0 }
+
+// listProject narrows a list to what the caller sees: the one project to
+// filter by, or the set when a project-limited Desk user named none.
+func (sc scope) listProject(asked string) (string, []string, error) {
+	switch {
+	case !sc.admin:
+		return sc.project, nil, nil
+	case asked != "" && !sc.sees(asked):
+		return "", nil, sc.notIn(asked)
+	case asked == "" && sc.limited():
+		return "", sc.projects, nil
+	}
+	return asked, nil, nil
+}
+
+// checkTickets refuses a project-limited Desk user any ticket outside its
+// projects. Sessions are scoped per method, so it passes every other caller.
+func (c *Controller) checkTickets(ctx context.Context, sc scope, ids ...string) error {
+	if !sc.limited() {
+		return nil
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		t, err := c.store.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !sc.sees(t.Project) {
+			return sc.notIn(t.Project)
+		}
+	}
+	return nil
+}
+
+// checkPool refuses a project-limited Desk user a pool outside its projects.
+func (c *Controller) checkPool(sc scope, pool string) error {
+	if !sc.limited() || pool == "" {
+		return nil
+	}
+	if p := c.config().Pools[pool].Project; !sc.sees(p) {
+		return sc.notIn(p)
+	}
+	return nil
 }
 
 // isAdmin reports whether the caller has full admin authority, not only
@@ -65,16 +128,26 @@ func (c *Controller) requireGrantWhoami(w rpc.Whoami, method, what string) error
 	return c.requireGrant(scopeOf(w), method, what)
 }
 
-// project picks the request's project: a session is pinned to its own.
+// project picks the request's project: a session is pinned to its own, a
+// project-limited Desk user to its listed ones.
 func (c *Controller) project(sc scope, asked string) (string, error) {
 	if !sc.admin {
 		if asked != "" && asked != sc.project {
-			return "", forbidden("session is scoped to project %s", sc.project)
+			return "", sc.notIn(asked)
 		}
 		return sc.project, nil
 	}
 	if asked == "" {
 		asked = c.config().DefaultProject
+		if sc.limited() && !sc.sees(asked) {
+			if len(sc.projects) > 1 {
+				return "", fmt.Errorf("%w: %s works in several projects; name one", domain.ErrInvalid, sc.actor)
+			}
+			asked = sc.projects[0]
+		}
+	}
+	if !sc.sees(asked) {
+		return "", sc.notIn(asked)
 	}
 	if asked == "" {
 		return "", fmt.Errorf("%w: no project given and no default_project configured", domain.ErrInvalid)
@@ -189,7 +262,40 @@ func (c *Controller) eventsSubscribe(ctx context.Context, sc scope, p rpc.Events
 		return nil, fmt.Errorf("%w: subscribe needs a socket connection", domain.ErrInvalid)
 	}
 	emit := func(ev rpc.Event) error { return sc.peer.conn.SendNotification(ctx, rpc.NotifyEvent, ev) }
+	if sc.limited() {
+		emit = c.projectEvents(ctx, sc, emit)
+	}
 	return c.events.Subscribe(ctx, c.store, p, emit)
+}
+
+// projectEvents drops events about tickets, sessions and pools outside a
+// project-limited Desk user's projects. Events with none of those (system,
+// state, activity, stream control) carry no project data and pass.
+func (c *Controller) projectEvents(ctx context.Context, sc scope, emit func(rpc.Event) error) func(rpc.Event) error {
+	projects := map[string]string{} // ticket id -> project; a ticket never changes project
+	return func(ev rpc.Event) error {
+		var project string
+		switch id := cmp.Or(ev.ID, ev.Session); {
+		case id != "":
+			p, ok := projects[id]
+			if !ok {
+				t, err := c.store.Get(ctx, id)
+				if err != nil {
+					return nil // gone, or not readable: nothing to show
+				}
+				p, projects[id] = t.Project, t.Project
+			}
+			project = p
+		case ev.Pool != "":
+			project = c.config().Pools[ev.Pool].Project
+		default:
+			return emit(ev)
+		}
+		if !sc.sees(project) {
+			return nil
+		}
+		return emit(ev)
+	}
 }
 
 func (c *Controller) views() *ticketview.View {

@@ -237,6 +237,16 @@ func (s *Server) pushKey(*http.Request) (any, error) {
 }
 
 func (s *Server) pushSubscribe(r *http.Request) (any, error) {
+	if userFrom(r.Context()) != "" {
+		// Pushes carry every project's attention titles.
+		w, err := rpc.Call[rpc.Whoami](r.Context(), s.ctl, rpc.MethodWhoami, struct{}{})
+		if err != nil {
+			return nil, err
+		}
+		if len(w.Projects) > 0 {
+			return nil, fmt.Errorf("%w: push notifications span every project; %s is limited to %s", errForbidden, w.Actor, strings.Join(w.Projects, ", "))
+		}
+	}
 	var sub Subscription
 	if err := decodeLimit(r, &sub, 8<<10); err != nil {
 		return nil, err
