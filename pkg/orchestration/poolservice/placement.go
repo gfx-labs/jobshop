@@ -19,15 +19,7 @@ import (
 
 // ResolvePlacement fills a step's placement from run vars.
 func ResolvePlacement(cfg *config.Config, w *config.Workflow, p *config.Placement, vars map[string]any) (*domain.StepPlacement, error) {
-	opts, err := cfg.ResolvePlacement(w, p, vars)
-	if err != nil {
-		return nil, err
-	}
-	sp := &domain.StepPlacement{PreferMS: p.PreferDuration().Milliseconds()}
-	for _, o := range opts {
-		sp.Options = append(sp.Options, domain.PlacementOption{Pool: o.Pool, Resources: o.Resources, Weight: o.Weight})
-	}
-	return sp, nil
+	return cfg.ResolvePlacement(w, p, vars)
 }
 
 // PlaceSteps re-places open steps with placement options.

@@ -95,13 +95,13 @@ package github
 				max_sessions: V.dev_sessions
 				model:        V.dev_model
 				effort:       V.dev_effort
-				prompt_file:  "\(V.asset_prefix)prompts/\(V.tracker)/dev.md"
+				prompt_file:  "\(V.asset_prefix)prompts/dev.md"
 			}
 			"dev-sonnet": _pool & {
 				max_sessions: V.dev_sonnet_sessions
 				model:        V.dev_sonnet_model
 				effort:       V.dev_sonnet_effort
-				prompt_file:  "\(V.asset_prefix)prompts/\(V.tracker)/dev.md"
+				prompt_file:  "\(V.asset_prefix)prompts/dev.md"
 			}
 			plan: _pool & {
 				max_sessions: 1

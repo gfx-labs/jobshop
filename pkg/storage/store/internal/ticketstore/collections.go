@@ -142,9 +142,7 @@ func (c *collection) many(ctx context.Context, db DBTX, q *bqb.Query) ([]store.R
 	if err != nil {
 		return nil, err
 	}
-	return scanMany(ctx, db, text, func(r *sql.Rows) (store.Record, error) {
-		return c.scan(r)
-	}, args...)
+	return scanMany(ctx, db, text, c.scan, args...)
 }
 
 func (c *collection) exec(ctx context.Context, db DBTX, q *bqb.Query) (int64, error) {
@@ -225,6 +223,7 @@ func (c *collection) get(key string) *bqb.Query {
 }
 
 func (c *collection) Put(ctx context.Context, r store.Record) (rec store.Record, created bool, err error) {
+	defer slow(ctx, "put", c.spec.Name, time.Now(), &err)
 	if r.Key == "" {
 		return rec, false, fmt.Errorf("%w: %s: record needs a key", domain.ErrInvalid, c.spec.Name)
 	}
@@ -280,6 +279,7 @@ func (c *collection) existingUnique(ctx context.Context, tx *sql.Tx, r store.Rec
 }
 
 func (c *collection) Get(ctx context.Context, key string) (rec store.Record, err error) {
+	defer slow(ctx, "get", c.spec.Name, time.Now(), &err)
 	err = c.read(ctx, func(db DBTX) error {
 		var err error
 		rec, err = c.one(ctx, db, c.get(key))
@@ -289,6 +289,7 @@ func (c *collection) Get(ctx context.Context, key string) (rec store.Record, err
 }
 
 func (c *collection) Update(ctx context.Context, r store.Record) (rec store.Record, err error) {
+	defer slow(ctx, "update", c.spec.Name, time.Now(), &err)
 	if r.Key == "" {
 		return rec, fmt.Errorf("%w: %s: record needs a key", domain.ErrInvalid, c.spec.Name)
 	}
@@ -341,6 +342,7 @@ func (c *collection) whyNot(ctx context.Context, tx *sql.Tx, r store.Record, now
 }
 
 func (c *collection) List(ctx context.Context, f store.RecordFilter) (out []store.Record, err error) {
+	defer slow(ctx, "list", c.spec.Name, time.Now(), &err)
 	q, err := c.listQuery(f)
 	if err != nil {
 		return nil, err
@@ -353,30 +355,25 @@ func (c *collection) List(ctx context.Context, f store.RecordFilter) (out []stor
 	return out, err
 }
 
-func (c *collection) Count(ctx context.Context, f store.RecordFilter) (map[string]int, error) {
+func (c *collection) Count(ctx context.Context, f store.RecordFilter) (out map[string]int, err error) {
+	defer slow(ctx, "count", c.spec.Name, time.Now(), &err)
 	text, args, err := c.countQuery(f)
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]int
 	err = c.read(ctx, func(db DBTX) error {
-		rows, err := db.QueryContext(ctx, text, args...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
 		m := map[string]int{}
-		for rows.Next() {
+		if err := eachQuery(ctx, db, text, func(r *sql.Rows) error {
 			var (
 				st string
 				n  int
 			)
-			if err := rows.Scan(&st, &n); err != nil {
+			if err := r.Scan(&st, &n); err != nil {
 				return err
 			}
 			m[st] = n
-		}
-		if err := rows.Err(); err != nil {
+			return nil
+		}, args...); err != nil {
 			return err
 		}
 		out = m
@@ -386,6 +383,7 @@ func (c *collection) Count(ctx context.Context, f store.RecordFilter) (map[strin
 }
 
 func (c *collection) Claim(ctx context.Context, f store.RecordFilter, holder string, lease time.Duration) (rec store.Record, err error) {
+	defer slow(ctx, "claim", c.spec.Name, time.Now(), &err)
 	if f.Empty() || holder == "" || lease <= 0 {
 		return rec, fmt.Errorf("%w: %s: claim needs a filter, a holder and a lease", domain.ErrInvalid, c.spec.Name)
 	}
@@ -468,6 +466,7 @@ func (c *collection) candidate(ctx context.Context, tx *sql.Tx, f store.RecordFi
 }
 
 func (c *collection) Renew(ctx context.Context, key, holder string, lease time.Duration) (rec store.Record, err error) {
+	defer slow(ctx, "renew", c.spec.Name, time.Now(), &err)
 	if holder == "" || lease <= 0 {
 		return rec, fmt.Errorf("%w: %s: renew needs a holder and a lease", domain.ErrInvalid, c.spec.Name)
 	}
@@ -488,6 +487,7 @@ func (c *collection) Renew(ctx context.Context, key, holder string, lease time.D
 }
 
 func (c *collection) Delete(ctx context.Context, f store.RecordFilter) (n int, err error) {
+	defer slow(ctx, "delete", c.spec.Name, time.Now(), &err)
 	if f.Empty() {
 		return 0, fmt.Errorf("%w: %s: delete needs a filter", domain.ErrInvalid, c.spec.Name)
 	}
@@ -508,7 +508,8 @@ func (c *collection) Delete(ctx context.Context, f store.RecordFilter) (n int, e
 	return n, err
 }
 
-func (c *collection) Search(ctx context.Context, query string, limit int) ([]store.Record, error) {
+func (c *collection) Search(ctx context.Context, query string, limit int) (out []store.Record, err error) {
+	defer slow(ctx, "search", c.spec.Name, time.Now(), &err)
 	if len(c.spec.Search) == 0 {
 		return nil, fmt.Errorf("%w: collection %s has no search fields", domain.ErrInvalid, c.spec.Name)
 	}

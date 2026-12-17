@@ -21,6 +21,7 @@ const claimNextTries = 64
 // A candidate lost to a concurrent claimer (or blocked meanwhile) is
 // skipped for the next one, up to claimNextTries.
 func (s *Core) ClaimNext(ctx context.Context, req store.ClaimNext) (t domain.Ticket, c store.Claim, err error) {
+	defer slow(ctx, "claim_next", "", time.Now(), &err)
 	if err := checkLease(req.Holder, req.Lease); err != nil {
 		return t, c, err
 	}
@@ -36,7 +37,7 @@ func (s *Core) ClaimNext(ctx context.Context, req store.ClaimNext) (t domain.Tic
 func (s *Core) claimNextOnce(ctx context.Context, req store.ClaimNext) (t domain.Ticket, c store.Claim, err error) {
 	err = s.engine.Write(ctx, func(tx *sql.Tx) error {
 		db := s.bind(tx)
-		id, err := s.engine.Candidate(ctx, tx, req)
+		id, err := s.candidateID(ctx, tx, req)
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.ErrNoWork
 		}
@@ -64,6 +65,7 @@ func (s *Core) claimNextOnce(ctx context.Context, req store.ClaimNext) (t domain
 // Claim claims one specific ticket. It must be open and either unassigned or
 // pre-assigned to holder, and unblocked.
 func (s *Core) Claim(ctx context.Context, id, holder string, lease time.Duration) (t domain.Ticket, c store.Claim, err error) {
+	defer slow(ctx, "claim", "", time.Now(), &err)
 	if err := checkLease(holder, lease); err != nil {
 		return t, c, err
 	}
@@ -72,11 +74,11 @@ func (s *Core) Claim(ctx context.Context, id, holder string, lease time.Duration
 		if err != nil {
 			return err
 		}
-		full, err := resourceFull(ctx, db, id)
+		full, err := scanVal[int64](ctx, db, resourceFullSQL, id)
 		if err != nil {
 			return err
 		}
-		empty, err := providerEmpty(ctx, db, id)
+		empty, err := scanVal[int64](ctx, db, providerEmptySQL, id)
 		if err != nil {
 			return err
 		}
@@ -98,15 +100,19 @@ func (s *Core) Claim(ctx context.Context, id, holder string, lease time.Duration
 }
 
 func (s *Core) blocked(ctx context.Context, db DBTX, id string) (bool, error) {
-	edges, err := listEdges(ctx, db, id)
+	edges, err := scanMany(ctx, db, listEdgesSQL, func(r RowScanner) (domain.Edge, error) {
+		var e domain.Edge
+		var at int64
+		return e, r.Scan(&e.From, &e.To, &e.Kind, &at)
+	}, id)
 	if err != nil {
 		return false, err
 	}
 	for _, e := range edges {
-		if e.FromID != id || !domain.EdgeKind(e.Kind).Blocking() {
+		if e.From != id || !e.Kind.Blocking() {
 			continue
 		}
-		b, err := getTicket(ctx, db, e.ToID)
+		b, err := scanTicket(db.QueryRowContext(ctx, getTicketSQL, e.To))
 		if err != nil {
 			return false, err
 		}
@@ -123,7 +129,8 @@ func (s *Core) blocked(ctx context.Context, db DBTX, id string) (bool, error) {
 }
 
 // Heartbeat extends a held lease without a revision bump.
-func (s *Core) Heartbeat(ctx context.Context, c store.Claim, lease time.Duration) (store.Claim, error) {
+func (s *Core) Heartbeat(ctx context.Context, c store.Claim, lease time.Duration) (out store.Claim, err error) {
+	defer slow(ctx, "heartbeat", "", time.Now(), &err)
 	if err := checkLease(c.Holder, lease); err != nil {
 		return c, err
 	}
@@ -132,9 +139,9 @@ func (s *Core) Heartbeat(ctx context.Context, c store.Claim, lease time.Duration
 	// Through tx so a lost race (Postgres 40001) is rerun and, at the
 	// limit, reported as ErrConflict, not a raw driver error (JOB-38).
 	var n int64
-	err := s.tx(ctx, func(db DBTX) error {
+	err = s.tx(ctx, func(db DBTX) error {
 		var err error
-		n, err = heartbeat(ctx, db, c, NS(now))
+		n, err = execRows(ctx, db, heartbeatSQL, NS(c.LeaseUntil), NS(now), c.TicketID, c.Holder, c.Fence)
 		return err
 	})
 	if err != nil {
@@ -148,7 +155,8 @@ func (s *Core) Heartbeat(ctx context.Context, c store.Claim, lease time.Duration
 
 // Release lets go of a ticket as o says (#579): close, hand off, or
 // return to open.
-func (s *Core) Release(ctx context.Context, actor, id string, c *store.Claim, o store.Outcome) (domain.Ticket, error) {
+func (s *Core) Release(ctx context.Context, actor, id string, c *store.Claim, o store.Outcome) (t domain.Ticket, err error) {
+	defer slow(ctx, "release", "", time.Now(), &err)
 	if id == "" && c != nil {
 		id = c.TicketID
 	}
@@ -173,7 +181,8 @@ func (s *Core) Release(ctx context.Context, actor, id string, c *store.Claim, o 
 
 // Expire reopens what holder held or was assigned, or with holder ""
 // every ticket whose lease expired (#579).
-func (s *Core) Expire(ctx context.Context, actor, holder, reason string) ([]string, error) {
+func (s *Core) Expire(ctx context.Context, actor, holder, reason string) (out []string, err error) {
+	defer slow(ctx, "expire", "", time.Now(), &err)
 	if holder == "" {
 		return s.sweepLeases(ctx, actor)
 	}
@@ -211,7 +220,7 @@ func (s *Core) handoff(ctx context.Context, actor, id string, c *store.Claim, po
 		if err != nil || strings.TrimSpace(note) == "" {
 			return err
 		}
-		_, err = insertComment(ctx, db, id, actor, note, NS(s.now()))
+		_, err = scanVal[int64](ctx, db, insertCommentSQL, id, actor, note, NS(s.now()))
 		return err
 	})
 	return t, err
@@ -222,7 +231,7 @@ func (s *Core) note(ctx context.Context, db DBTX, id, body string) error {
 	if body == "" {
 		return nil
 	}
-	_, err := insertComment(ctx, db, id, "controller", body, NS(s.now()))
+	_, err := scanVal[int64](ctx, db, insertCommentSQL, id, "controller", body, NS(s.now()))
 	return err
 }
 
@@ -311,7 +320,7 @@ func (s *Core) releaseHolder(ctx context.Context, actor, holder, reason string) 
 		return nil, fmt.Errorf("%w: holder is required", domain.ErrInvalid)
 	}
 	return s.reopenAll(ctx, actor, "release",
-		func(db DBTX) ([]string, error) { return heldBy(ctx, db, holder) },
+		func(db DBTX) ([]string, error) { return scanStrings(ctx, db, heldBySQL, holder) },
 		map[string]any{"reason": reason}, nil)
 }
 
@@ -325,7 +334,7 @@ func (s *Core) sweepLeases(ctx context.Context, actor string) ([]string, error) 
 		// nothing queued every tick behind whatever else held the writer
 		// (25s in one slow tick, #1273). A lease that expires just after the
 		// read is swept next tick.
-		due, err := expiredLeases(ctx, s.engine.Reader, NS(now))
+		due, err := scanStrings(ctx, s.engine.Reader, expiredLeasesSQL, NS(now))
 		if err != nil {
 			return nil, err
 		}
@@ -334,7 +343,7 @@ func (s *Core) sweepLeases(ctx context.Context, actor string) ([]string, error) 
 		}
 	}
 	return s.reopenAll(ctx, actor, "lease_expired",
-		func(db DBTX) ([]string, error) { return expiredLeases(ctx, db, NS(now)) }, nil,
+		func(db DBTX) ([]string, error) { return scanStrings(ctx, db, expiredLeasesSQL, NS(now)) }, nil,
 		func(ctx context.Context, db DBTX, t domain.Ticket, prev int64, at time.Time) (int64, error) {
 			return expireWriteTicket(ctx, db, t, prev, at, now)
 		})

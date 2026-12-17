@@ -155,16 +155,7 @@ func (s *Store) collectionDialect() ticketstore.CollectionDialect {
 			return s.WriteTx(withWriteTag(ctx, name, key), fn)
 		},
 		Read: func(ctx context.Context, fn func(ticketstore.DBTX) error) error {
-			var err error
-			for try := range schemaTries {
-				if err = fn(s.rdb); !isSchema(err) {
-					break
-				}
-				if try < schemaTries-1 && !ticketstore.BusyWait(ctx, try) {
-					break
-				}
-			}
-			return err
+			return s.readRetry(ctx, s.rdb, fn)
 		},
 	}
 	d.Search = func(ctx context.Context, spec store.CollectionSpec, words []string, limit int, readMany func(context.Context, *bqb.Query) ([]store.Record, error)) ([]store.Record, error) {

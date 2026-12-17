@@ -91,11 +91,19 @@ func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 	}
 	var err error
 	s.Core, err = ticketstore.New(db, ticketstore.Backend{
-		Reader:           s.rc.conn(s.rdb),
-		Bind:             func(tx *sql.Tx) ticketstore.DBTX { return s.wc.conn(tx) },
-		Write:            s.sqlTx,
-		Render:           func(q *bqb.Query) (string, []any, error) { return q.ToSql() },
-		Candidate:        s.claimCandidate,
+		Reader:         s.rc.conn(s.rdb),
+		Bind:           func(tx *sql.Tx) ticketstore.DBTX { return s.wc.conn(tx) },
+		Write:          s.sqlTx,
+		Render:         func(q *bqb.Query) (string, []any, error) { return q.ToSql() },
+		ListQuery:      listQuery,
+		CandidateQuery: candidateQuery,
+		EndedExpr:      "json_extract(fields, '$.ended') IS NOT NULL",
+		RecallSQL:      recallSQL,
+		RecallMatch:    recallMatch,
+		RecallRead: func(ctx context.Context, fn func(ticketstore.DBTX) error) error {
+			return s.readRetry(ctx, s.rc.conn(s.rdb), fn)
+		},
+		Maintain:         s.maintain,
 		Constraint:       classifyErr,
 		LabelsForSQL:     sqliteLabelsForSQL,
 		LabelsArg:        sqliteLabelsArg,
@@ -123,6 +131,24 @@ func (s *Store) Close() error {
 		_ = s.rdb.Close()
 	}
 	return s.db.Close()
+}
+
+// schemaTries bounds how often a read repeats after SQLITE_SCHEMA. The
+// error lasts while the writer applies a registration's DDL, so each try
+// waits a little longer (BusyWait) instead of spinning.
+const schemaTries = 16
+
+func (s *Store) readRetry(ctx context.Context, db ticketstore.DBTX, fn func(ticketstore.DBTX) error) error {
+	var err error
+	for try := range schemaTries {
+		if err = fn(db); !isSchema(err) {
+			break
+		}
+		if try < schemaTries-1 && !ticketstore.BusyWait(ctx, try) {
+			break
+		}
+	}
+	return err
 }
 
 // sqlTx runs fn in a write transaction, rerunning it when it loses a

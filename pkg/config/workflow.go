@@ -6,8 +6,9 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
 // DefaultStepRetries is a step's retry limit when retries is unset.
@@ -69,16 +70,16 @@ type Workflow struct {
 // Step types (#396). Command and http steps are run by the controller
 // itself, with no session.
 const (
-	StepAgent   = "agent"
-	StepCommand = "command"
-	StepHTTP    = "http"
+	StepAgent   = domain.StepAgent
+	StepCommand = domain.StepCommand
+	StepHTTP    = domain.StepHTTP
 )
 
 // Step on_restart values: what the controller does with an attempt it
 // was running when it stopped.
 const (
-	OnRestartRetry = "retry"
-	OnRestartFail  = "fail"
+	OnRestartRetry = domain.OnRestartRetry
+	OnRestartFail  = domain.OnRestartFail
 )
 
 // Defaults for command and http steps.
@@ -198,30 +199,7 @@ func (w Workflow) RequestChangesTarget(i int) string {
 
 // Argv is a command step's run as argv; a string runs with sh -c.
 func (s Step) Argv() ([]string, error) {
-	switch r := s.Run.(type) {
-	case string:
-		if strings.TrimSpace(r) == "" {
-			return nil, errors.New("run is empty")
-		}
-		return []string{"sh", "-c", r}, nil
-	case []string:
-		if len(r) == 0 {
-			return nil, errors.New("run is empty")
-		}
-		return r, nil
-	case []any:
-		if len(r) == 0 {
-			return nil, errors.New("run is empty")
-		}
-		out := make([]string, len(r))
-		for i, a := range r {
-			out[i] = fmt.Sprint(a)
-		}
-		return out, nil
-	case nil:
-		return nil, errors.New("run is required")
-	}
-	return nil, fmt.Errorf("run must be a string or a list, not %T", s.Run)
+	return domain.ParseCommandArgv(s.Run)
 }
 
 // TimeoutDur is Timeout or the default.
@@ -477,6 +455,18 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if s.Worktree && (s.Type != StepCommand || s.Pool == "") {
 			return fmt.Errorf("%s: worktree needs a command step with a pool", where)
 		}
+		if err := domain.ValidateStepPolicy(domain.StepPolicy{
+			Auto:             s.Auto(),
+			HasPool:          s.Pool != "",
+			HasResources:     len(s.NeedsResources) > 0,
+			HasPlacement:     s.Placement != nil,
+			HasRetryPool:     s.RetryPool != "",
+			MaxReviewRounds:  s.MaxReviewRounds,
+			OnRequestChanges: s.OnRequestChanges,
+			Needs:            w.StepNeeds(i),
+		}); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
 		if s.Placement != nil {
 			if err := c.checkPlacement(w, s); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
@@ -487,9 +477,6 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 			}
 		}
 		if s.RetryPool != "" {
-			if s.Auto() || s.Placement != nil {
-				return fmt.Errorf("%s: retry_pool is for agent steps with a pool", where)
-			}
 			if err := c.checkStepPool(w, s.RetryPool); err != nil {
 				return fmt.Errorf("%s: retry_pool: %w", where, err)
 			}
@@ -511,17 +498,6 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		}
 		if s.Retries != nil && *s.Retries < 0 {
 			return fmt.Errorf("%s: retries must be >= 0", where)
-		}
-		if s.MaxReviewRounds != nil && *s.MaxReviewRounds < 0 {
-			return fmt.Errorf("%s: max_review_rounds must be >= 0", where)
-		}
-		if t := s.OnRequestChanges; t != "" {
-			// A direct need: the reviewer reopens blocked behind it. A
-			// step further back would leave the reviewer unblocked by the
-			// done steps in between.
-			if s.Auto() || !slices.Contains(w.StepNeeds(i), t) {
-				return fmt.Errorf("%s: on_request_changes %q must be a step this agent step needs directly", where, t)
-			}
 		}
 		// Needs name earlier steps only, so the steps form a DAG in
 		// declaration order.
@@ -684,10 +660,8 @@ func (c *Config) checkAutoStep(w *Workflow, s *Step) error {
 	if s.Concurrency < 0 {
 		return errors.New("concurrency must be >= 0")
 	}
-	switch s.OnRestart {
-	case "", OnRestartRetry, OnRestartFail:
-	default:
-		return fmt.Errorf("on_restart %q must be %s or %s", s.OnRestart, OnRestartRetry, OnRestartFail)
+	if err := domain.ValidateOnRestart(s.OnRestart); err != nil {
+		return err
 	}
 	for _, t := range templates {
 		vs, err := refs(t)

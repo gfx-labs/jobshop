@@ -140,9 +140,7 @@ func (h runtimeHost) Open(ctx context.Context, opt runtime.Options, cfg *config.
 		dbPath = c.root.DB()
 	}
 	c.probe = tickprobe.New(tickprobe.DefaultThreshold, dbPath, ss)
-	// Calls over store.SlowCall add a span under the step that made them
-	// (JOB-105).
-	c.store = store.Traced(st)
+	c.store = st
 	// Resource caps gate claims (#400); reload re-syncs them.
 	if err := c.store.SetResources(ctx, domain.ResourceConfig{Caps: cfg.ResourceCaps(), Providers: cfg.ResourceProviders()}); err != nil {
 		_ = c.store.Close()

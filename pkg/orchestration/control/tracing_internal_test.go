@@ -85,7 +85,6 @@ func TestTickTraces(t *testing.T) {
 	require.NoError(t, err)
 	c.metrics = m
 	c.ctx = telemetry.WithMetrics(t.Context(), m)
-	c.store = store.Traced(c.store)
 
 	c.tick()
 

@@ -269,15 +269,15 @@ func updateLearning(ctx context.Context, st Store, id int64, fn func(*store.Reco
 	if err != nil {
 		return domain.Learning{}, err
 	}
-	r, err := casUpdate(ctx, col, learningKey(id), fmt.Sprintf("learning %d", id), func(r *store.Record) error {
+	r, err := store.UpdateCAS(ctx, col, learningKey(id), func(r *store.Record) (bool, error) {
 		var v learningValue
 		if err := json.Unmarshal(r.Value, &v); err != nil {
-			return fmt.Errorf("learning %d: %w", id, err)
+			return false, fmt.Errorf("learning %d: %w", id, err)
 		}
 		fn(r, &v)
 		b, err := json.Marshal(v)
 		r.Value = b
-		return err
+		return err == nil, err
 	})
 	if err != nil {
 		return domain.Learning{}, err
@@ -431,16 +431,16 @@ func ExpireLearnings(ctx context.Context, st Store, cutoff time.Time, scope, kin
 		if l.PR != "" || kept[l.ID] || (kind != "" && !domain.Glob(kind, l.Kind)) {
 			continue
 		}
-		r, err := casUpdate(ctx, col, learningKey(l.ID), fmt.Sprintf("learning %d", l.ID), func(r *store.Record) error {
+		r, err := store.UpdateCAS(ctx, col, learningKey(l.ID), func(r *store.Record) (bool, error) {
 			var v learningValue
 			if err := json.Unmarshal(r.Value, &v); err != nil {
-				return fmt.Errorf("learning %d: %w", l.ID, err)
+				return false, fmt.Errorf("learning %d: %w", l.ID, err)
 			}
 			if r.State != domain.LearningOpen || v.PR != "" {
-				return errNotExpirable
+				return false, errNotExpirable
 			}
 			r.State = domain.LearningExpired
-			return nil
+			return true, nil
 		})
 		if errors.Is(err, errNotExpirable) {
 			continue

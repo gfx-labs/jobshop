@@ -174,7 +174,55 @@ func OpenBatch(ctx context.Context, s Store, project, key string) (domain.Ticket
 	return FindOne(ctx, s, Filter{Kind: domain.KindBatch, Statuses: domain.OpenStatuses, Project: project, Key: key, Order: OrderOldest})
 }
 
-const editMaxAttempts = 6
+const (
+	editMaxAttempts = 6
+	casMaxAttempts  = 10
+)
+
+// UpdateCAS reads key from col, passes it to fn, and writes it back with
+// revision CAS, retrying on ErrConflict. Returning changed == false skips
+// the write and returns the current record.
+func UpdateCAS(ctx context.Context, col Collection, key string, fn func(*Record) (bool, error)) (Record, error) {
+	for range casMaxAttempts {
+		r, err := col.Get(ctx, key)
+		if err != nil {
+			return Record{}, err
+		}
+		changed, err := fn(&r)
+		if err != nil || !changed {
+			return r, err
+		}
+		r, err = col.Update(ctx, r)
+		if errors.Is(err, domain.ErrConflict) {
+			continue
+		}
+		return r, err
+	}
+	return Record{}, fmt.Errorf("%w: record %q: lost every race", domain.ErrConflict, key)
+}
+
+// Upsert inserts init into col; if a record already exists, it applies update
+// to the stored record and writes it back with revision CAS, retrying on
+// ErrConflict. Returning changed == false skips the write and returns the
+// stored record.
+func Upsert(ctx context.Context, col Collection, init Record, update func(*Record) (bool, error)) (Record, bool, error) {
+	for range casMaxAttempts {
+		r, created, err := col.Put(ctx, init)
+		if err != nil || created {
+			return r, created, err
+		}
+		changed, err := update(&r)
+		if err != nil || !changed {
+			return r, false, err
+		}
+		r, err = col.Update(ctx, r)
+		if errors.Is(err, domain.ErrConflict) {
+			continue
+		}
+		return r, false, err
+	}
+	return Record{}, false, fmt.Errorf("%w: record %q: lost every race", domain.ErrConflict, init.Key)
+}
 
 // EditFields reads id, decodes its typed fields, passes the ticket and fields
 // to fn, and writes the result back with IfRevision, retrying on ErrConflict.

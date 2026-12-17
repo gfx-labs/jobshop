@@ -437,31 +437,6 @@ type StepChanges struct {
 	Findings string `json:"findings"`
 }
 
-// StepPlacement records a step's placement options. The ticket's pool
-// and Resources are the chosen option's; the controller moves the step
-// to another option while it is open and unclaimed.
-type StepPlacement struct {
-	Options []PlacementOption `json:"options"`
-	// Chosen indexes Options. Fallback is Chosen > 0.
-	Chosen int `json:"chosen"`
-	// PreferMS is prefer_for in milliseconds.
-	PreferMS int64 `json:"prefer_ms,omitempty"`
-	// Since is when the step first could start (its blockers finished),
-	// set by the controller; prefer_for counts from it.
-	Since time.Time `json:"since,omitzero"`
-}
-
-// PlacementOption is one resolved option: a pool and every resource key
-// it needs (required keys included).
-type PlacementOption struct {
-	Pool      string   `json:"pool"`
-	Resources []string `json:"resources,omitempty"`
-	Weight    int      `json:"weight"`
-}
-
-// Fallback reports whether the step is on an option below the top one.
-func (p *StepPlacement) Fallback() bool { return p != nil && p.Chosen > 0 }
-
 // StepWhen is a step condition: step closed with outcome.
 type StepWhen struct {
 	Step    string `json:"step"`
@@ -480,11 +455,8 @@ func StepFinished(t Ticket) bool {
 
 // Auto reports whether the controller runs the step itself.
 func (f StepFields) Auto() bool {
-	return f.Type == "command" || f.Type == "http" || f.Type == StepScript
+	return f.Type == StepCommand || f.Type == StepHTTP || f.Type == StepScript
 }
-
-// StepScript is the type of a Starlark step function (JOB-124).
-const StepScript = "script"
 
 // StepFailure counts one failed attempt on a step ticket: a close
 // "failed", a release while unclosed, or an expired lease. It bumps
@@ -519,24 +491,19 @@ type CommandSpec struct {
 
 // validate checks a command spec on a step of the given type.
 func (s CommandSpec) validate(stepType string) error {
-	if stepType != "command" || s.Pool == "" || len(s.Argv) == 0 || strings.TrimSpace(s.Argv[0]) == "" {
+	if stepType != StepCommand || s.Pool == "" {
 		return fmt.Errorf("%w: step: command_spec requires type command, pool and argv", ErrInvalid)
 	}
-	for _, arg := range s.Argv {
-		if strings.ContainsRune(arg, 0) {
-			return fmt.Errorf("%w: step: command argument contains NUL", ErrInvalid)
+	if err := ValidateCommandArgv(s.Argv); err != nil {
+		return fmt.Errorf("%w: step: %w", ErrInvalid, err)
+	}
+	for _, d := range []struct{ name, val string }{{"timeout", s.Timeout}, {"retry_after", s.RetryAfter}} {
+		if _, err := ParsePositiveDuration(d.name, d.val); err != nil {
+			return fmt.Errorf("%w: step: %w", ErrInvalid, err)
 		}
 	}
-	for _, d := range []string{s.Timeout, s.RetryAfter} {
-		if d == "" {
-			continue
-		}
-		if parsed, err := time.ParseDuration(d); err != nil || parsed <= 0 {
-			return fmt.Errorf("%w: step: command duration must be positive", ErrInvalid)
-		}
-	}
-	if s.OnRestart != "" && s.OnRestart != "retry" && s.OnRestart != "fail" {
-		return fmt.Errorf("%w: step: command on_restart must be retry or fail", ErrInvalid)
+	if err := ValidateOnRestart(s.OnRestart); err != nil {
+		return fmt.Errorf("%w: step: %w", ErrInvalid, err)
 	}
 	return nil
 }

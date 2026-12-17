@@ -2,7 +2,6 @@ package sqlite_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,6 +10,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/knowledge"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
+	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
 // TestLearningsMigrate: rows in the old learnings table are in the
@@ -35,17 +35,7 @@ func TestLearningsMigrate(t *testing.T) {
 		t.Helper()
 		s := openAt(t, path, sqlite.Options{})
 		defer func() { _ = s.Close() }()
-		l, err := knowledge.GetLearning(ctx, s, 7)
-		require.NoError(t, err)
-		assert.Equal(t, "workaround", l.Kind)
-		assert.Equal(t, "paste got", l.Fix)
-		assert.Equal(t, "repo:a/b", l.Scope)
-		assert.Equal(t, tk.ID, l.Ticket)
-		assert.Equal(t, "sess", l.Session)
-		assert.Equal(t, domain.LearningApplied, l.Status)
-		assert.Equal(t, "https://x/pull/1", l.PR)
-		assert.Equal(t, "helped: x", l.Gate)
-		assert.Equal(t, time.UnixMilli(1000).UTC(), l.CreatedAt)
+		storetest.CheckMigratedLearning(t, s, tk.ID)
 		hits, err := knowledge.RecallLearnings(ctx, s, "vendorHash", "other", "", 0)
 		require.NoError(t, err)
 		assert.Empty(t, hits, "project of the ticket kept")

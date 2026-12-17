@@ -5,99 +5,48 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
-// Placement lets a step run on one of several pools (#409). Options are
-// tried by weight: until PreferFor has passed since the step could start,
-// only the top option whose When holds is used; after that the step moves
-// to the highest-weight option whose resources are free.
-type Placement struct {
-	// Required are resource keys every option needs, like needs_resources.
-	Required []string `yaml:"required"`
-	// Options are the pools the step may run on.
-	Options []PlacementOption `yaml:"options"`
-	// PreferFor (Go duration) holds the step on its top option before it
-	// may fall back. Empty or 0 falls back as soon as the top is full.
-	PreferFor string `yaml:"prefer_for"`
-}
+// Placement is a step's weighted pool options (#409).
+type Placement = domain.PlacementSpec
 
 // PlacementOption is one pool a step may run on.
-type PlacementOption struct {
-	Pool      string   `yaml:"pool"`
-	Resources []string `yaml:"resources"`
-	Weight    int      `yaml:"weight"`
-	// When is "A == B" or "A != B" over run vars, decided at run start.
-	// An option whose When is false is dropped for that run.
-	When string `yaml:"when"`
-}
-
-// PreferDuration is PreferFor parsed; 0 when unset.
-func (p *Placement) PreferDuration() time.Duration {
-	d, _ := time.ParseDuration(p.PreferFor)
-	return d
-}
-
-// ResolvedOption is a placement option filled from run vars.
-type ResolvedOption struct {
-	Pool      string
-	Resources []string
-	Weight    int
-}
+type PlacementOption = domain.PlacementOption
 
 // ResolvePlacement fills the options from vars, drops those whose when
 // is false, and orders the rest by weight (highest first, ties in
 // declaration order). Required keys are added to each option's
 // resources. It fails when no option is left.
-func (c *Config) ResolvePlacement(w *Workflow, p *Placement, vars map[string]any) ([]ResolvedOption, error) {
-	req, err := c.ResolveResources(w, p.Required, vars)
-	if err != nil {
-		return nil, fmt.Errorf("placement required: %w", err)
-	}
-	var out []ResolvedOption
+func (c *Config) ResolvePlacement(w *Workflow, p *Placement, vars map[string]any) (*domain.StepPlacement, error) {
 	proj := ""
-	for i, o := range p.Options {
-		if o.When != "" {
-			s, err := w.Render(o.When, vars)
+	return domain.ResolvePlacement(*p, domain.PlacementResolver{
+		EvalWhen: func(when string) (bool, error) {
+			s, err := w.Render(when, vars)
 			if err != nil {
-				return nil, fmt.Errorf("placement option %d when: %w", i, err)
+				return false, fmt.Errorf("when: %w", err)
 			}
-			ok, err := EvalWhen(s)
+			return EvalWhen(s)
+		},
+		ResolvePool: func(raw string) (string, error) {
+			pool, err := c.ResolvePool(w, raw, vars)
 			if err != nil {
-				return nil, fmt.Errorf("placement option %d: %w", i, err)
+				return "", err
 			}
-			if !ok {
-				continue
+			// The step ticket moves between option pools, so they must share a project.
+			if pp := c.Pools[pool].Project; proj == "" {
+				proj = pp
+			} else if pp != proj {
+				return "", fmt.Errorf("pool %s is in project %s, not %s", pool, pp, proj)
 			}
-		}
-		pool, err := c.ResolvePool(w, o.Pool, vars)
-		if err != nil {
-			return nil, fmt.Errorf("placement option %d: %w", i, err)
-		}
-		// The step ticket moves between option pools, so they must share
-		// a project.
-		if pp := c.Pools[pool].Project; proj == "" {
-			proj = pp
-		} else if pp != proj {
-			return nil, fmt.Errorf("placement option %d: pool %s is in project %s, not %s", i, pool, pp, proj)
-		}
-		rs, err := c.ResolveResources(w, o.Resources, vars)
-		if err != nil {
-			return nil, fmt.Errorf("placement option %d: %w", i, err)
-		}
-		all := slices.Clone(req)
-		for _, r := range rs {
-			if !slices.Contains(all, r) {
-				all = append(all, r)
-			}
-		}
-		out = append(out, ResolvedOption{Pool: pool, Resources: all, Weight: o.Weight})
-	}
-	if len(out) == 0 {
-		return nil, errors.New("placement: no option's when holds")
-	}
-	slices.SortStableFunc(out, func(a, b ResolvedOption) int { return b.Weight - a.Weight })
-	return out, nil
+			return pool, nil
+		},
+		ResolveResources: func(keys []string) ([]string, error) {
+			return c.ResolveResources(w, keys, vars)
+		},
+		EmptyErr: errors.New("placement: no option's when holds"),
+	})
 }
 
 // EvalWhen evaluates a filled "A == B" or "A != B". Each side is trimmed
@@ -124,24 +73,21 @@ func EvalWhen(s string) (bool, error) {
 // checkPlacement checks a step's placement at load.
 func (c *Config) checkPlacement(w *Workflow, s *Step) error {
 	p := s.Placement
-	switch {
-	case s.Pool != "" || len(s.NeedsResources) > 0:
-		return errors.New("placement replaces pool and needs_resources: set one or the other")
-	case s.Auto():
-		return errors.New("placement is for agent steps")
-	case len(p.Options) == 0:
-		return errors.New("placement: at least one option is required")
+	if err := domain.ValidateStepPolicy(domain.StepPolicy{
+		Auto:         s.Auto(),
+		HasPool:      s.Pool != "",
+		HasResources: len(s.NeedsResources) > 0,
+		HasPlacement: true,
+	}); err != nil {
+		return err
 	}
-	if err := checkNonNegativeDuration("placement prefer_for", p.PreferFor); err != nil {
+	if err := p.Validate(); err != nil {
 		return err
 	}
 	if err := c.checkStepResources(w, p.Required); err != nil {
 		return fmt.Errorf("placement required: %w", err)
 	}
 	for i, o := range p.Options {
-		if o.Pool == "" {
-			return fmt.Errorf("placement option %d: pool is required", i)
-		}
 		if err := c.checkStepPool(w, o.Pool); err != nil {
 			return fmt.Errorf("placement option %d: %w", i, err)
 		}

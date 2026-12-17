@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/gfx-labs/jobshop/pkg/domain"
 )
 
 func TestEvalWhen(t *testing.T) {
@@ -59,13 +61,13 @@ func TestPlacementChecks(t *testing.T) {
 	}}
 	got, err := c.ResolvePlacement(w, p, map[string]any{"pr": "7", "risk": "low"})
 	require.NoError(t, err)
-	assert.Equal(t, []ResolvedOption{
+	assert.Equal(t, []domain.PlacementOption{
 		{Pool: "a", Resources: []string{"pr:7", "big"}, Weight: 100},
 		{Pool: "b", Resources: []string{"pr:7"}, Weight: 10},
-	}, got, "sorted by weight, required keys first")
+	}, got.Options, "sorted by weight, required keys first")
 	got, err = c.ResolvePlacement(w, p, map[string]any{"pr": "7", "risk": "high"})
 	require.NoError(t, err)
-	assert.Len(t, got, 1)
+	assert.Len(t, got.Options, 1)
 	_, err = c.ResolvePlacement(w, &Placement{Options: []PlacementOption{{Pool: "a"}, {Pool: "x"}}}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "project")

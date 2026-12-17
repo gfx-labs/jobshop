@@ -169,7 +169,19 @@ func (p Planner) Plan(ctx context.Context, runtime *Runtime, key string, in Invo
 			resources := action.NeedsResources
 			poolName := action.Pool
 			if action.Placement != nil {
-				placement, err = resolvePlacement(cfg, in, fields.Automation, run.Project, action.Placement)
+				placement, err = domain.ResolvePlacement(*action.Placement, domain.PlacementResolver{
+					ResolvePool: func(raw string) (string, error) {
+						p, err := resolveReference(cfg, in, fields.Automation, "pool", raw)
+						if err != nil {
+							return "", err
+						}
+						if cfg.Pools[p].Project != run.Project {
+							return "", fmt.Errorf("pool %s is outside run project %s", p, run.Project)
+						}
+						return p, nil
+					},
+					ResolveResources: cfg.CheckResources,
+				})
 				if err != nil {
 					return g, fmt.Errorf("step %s: %w", action.ID, err)
 				}
@@ -184,7 +196,7 @@ func (p Planner) Plan(ctx context.Context, runtime *Runtime, key string, in Invo
 			if cfg.Pools[pool].Project != run.Project {
 				return g, fmt.Errorf("pool %s is outside run project %s", pool, run.Project)
 			}
-			resources, err = checkResources(cfg, resources)
+			resources, err = cfg.CheckResources(resources)
 			if err != nil {
 				return g, fmt.Errorf("step %s: %w", action.ID, err)
 			}
@@ -241,7 +253,7 @@ func (p Planner) Plan(ctx context.Context, runtime *Runtime, key string, in Invo
 			}
 			ticketPool := pool
 			if action.Type == config.StepCommand {
-				argv, err := (config.Step{Run: action.Run}).Argv()
+				argv, err := domain.ParseCommandArgv(action.Run)
 				if err != nil {
 					return g, fmt.Errorf("step %s: %w", action.ID, err)
 				}

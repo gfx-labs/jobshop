@@ -15,9 +15,8 @@ import (
 // Thread and Changes are built in Go (#579 step 3), like List.
 
 // Thread reads the parts of id's thread that p asks for.
-func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (store.Thread, error) {
-	var th store.Thread
-	var err error
+func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (th store.Thread, err error) {
+	defer slow(ctx, "thread", "", time.Now(), &err)
 	if p.Edges {
 		th.Edges = []domain.Edge{}
 		err = s.Each(ctx, bqb.New("SELECT from_id, to_id, kind, created_at FROM edges "+
@@ -63,12 +62,13 @@ func (s *Core) Thread(ctx context.Context, id string, p store.Parts) (store.Thre
 }
 
 // CommentsFor reads the comments of every id in one query.
-func (s *Core) CommentsFor(ctx context.Context, ids []string) (map[string][]domain.Comment, error) {
-	out := map[string][]domain.Comment{}
+func (s *Core) CommentsFor(ctx context.Context, ids []string) (out map[string][]domain.Comment, err error) {
+	defer slow(ctx, "comments_for", "", time.Now(), &err)
+	out = map[string][]domain.Comment{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	err := s.Each(ctx, bqb.New("SELECT id, ticket_id, author, body, created_at FROM comments "+
+	err = s.Each(ctx, bqb.New("SELECT id, ticket_id, author, body, created_at FROM comments "+
 		"WHERE ticket_id IN (?) AND deleted = 0 ORDER BY id", ids),
 		func(r *sql.Rows) error {
 			var c domain.Comment
@@ -85,9 +85,9 @@ func (s *Core) CommentsFor(ctx context.Context, ids []string) (map[string][]doma
 
 // Changes returns history rows of every ticket after seq, oldest first,
 // and the newest seq.
-func (s *Core) Changes(ctx context.Context, after int64, n int) (store.ChangePage, error) {
-	var p store.ChangePage
-	err := s.Each(ctx, bqb.New("SELECT CAST(COALESCE(MAX(seq), 0) AS BIGINT) FROM history"),
+func (s *Core) Changes(ctx context.Context, after int64, n int) (p store.ChangePage, err error) {
+	defer slow(ctx, "changes", "", time.Now(), &err)
+	err = s.Each(ctx, bqb.New("SELECT CAST(COALESCE(MAX(seq), 0) AS BIGINT) FROM history"),
 		func(r *sql.Rows) error { return r.Scan(&p.Last) })
 	if err != nil || n < 0 {
 		return p, err
@@ -122,9 +122,10 @@ func (s *Core) historyRows(ctx context.Context, where *bqb.Query) ([]store.Histo
 // claim by actor at or before at that no close, release, lease expiry or
 // claim by another actor ended before at. It is a cheap superset for the
 // trace to confirm with the ticket's hold windows (JOB-190).
-func (s *Core) HeldAt(ctx context.Context, actor string, at time.Time) ([]string, error) {
-	out := []string{}
-	err := s.Each(ctx, bqb.New("SELECT h.ticket_id FROM history h WHERE h.op = 'claim' AND h.actor = ? AND h.at <= ? "+
+func (s *Core) HeldAt(ctx context.Context, actor string, at time.Time) (out []string, err error) {
+	defer slow(ctx, "held_at", "", time.Now(), &err)
+	out = []string{}
+	err = s.Each(ctx, bqb.New("SELECT h.ticket_id FROM history h WHERE h.op = 'claim' AND h.actor = ? AND h.at <= ? "+
 		"AND NOT EXISTS (SELECT 1 FROM history e WHERE e.ticket_id = h.ticket_id AND e.seq > h.seq AND e.at < ? "+
 		"AND (e.op IN ('close', 'release', 'lease_expired') OR (e.op = 'claim' AND e.actor <> h.actor))) "+
 		"GROUP BY h.ticket_id ORDER BY MIN(h.seq)", actor, NS(at), NS(at)),

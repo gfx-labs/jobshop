@@ -14,18 +14,18 @@ The planner files an issue and starts
 creates its steps one at a time, each blocked on the one before
 (`docs/notes/89-runs.md`, `90-step-retries-escalation.md`):
 
-0. `route` (triage, 1 retry, `prompts/<tracker>/route.md`): reads the
+0. `route` (triage, 1 retry, `prompts/route.md`): reads the
    issue and closes with outcome `scoped` or `primary`. The run then
    starts `implement` in `dev-sonnet` or `dev`. No step is made for the
    route not taken. Any other outcome sends the run to `needs_human`.
-1. `implement` (the routed pool, 3 retries, `prompts/github/implement.md`): branch, PR,
+1. `implement` (the routed pool, 3 retries, `prompts/implement.md`): branch, PR,
    green CI, comment `PR <url> head <sha>`, close `done`. A failed
    attempt or a review resume moves it to `dev`.
-2. `review-merge` (refinery, 2 retries, `prompts/github/merge.md`): review
+2. `review-merge` (refinery, 2 retries, `prompts/merge.md`): review
    against the issue, merge with `--match-head-commit`. Findings: comment
    them, `jobshop run resume <run> --step implement`, and close this step
    `failed` (it reopens behind implement and counts an attempt).
-3. `post-merge` (deploy-check, 2 retries, `prompts/github/post-merge.md`): master CI
+3. `post-merge` (deploy-check, 2 retries, `prompts/post-merge.md`): master CI
    green on the merge commit and the deploy check (`deploy_check`), then
    a "shipped" comment on the issue.
 
@@ -58,7 +58,7 @@ It replaces `blocker-check`: the planner labels a blocked claim
 ## Pools and triggers
 
 - `dev` pool: works `implement` and `fix` steps. Tasks that are not run
-  steps are turned into a run for their issue. Prompt: `prompts/github/dev.md`.
+  steps are turned into a run for their issue. Prompt: `prompts/dev.md`.
 - `refinery` pool (`refinery_sessions`, default 1): works `review-merge` and `merge` steps.
   More than 1 needs branch protection with required, up-to-date checks. Prompt: `prompts/refinery.md`.
 - `deploy-check` pool (`deploy_sessions`, default 3): works `post-merge`
@@ -88,7 +88,8 @@ It replaces `blocker-check`: the planner labels a blocked claim
 - `pr-unmerged` trigger (scan script `pr_unmerged`): a green non-draft PR
   untouched for 2h (minus `pr_review_skip_authors` and
   `pr_review_skip_labels`) starts a `pr-review` run keyed `pr-<n>`:
-  `review-merge` then `post-merge`, prompts in `prompts/pr-review/`. A
+  `review-merge` then `post-merge`, prompts `prompts/merge.md` and
+  `prompts/post-merge.md` in `pr-review` mode. A
   `pr-work` run that opens a PR in another instance's repo starts that
   instance's `<prefix>pr-review` with the same key and its review-merge
   waits on that run (JOB-33).
@@ -214,7 +215,7 @@ Live checks: `docs/verify/linear-pack.md`, `docs/verify/linear-intake.md`.
 | `merge_method` | `squash` (default) or `merge`: `gh pr merge --<method> --match-head-commit <head>` |
 | `required_approver` | Empty (default): no approval needed. A GitHub login: merge only when that login has an `APPROVED` review whose `commit_id` is the current head; otherwise the merge step closes `failed` and retries |
 | `required_checks` | Empty (default): every check in `statusCheckRollup` must pass. Otherwise comma-separated check names that must be `SUCCESS` on the head |
-| `tracker` | `github` (default) or `linear`: where `pr-work` issues live. Selects `prompts/<tracker>/` for the plan and dev pools and the pr-work steps (#232) |
+| `tracker` | `github` (default) or `linear`: where `pr-work` issues live. Selects `prompts/<tracker>/plan.md` and tracker conditionals in `prompts/{dev,route,implement,merge,post-merge}.md` (#232) |
 | `linear_workspace`, `linear_team` | With `linear`: the workspace and the team key (ENG) this instance works. One instance per team and repo, with a `prefix:`. With `github` (#652): set both to also take Linear issues of that team; they run as `pr-work-linear` (Linear prompts, same pools, PRs on GitHub) and the planner lists them too. Empty `linear_team`: GitHub only |
 | `linear_target` | With `linear`: the Linear issue the planner reads as its goal (ENG-1) |
 | `linear_done_state` | With `linear`: state post-merge moves a shipped issue to. Default `Done` |

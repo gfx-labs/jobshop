@@ -104,15 +104,11 @@ func (c *Config) CheckResourceKey(key string) error {
 	return nil
 }
 
-// ResolveResources fills a step's needs_resources templates from vars
-// and checks each key. Duplicates are dropped.
-func (c *Config) ResolveResources(w *Workflow, needs []string, vars map[string]any) ([]string, error) {
+// CheckResources validates already-rendered resource keys against the
+// configured resources and drops duplicates.
+func (c *Config) CheckResources(keys []string) ([]string, error) {
 	var out []string
-	for _, n := range needs {
-		key, err := w.Render(n, vars)
-		if err != nil {
-			return nil, fmt.Errorf("needs_resources: %w", err)
-		}
+	for _, key := range keys {
 		if err := c.CheckResourceKey(key); err != nil {
 			return nil, fmt.Errorf("needs_resources: %w", err)
 		}
@@ -121,6 +117,20 @@ func (c *Config) ResolveResources(w *Workflow, needs []string, vars map[string]a
 		}
 	}
 	return out, nil
+}
+
+// ResolveResources fills a step's needs_resources templates from vars
+// and checks each key. Duplicates are dropped.
+func (c *Config) ResolveResources(w *Workflow, needs []string, vars map[string]any) ([]string, error) {
+	keys := make([]string, len(needs))
+	for i, n := range needs {
+		key, err := w.Render(n, vars)
+		if err != nil {
+			return nil, fmt.Errorf("needs_resources: %w", err)
+		}
+		keys[i] = key
+	}
+	return c.CheckResources(keys)
 }
 
 // checkStepResources checks needs_resources at load: every var is known,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nullism/bqb"
@@ -11,6 +12,9 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 )
+
+// defaultRecallLimit bounds Recall when no limit is given.
+const defaultRecallLimit = 10
 
 // TicketCols are the ticket table columns selected by List and ClaimNext.
 const TicketCols = "t.id, t.project, t.kind, t.title, t.body, t.status, t.resolution, t.priority, t.pool, " +
@@ -75,6 +79,11 @@ func FilterStatuses(f store.Filter) []string {
 	return ss
 }
 
+// IsOpenPair reports whether ss is the open + in_progress status pair.
+func IsOpenPair(ss []string) bool {
+	return len(ss) == 2 && ((ss[0] == "open" && ss[1] == "in_progress") || (ss[0] == "in_progress" && ss[1] == "open"))
+}
+
 // MetaMatches combines f.MetaPack/Key/Value with f.Meta and enforces MaxMetaFilters.
 func MetaMatches(f store.Filter) ([]store.MetaMatch, error) {
 	metas := f.Meta
@@ -87,12 +96,44 @@ func MetaMatches(f store.Filter) ([]store.MetaMatch, error) {
 	return metas, nil
 }
 
-// AddTextTerms appends case-insensitive LIKE predicates for each term.
-func AddTextTerms(w *bqb.Query, terms []string) {
+// BaseListWhere builds the shared WHERE clause prefix (text search, scalar
+// equalities, holder/parent lists, kinds) for both SQL backends. When
+// holderHint is true, a non-empty f.Holder also emits "t.holder <> ”" for
+// SQLite's partial tickets_holder index (#1293).
+func BaseListWhere(w *bqb.Query, f store.Filter, terms, ks []string, holderHint bool) {
 	for _, term := range terms {
 		w.And(`(LOWER(t.id) LIKE ? ESCAPE '!' OR LOWER(t.title) LIKE ? ESCAPE '!'
  OR LOWER(t.body) LIKE ? ESCAPE '!' OR LOWER(CAST(t.fields AS TEXT)) LIKE ? ESCAPE '!'
  OR LOWER(CAST(t.meta AS TEXT)) LIKE ? ESCAPE '!')`, term, term, term, term, term)
+	}
+	eq := func(col, v string) {
+		if v != "" {
+			w.And("t."+col+" = ?", v)
+		}
+	}
+	eq("project", f.Project)
+	eq("pool", f.Pool)
+	if holderHint && f.Holder != "" {
+		// tickets_holder is a partial index (holder <> ''). SQLite cannot
+		// tell from a bound value that it holds, so without the literal
+		// term it walked the priority index for a holder with no tickets,
+		// 12ms a session on selfdev (#1293).
+		w.And("t.holder <> ''")
+	}
+	eq("holder", f.Holder)
+	if len(f.Holders) > 0 {
+		w.And("t.holder <> '' AND t.holder IN (?)", f.Holders)
+	}
+	eq("parent_id", f.ParentID)
+	if len(f.ParentIDs) > 0 {
+		w.And("t.parent_id IN (?)", f.ParentIDs)
+	}
+	eq("created_by", f.CreatedBy)
+	eq("f_key", f.Key)
+	eq("f_workflow", f.Workflow)
+	eq("f_state", f.State)
+	if len(ks) > 0 {
+		w.And("t.kind IN (?)", ks)
 	}
 }
 
@@ -120,14 +161,75 @@ func AddRangeFilters(w *bqb.Query, f store.Filter) {
 	}
 }
 
-// AddReadyFilter appends the readiness predicates for List(Filter{Ready: true}).
-func AddReadyFilter(w *bqb.Query, now int64) {
-	w.And("t.status = 'open'")
+// AddRepoFilter narrows w to tickets whose meta.github.repo is repo, or is
+// none of notIn (JOB-207). Case is ignored, as GitHub ignores it. useExists
+// selects EXISTS/NOT EXISTS (Postgres) vs uncorrelated IN/NOT IN (SQLite, JOB-191).
+func AddRepoFilter(w *bqb.Query, repo string, notIn []string, useExists bool) {
+	inOp, notOp, sub := "t.id IN (", "t.id NOT IN (",
+		"SELECT m.ticket_id FROM ticket_meta m WHERE m.pack = 'github' AND m.mkey = 'repo' AND LOWER(m.value) "
+	if useExists {
+		inOp, notOp, sub = "EXISTS (", "NOT EXISTS (",
+			"SELECT 1 FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = 'github' AND m.mkey = 'repo' AND LOWER(m.value) "
+	}
+	if repo != "" {
+		w.And(inOp+sub+"= LOWER(?))", repo)
+	}
+	if len(notIn) > 0 {
+		low := make([]string, len(notIn))
+		for i, r := range notIn {
+			low[i] = strings.ToLower(r)
+		}
+		w.And(notOp+sub+"IN (?))", low)
+	}
+}
+
+// AddTailFilters appends the LinearIssue and Ready predicates shared by both engines.
+func AddTailFilters(w *bqb.Query, f store.Filter, now int64) {
+	if f.LinearIssue != "" {
+		// Read the issue of each candidate by the ticket_meta primary key.
+		// Starting from all Linear metadata would scan closed run history.
+		w.And("UPPER((SELECT m.value FROM ticket_meta m WHERE m.ticket_id = t.id AND m.pack = 'linear' AND m.mkey = 'issue')) = UPPER(?)", f.LinearIssue)
+	}
+	if f.Ready {
+		w.And("t.status = 'open'")
+		w.And("t.defer_until <= ?", now)
+		w.And(NotWaiting)
+		w.And(NotBlocked)
+		w.And(SlotsFree)
+		w.And(ProviderReady)
+	}
+}
+
+// SelectList builds the final SELECT ... FROM <from> ? ORDER BY <by> [LIMIT] query.
+func SelectList(from string, w *bqb.Query, by string, limit int) *bqb.Query {
+	q := bqb.New("SELECT "+TicketCols+" FROM "+from+" ?", w)
+	q.Space("ORDER BY " + by)
+	if limit >= 0 {
+		// CAST keeps the statement text the same for every limit: a bare
+		// bound LIMIT makes SQLite re-prepare a cached statement (#433).
+		q.Space("LIMIT CAST(? AS BIGINT)", Limit(limit))
+	}
+	return q
+}
+
+// CandidateQuery builds ClaimNext's candidate statement: the holder's
+// in-progress work, then tickets pre-assigned to it, then the pool queue.
+// Dialects pass their holder predicate, repo filter form, and any trailing
+// lock clause (Postgres FOR UPDATE OF t SKIP LOCKED).
+func CandidateQuery(req store.ClaimNext, now int64, holderCond *bqb.Query, useExists bool, suffix string) *bqb.Query {
+	w := bqb.New("t.project = ?", req.Project)
+	w.And("t.kind IN (?)", FilterKinds(store.Filter{Kinds: req.Kinds, Ready: true}))
+	queue := bqb.New("t.status = 'open' AND t.holder = '' AND t.pool = ?", req.Pool)
+	AddRepoFilter(queue, req.Repo, req.RepoNotIn, useExists)
+	w.And("(? OR (?))", holderCond, queue)
 	w.And("t.defer_until <= ?", now)
 	w.And(NotWaiting)
 	w.And(NotBlocked)
 	w.And(SlotsFree)
-	w.And(ProviderReady)
+	w.And("(t.status = 'in_progress' OR " + ProviderReady + ")")
+	return bqb.New("SELECT "+TicketCols+" FROM tickets t WHERE ? ORDER BY "+
+		"CASE WHEN t.status = 'in_progress' THEN 0 WHEN t.holder <> '' THEN 1 ELSE 2 END, "+
+		"t.priority, t.created_at, t.id LIMIT 1"+suffix, w)
 }
 
 // OrderClause appends any After cursor predicate to w and returns the ORDER BY expression.
@@ -174,17 +276,7 @@ func (s *Core) Each(ctx context.Context, q *bqb.Query, fn func(*sql.Rows) error)
 	if err != nil {
 		return err
 	}
-	rows, err := s.engine.Reader.QueryContext(ctx, text, args...)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		if err := fn(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+	return eachQuery(ctx, s.engine.Reader, text, fn, args...)
 }
 
 func (s *Core) queryTickets(ctx context.Context, db DBTX, q *bqb.Query) ([]ticketRow, error) {
@@ -192,13 +284,16 @@ func (s *Core) queryTickets(ctx context.Context, db DBTX, q *bqb.Query) ([]ticke
 	if err != nil {
 		return nil, err
 	}
-	return scanMany(ctx, db, text, func(r *sql.Rows) (ticketRow, error) {
-		return scanTicket(r)
-	}, args...)
+	return scanMany(ctx, db, text, scanTicket, args...)
 }
 
-// ListQuery runs an engine-built List query on the reader and hydrates labels.
-func (s *Core) ListQuery(ctx context.Context, q *bqb.Query) ([]domain.Ticket, error) {
+// List returns tickets matching f in f.Order.
+func (s *Core) List(ctx context.Context, f store.Filter) (out []domain.Ticket, err error) {
+	defer slow(ctx, "list", "", time.Now(), &err)
+	q, err := s.engine.ListQuery(f, NS(s.Now()))
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.queryTickets(ctx, s.engine.Reader, q)
 	if err != nil {
 		return nil, err
@@ -206,10 +301,8 @@ func (s *Core) ListQuery(ctx context.Context, q *bqb.Query) ([]domain.Ticket, er
 	return s.withLabels(ctx, s.engine.Reader, toTickets(rows))
 }
 
-// CandidateID runs an engine-built ClaimNext candidate query in tx and
-// returns the winning ticket id, or sql.ErrNoRows if none matched.
-func (s *Core) CandidateID(ctx context.Context, tx *sql.Tx, q *bqb.Query) (string, error) {
-	rows, err := s.queryTickets(ctx, s.bind(tx), q)
+func (s *Core) candidateID(ctx context.Context, tx *sql.Tx, req store.ClaimNext) (string, error) {
+	rows, err := s.queryTickets(ctx, s.bind(tx), s.engine.CandidateQuery(req, NS(s.Now())))
 	if err != nil {
 		return "", err
 	}
@@ -219,11 +312,69 @@ func (s *Core) CandidateID(ctx context.Context, tx *sql.Tx, q *bqb.Query) (strin
 	return rows[0].ID, nil
 }
 
+// ClosedSessions lists every closed session ticket's id and whether its
+// fields name an ended state. The first scan_sessions after a start
+// listed the whole tickets for this, labels query included (#1361).
+func (s *Core) ClosedSessions(ctx context.Context) (out []store.ClosedSession, err error) {
+	defer slow(ctx, "closed_sessions", "", time.Now(), &err)
+	out = []store.ClosedSession{}
+	err = s.Each(ctx, bqb.New("SELECT id, "+s.engine.EndedExpr+" FROM tickets "+
+		"WHERE kind = ? AND status = ? ORDER BY id", string(domain.KindSession), string(domain.StatusClosed)),
+		func(r *sql.Rows) error {
+			var c store.ClosedSession
+			if err := r.Scan(&c.ID, &c.Ended); err != nil {
+				return err
+			}
+			out = append(out, c)
+			return nil
+		})
+	return out, err
+}
+
+// Recall searches ticket comments: all words, then any word
+// (Backend.RecallMatch), returning the first that has hits.
+func (s *Core) Recall(ctx context.Context, rq store.RecallQuery) (out []store.RecallHit, err error) {
+	defer slow(ctx, "recall", "", time.Now(), &err)
+	words := strings.Fields(rq.Text)
+	if len(words) == 0 {
+		return nil, fmt.Errorf("%w: empty recall query", domain.ErrInvalid)
+	}
+	lim := rq.Limit
+	if lim <= 0 {
+		lim = defaultRecallLimit
+	}
+	read := s.engine.RecallRead
+	if read == nil {
+		read = func(_ context.Context, fn func(DBTX) error) error { return fn(s.engine.Reader) }
+	}
+	for _, match := range s.engine.RecallMatch(words) {
+		var hits []store.RecallHit
+		err = read(ctx, func(db DBTX) error {
+			var err error
+			hits, err = scanMany(ctx, db, s.engine.RecallSQL, func(r RowScanner) (store.RecallHit, error) {
+				var h store.RecallHit
+				var at int64
+				if err := r.Scan(&h.Kind, &h.Ref, &h.TicketID, &h.Project, &at, &h.Snippet, &h.Score); err != nil {
+					return h, err
+				}
+				h.At = FromNS(at)
+				return h, nil
+			}, match, rq.Project, rq.TicketID, int64(lim))
+			return err
+		})
+		if err != nil || len(hits) > 0 {
+			return hits, err
+		}
+	}
+	return []store.RecallHit{}, nil
+}
+
 // CountRuns counts the distinct runs that own a step created in r,
 // in pools (any pool when empty). The memory-edit gate asks this every
 // time it is polled, and listing the steps to count their parents read
 // thousands of rows (JOB-191).
-func (s *Core) CountRuns(ctx context.Context, pools []string, r store.TimeRange) (int, error) {
+func (s *Core) CountRuns(ctx context.Context, pools []string, r store.TimeRange) (n int, err error) {
+	defer slow(ctx, "count_runs", "", time.Now(), &err)
 	w := bqb.New("kind = ?", string(domain.KindStep))
 	w.And("parent_id <> ''")
 	if !r.Since.IsZero() {
@@ -239,7 +390,6 @@ func (s *Core) CountRuns(ctx context.Context, pools []string, r store.TimeRange)
 	if err != nil {
 		return 0, err
 	}
-	var n int
 	err = s.engine.Reader.QueryRowContext(ctx, text, args...).Scan(&n)
 	return n, err
 }
