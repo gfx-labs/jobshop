@@ -32,6 +32,7 @@ type pollCommentBody struct {
 	At     time.Time `json:"at"`
 	Parent string    `json:"parent,omitempty"`
 
+	Provider   string `json:"provider,omitempty"`
 	Linear     bool   `json:"linear,omitempty"`
 	AuthorID   string `json:"author_id,omitempty"`
 	Name       string `json:"name,omitempty"`
@@ -46,7 +47,7 @@ func newPollCommentBody(cm threads.Comment) pollCommentBody {
 	return pollCommentBody{
 		ID: cm.ID, Author: cm.Author, Bot: cm.Bot, Self: cm.Self, Kind: cm.Kind, State: cm.State,
 		Body: cm.Body, URL: cm.URL, At: cm.At, Parent: cm.Parent,
-		Linear: cm.Linear, AuthorID: cm.AuthorID, Name: cm.Name, Handle: cm.Handle, Email: cm.Email,
+		Provider: cm.Provider, Linear: cm.Linear, AuthorID: cm.AuthorID, Name: cm.Name, Handle: cm.Handle, Email: cm.Email,
 		Reply: cm.Reply, Title: cm.Title, IssueState: cm.IssueState,
 	}
 }
@@ -55,7 +56,7 @@ func (b pollCommentBody) comment() threads.Comment {
 	return threads.Comment{
 		Comment: github.Comment{ID: b.ID, Author: b.Author, Bot: b.Bot, Kind: b.Kind, State: b.State, Body: b.Body, URL: b.URL, At: b.At},
 		Self:    b.Self, Parent: b.Parent,
-		Linear: b.Linear, AuthorID: b.AuthorID, Name: b.Name, Handle: b.Handle, Email: b.Email,
+		Provider: b.Provider, Linear: b.Linear, AuthorID: b.AuthorID, Name: b.Name, Handle: b.Handle, Email: b.Email,
 		Reply: b.Reply, Title: b.Title, IssueState: b.IssueState,
 	}
 }
@@ -67,22 +68,35 @@ func PolledComment(now time.Time, th threads.Thread, cm threads.Comment) (domain
 	seenless := th
 	seenless.Seen = time.Time{}
 	p := pollComment{Thread: seenless, Comment: newPollCommentBody(cm)}
-	if th.Linear != "" {
-		team, num, _ := strings.Cut(th.Linear, "-")
+	switch provider := th.ProviderName(); provider {
+	case ingest.SourceLinear:
+		key := th.Linear
+		if key == "" {
+			key = th.Ref
+		}
+		team, num, _ := strings.Cut(key, "-")
 		it.Source, it.RepoOrTeam, it.Kind, it.CommentID = ingest.SourceLinear, team, "Comment", cm.ID
 		_ = json.Unmarshal([]byte(num), &it.Number)
 		it.NaturalKey = ingest.LinearKey(cm.ID, cm.At)
 		it.DeliveryID = "poll:" + it.NaturalKey
-	} else {
-		it.Source, it.RepoOrTeam, it.Number = ingest.SourceGitHub, th.Repo, int64(th.Number)
+	case ingest.SourceGitHub:
+		gh := th.GitHub()
+		it.Source, it.RepoOrTeam, it.Number = ingest.SourceGitHub, gh.Repo, int64(gh.Number)
 		kind, id := ghCommentKind(cm.ID)
 		it.Kind, it.CommentID = kind, id
 		if id != "" {
-			it.NaturalKey = ingest.GitHubKey(th.Repo, strings.TrimPrefix(kind, "pull_request_"), id, cm.At)
+			it.NaturalKey = ingest.GitHubKey(gh.Repo, strings.TrimPrefix(kind, "pull_request_"), id, cm.At)
 			it.DeliveryID = "poll:" + it.NaturalKey
 		} else {
-			it.DeliveryID = "poll:github:" + th.Repo + ":" + cm.ID + ":" + cm.At.UTC().Format("2006-01-02T15:04:05Z")
+			it.DeliveryID = "poll:github:" + gh.Repo + ":" + cm.ID + ":" + cm.At.UTC().Format("2006-01-02T15:04:05Z")
 		}
+	default:
+		it.Source, it.RepoOrTeam, it.Kind, it.CommentID = provider, th.Scope, cm.Kind, cm.ID
+		if it.Kind == "" {
+			it.Kind = "comment"
+		}
+		it.NaturalKey = provider + ":comment:" + cm.ID + ":" + cm.At.UTC().Format("2006-01-02T15:04:05Z")
+		it.DeliveryID = "poll:" + it.NaturalKey
 	}
 	payload, err := json.Marshal(p)
 	it.Payload = payload
@@ -176,7 +190,7 @@ func GroupComments(rows []domain.InboxItem, followers map[string][]*threads.Foll
 	groups := map[string]*CommentDelivery{}
 	for _, it := range rows {
 		var p pollComment
-		if json.Unmarshal(it.Admitted, &p) != nil || (p.Thread.Linear == "" && p.Thread.Repo == "") {
+		if json.Unmarshal(it.Admitted, &p) != nil || (p.Thread.Linear == "" && p.Thread.Repo == "" && p.Thread.Ref == "") {
 			skip = append(skip, it) // not a comment row (older format)
 			continue
 		}

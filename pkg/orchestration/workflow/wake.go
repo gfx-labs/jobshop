@@ -29,6 +29,22 @@ func IssueSubject(repo string, n int) string {
 // LinearSubject names the waits on one Linear issue.
 func LinearSubject(key string) string { return "linear:" + strings.ToUpper(key) }
 
+// IssueRefSubject names the waits on any external issue reference.
+func IssueRefSubject(ref domain.IssueRef) string {
+	if ref.IsZero() {
+		return ""
+	}
+	switch ref.Provider {
+	case "github":
+		if ref.Scope != "" {
+			return "gh:" + strings.ToLower(ref.Scope) + "#" + ref.Key
+		}
+	case "linear":
+		return LinearSubject(ref.Key)
+	}
+	return strings.ToLower(ref.CanonicalKey())
+}
+
 // RunSubject names the waits on one run.
 func RunSubject(id string) string { return "run:" + id }
 
@@ -59,7 +75,18 @@ func CondSubjects(cd domain.WaitCond) []string {
 		return []string{QuestionSubject(cd.Question)}
 	case domain.WaitLinearState, domain.WaitLinearLabel:
 		return []string{LinearSubject(cd.Thread)}
+	case domain.WaitIssueState, domain.WaitIssueLabel:
+		if ref, ok := cd.IssueRef(); ok {
+			if s := IssueRefSubject(ref); s != "" {
+				return []string{s}
+			}
+		}
 	case domain.WaitReply:
+		if ref, ok := cd.IssueRef(); ok {
+			if s := IssueRefSubject(ref); s != "" {
+				return []string{s}
+			}
+		}
 		if repo, num, ok := strings.Cut(cd.Thread, "#"); ok {
 			var n int
 			_, _ = fmt.Sscan(num, &n)
@@ -72,7 +99,7 @@ func CondSubjects(cd domain.WaitCond) []string {
 
 // ItemSubjects are the subjects an inbox item names: repo#number, or
 // the repo alone for an event with no number (status, push, a check run
-// on no PR), or a Linear key.
+// on no PR), a Linear key, or a provider-scoped issue key.
 func ItemSubjects(it domain.InboxItem) []string {
 	if it.RepoOrTeam == "" {
 		return nil
@@ -82,6 +109,15 @@ func ItemSubjects(it domain.InboxItem) []string {
 			return nil
 		}
 		return []string{LinearSubject(fmt.Sprintf("%s-%d", it.RepoOrTeam, it.Number))}
+	}
+	if it.Source != "" && it.Source != "github" {
+		p := strings.ToLower(it.Source)
+		if it.Number > 0 {
+			keyRef := domain.IssueRef{Provider: p, Key: fmt.Sprintf("%s-%d", it.RepoOrTeam, it.Number)}
+			scopedRef := domain.IssueRef{Provider: p, Scope: it.RepoOrTeam, Key: fmt.Sprintf("%d", it.Number)}
+			return []string{IssueRefSubject(keyRef), IssueRefSubject(scopedRef)}
+		}
+		return []string{p + ":" + strings.ToLower(it.RepoOrTeam)}
 	}
 	if it.Number > 0 {
 		return []string{IssueSubject(it.RepoOrTeam, int(it.Number))}

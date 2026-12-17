@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 )
 
@@ -16,12 +18,13 @@ import (
 // Decision made from them is still only advice: the controller saves it
 // at the snapshot's revision (see Decision).
 type Pass struct {
-	src     Sources
-	prs     map[string]github.PRInfo
-	reviews map[string][]github.Review
-	checks  map[string][]github.Check
-	runs    map[string][]github.WorkflowRun
-	issues  map[string]linear.Context
+	src           Sources
+	prs           map[string]github.PRInfo
+	reviews       map[string][]github.Review
+	checks        map[string][]github.Check
+	runs          map[string][]github.WorkflowRun
+	issues        map[string]linear.Context
+	trackerIssues map[string]issuetracker.Issue
 }
 
 // NewPass starts a pass over src.
@@ -30,6 +33,7 @@ func NewPass(src Sources) *Pass {
 		src: src,
 		prs: map[string]github.PRInfo{}, reviews: map[string][]github.Review{}, checks: map[string][]github.Check{},
 		runs: map[string][]github.WorkflowRun{}, issues: map[string]linear.Context{},
+		trackerIssues: map[string]issuetracker.Issue{},
 	}
 }
 
@@ -91,6 +95,22 @@ func (p *Pass) linearIssue(ctx context.Context, key string) (linear.Context, err
 	v, err := p.src.Linear.IssueContext(ctx, key)
 	if err == nil {
 		p.issues[key] = v
+	}
+	return v, err
+}
+
+func (p *Pass) issue(ctx context.Context, ref domain.IssueRef) (issuetracker.Issue, error) {
+	k := ref.CanonicalKey()
+	if v, ok := p.trackerIssues[k]; ok {
+		return v, nil
+	}
+	tr, ok := p.src.Trackers.Get(ref.Provider)
+	if !ok {
+		return issuetracker.Issue{}, fmt.Errorf("no issue tracker registered for %q", ref.Provider)
+	}
+	v, err := tr.GetIssue(ctx, ref)
+	if err == nil {
+		p.trackerIssues[k] = v
 	}
 	return v, err
 }

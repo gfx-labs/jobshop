@@ -80,7 +80,8 @@ jobshop init ./root
 
 This writes the service file `root/jobshop.yaml` and an empty CUE work pack
 `root/pack.cue`. YAML packs are not supported. To install from source,
-follow [Develop](#develop). For the browser UI, build [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) separately or use `nix build .#desk-ui`.
+follow [Develop](#develop). To run the release binary as systemd services
+without Nix, follow [docs/install.md](docs/install.md). For the browser UI, build [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) separately or use `nix build .#desk-ui`.
 
 To check the empty project and start the controller:
 
@@ -105,6 +106,7 @@ The rest is in [docs/running.md](docs/running.md).
 | [docs/running.md](docs/running.md) | Concepts, running a root, config and secrets |
 | [docs/isolation.md](docs/isolation.md) | Sandbox, sockets, credentials, hooks, limits |
 | [docs/ingest.md](docs/ingest.md) | Webhooks and generic ingest |
+| [docs/install.md](docs/install.md) | Install without Nix: release binary, systemd units, sandbox, Desk |
 | [docs/nixos.md](docs/nixos.md) | NixOS module |
 | [docs/home-manager.md](docs/home-manager.md) | Home Manager module |
 | [docs/plan.md](docs/plan.md) | Design archive up to 2026-11-05 (frozen); later decisions are on [#569](https://github.com/gfx-labs/jobshop/issues/569) |

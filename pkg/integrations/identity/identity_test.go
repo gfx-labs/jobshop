@@ -394,3 +394,36 @@ func TestHostToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "second", tok)
 }
+
+func TestTokenIdentity(t *testing.T) {
+	t.Parallel()
+	tokPath := writeFile(t, "jira", "  jira-secret-token  ")
+	id := config.Identity{
+		Kind:       config.IdentityToken,
+		TokenFile:  config.SecretPath(tokPath),
+		APIURL:     "https://acme.atlassian.net/rest/api/3",
+		AuthScheme: "Basic",
+		Targets:    []string{"PROJ-*"},
+	}
+	m := identity.NewMinter()
+	ctx := t.Context()
+
+	tok, err := m.Token(ctx, "jira", id, "PROJ-1")
+	require.NoError(t, err)
+	assert.Equal(t, "jira", tok.Identity)
+	assert.Equal(t, config.IdentityToken, tok.Kind)
+	assert.Equal(t, "jira-secret-token", tok.Token)
+	assert.True(t, tok.Expires.IsZero())
+
+	renewed, err := m.Renew(ctx, "jira", id, "PROJ-1", "jira-secret-token")
+	require.NoError(t, err)
+	assert.Equal(t, "jira-secret-token", renewed.Token)
+
+	require.NoError(t, m.Probe(ctx, "jira", id, "PROJ-1"))
+
+	missing := id
+	missing.TokenFile = config.SecretPath(filepath.Join(t.TempDir(), "missing"))
+	_, err = m.Token(ctx, "jira", missing, "")
+	require.Error(t, err)
+	assert.True(t, identity.Outage(err))
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,6 +259,74 @@ func (h hookHost) LinearClient(_ context.Context, team string) (*linear.Client, 
 		return nil, fmt.Errorf("%d Linear identities; pass team=", len(names))
 	}
 	return c.linearFor(cfg, names[0]), nil
+}
+
+// ResolveAuth resolves a configured identity name into an origin-locked HTTP
+// credential for Starlark http.get / http.post / http.request calls that pass
+// auth=<name> when no static automation credential matches.
+func (h hookHost) ResolveAuth(ctx context.Context, name string) (automation.Credential, error) {
+	c := h.c
+	cfg := c.liveHooks().Config
+	id, ok := cfg.Identities[name]
+	if !ok {
+		return automation.Credential{}, errors.New("unknown HTTP credential handle")
+	}
+	if c.minter == nil {
+		return automation.Credential{}, errors.New("identity minter is unavailable")
+	}
+	var (
+		orig string
+		err  error
+	)
+	switch id.Kind {
+	case config.IdentityToken:
+		orig, err = apiOrigin(id.APIURL, "")
+	case config.IdentityLinear, config.IdentityLinearApp:
+		orig, err = apiOrigin(cmp.Or(id.APIURL, c.linearURL), "https://api.linear.app")
+	case config.IdentityGitHubToken:
+		orig, err = apiOrigin(id.APIURL, "https://api.github.com")
+	default:
+		return automation.Credential{}, fmt.Errorf("identity %q (kind %s) cannot be used with http auth=", name, id.Kind)
+	}
+	if err != nil {
+		return automation.Credential{}, err
+	}
+	tok, err := c.minter.Token(ctx, name, id, "")
+	if err != nil {
+		return automation.Credential{}, err
+	}
+	if tok.Token == "" {
+		return automation.Credential{}, fmt.Errorf("identity %s: empty token", name)
+	}
+	headerName, headerValue := "Authorization", "Bearer "+tok.Token
+	switch id.Kind {
+	case config.IdentityToken:
+		headerName = id.TokenAuthHeader()
+		headerValue = id.TokenAuthValue(tok.Token)
+	case config.IdentityLinear, config.IdentityLinearApp:
+		if strings.HasPrefix(tok.Token, "lin_api_") || strings.HasPrefix(tok.Token, "Bearer ") {
+			headerValue = tok.Token
+		}
+	}
+	return automation.Credential{
+		Origins: []string{orig},
+		Headers: map[string]string{headerName: headerValue},
+		Secrets: []string{tok.Token},
+	}, nil
+}
+
+func apiOrigin(rawURL, defaultOrigin string) (string, error) {
+	if strings.TrimSpace(rawURL) == "" {
+		if defaultOrigin == "" {
+			return "", errors.New("identity has no api_url")
+		}
+		return defaultOrigin, nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return "", fmt.Errorf("invalid identity api_url %q", rawURL)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func (h hookHost) applyPlannedHook(ctx context.Context, key string, in hooks.Invocation) error {

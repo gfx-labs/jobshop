@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/activity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/hooks"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest/queue"
@@ -32,6 +33,7 @@ type services struct {
 	off       lazy[offpass.Calls]
 	slots     lazy[slotprovider.Client]
 	knowledge lazy[knowledgesvc.Service]
+	trackers  lazy[issuetracker.Registry]
 }
 
 type lazy[T any] struct {
@@ -114,6 +116,18 @@ func (c *Controller) triggerEngine() *triggers.Engine {
 		return triggers.New(triggerHost{c})
 	})
 }
+
+func (c *Controller) trackers() *issuetracker.Registry {
+	return c.services.trackers.get(func() *issuetracker.Registry {
+		return issuetracker.NewRegistry(
+			&linearTracker{c: c},
+			&githubIssueTracker{c: c},
+		)
+	})
+}
+
+// RegisterTracker registers or replaces an external issue tracker adapter.
+func (c *Controller) RegisterTracker(t issuetracker.Tracker) { c.trackers().Register(t) }
 
 // liveConfig is the config and the lease parsed from it, swapped as one
 // value so readers never see a lease from one file and pools from another.

@@ -82,7 +82,7 @@ func rules() []Rule {
 				"./pkg/storage/store", "./pkg/storage/store/sqlite", "./pkg/storage/store/postgres",
 				"./pkg/storage/store/writekey", "./pkg/knowledge", "./pkg/knowledge/memory",
 				"./pkg/config", "./pkg/ids", "./pkg/pack", "./pkg/pack/cue", "./pkg/pack/tmpl",
-				"./pkg/integrations/apicall", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/identity",
+				"./pkg/integrations/apicall", "./pkg/integrations/issuetracker", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/identity",
 				"./pkg/support/clock", "./pkg/support/redact", "./pkg/support/logctx", "./pkg/support/telemetry",
 				"./pkg/execution/automation",
 			},

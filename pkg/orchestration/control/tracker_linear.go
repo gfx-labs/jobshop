@@ -251,7 +251,16 @@ func (c *Controller) threadSrc() threads.Source {
 	if c.threadSrcOverride != nil {
 		return c.threadSrcOverride
 	}
-	return c.threadEngine().DefaultSource()
+	reg := c.threadEngine().DefaultRegistry()
+	for _, name := range c.trackers().Names() {
+		if _, exists := reg[name]; exists {
+			continue
+		}
+		if tr, ok := c.trackers().Get(name); ok {
+			reg[name] = threads.TrackerSource{Tracker: tr}
+		}
+	}
+	return reg
 }
 
 // pollSubscriptions runs one pass: register new threads, fetch new

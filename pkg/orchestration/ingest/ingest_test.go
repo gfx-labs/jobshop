@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -288,4 +289,88 @@ func TestReadSecret(t *testing.T) {
 	assert.Equal(t, "k", string(s.Key))
 	_, err = ReadSecret(context.Background(), "", config.SecretPath(filepath.Join(dir, "empty")))
 	require.ErrorIs(t, err, errNoSecret)
+}
+
+// customWebhookSource verifies a shared bearer token instead of HMAC-SHA256
+// and filters out "heartbeat" events.
+type customWebhookSource struct{}
+
+func (customWebhookSource) Verify(_ config.IngestEndpoint, r *http.Request, _ []byte, secret Secret) bool {
+	got := r.Header.Get("X-Custom-Token")
+	return len(got) > 0 && subtle.ConstantTimeCompare([]byte(got), secret.Key) == 1
+}
+
+func (customWebhookSource) Parse(ep config.IngestEndpoint, r *http.Request, body []byte, now time.Time) (Delivery, int, string) {
+	var p struct {
+		Event string `json:"event"`
+		ID    string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		return Delivery{}, http.StatusBadRequest, "bad payload"
+	}
+	if p.Event == "heartbeat" {
+		return Delivery{}, http.StatusNoContent, ""
+	}
+	return Delivery{
+		Endpoint:   ep.Name,
+		Source:     SourceGeneric,
+		DeliveryID: deliveryID(p.ID, body),
+		Kind:       p.Event,
+		ReceivedAt: now.UTC(),
+		Headers:    pick(r, "X-Custom-Event"),
+		Payload:    body,
+	}, http.StatusAccepted, ""
+}
+
+// TestCustomWebhookSource proves a custom WebhookSource registered in
+// Handler.Sources handles auth, filtering (204), and spooling (202)
+// without modifying Handler.serve, while built-in sources keep falling
+// back to DefaultWebhookSources.
+func TestCustomWebhookSource(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	sp := openSpool(t, filepath.Join(t.TempDir(), "ingest", "spool.db"))
+	var spooled []string
+	h := &Handler{
+		Spool: sp,
+		Endpoints: []config.IngestEndpoint{
+			{Name: "my-hook", Source: "custom"},
+			{Name: "gh-a", Source: config.IngestGitHub},
+		},
+		Sources: map[string]WebhookSource{
+			"custom": customWebhookSource{},
+		},
+		Secret: func(e config.IngestEndpoint) (Secret, error) {
+			if e.Name == "my-hook" {
+				return Secret{Key: []byte("tok-123")}, nil
+			}
+			return Secret{Key: []byte("secret-a")}, nil
+		},
+		Now: func() time.Time { return now },
+		OnSpool: func(d Delivery) {
+			spooled = append(spooled, d.Endpoint+":"+d.Kind)
+		},
+	}
+
+	okBody := []byte(`{"id":"evt-1","event":"issue.updated"}`)
+	hbBody := []byte(`{"id":"evt-2","event":"heartbeat"}`)
+
+	assert.Equal(t, http.StatusUnauthorized, post(h, "/custom/my-hook", okBody, nil), "missing token")
+	assert.Equal(t, http.StatusUnauthorized, post(h, "/custom/my-hook", okBody, map[string]string{"X-Custom-Token": "wrong"}), "bad token")
+	assert.Equal(t, http.StatusBadRequest, post(h, "/custom/my-hook", []byte("not-json"), map[string]string{"X-Custom-Token": "tok-123"}), "bad payload")
+	assert.Equal(t, http.StatusNoContent, post(h, "/custom/my-hook", hbBody, map[string]string{"X-Custom-Token": "tok-123"}), "filtered event")
+	assert.Empty(t, rows(t, sp))
+
+	assert.Equal(t, http.StatusAccepted, post(h, "/custom/my-hook", okBody, map[string]string{"X-Custom-Token": "tok-123", "X-Custom-Event": "issue.updated"}))
+	// Built-in github source still works through DefaultWebhookSources fallback.
+	ghBody := []byte(`{"action":"opened","repository":{"full_name":"acme/x"}}`)
+	assert.Equal(t, http.StatusAccepted, post(h, "/github/gh-a", ghBody, ghHeaders("secret-a", "gh-1", ghBody)))
+
+	got := rows(t, sp)
+	require.Len(t, got, 2)
+	assert.Equal(t, "my-hook", got[0].Endpoint)
+	assert.Equal(t, "evt-1", got[0].DeliveryID)
+	assert.Equal(t, "issue.updated", got[0].Kind)
+	assert.Equal(t, "issue.updated", got[0].Headers["X-Custom-Event"])
+	assert.Equal(t, "gh-a", got[1].Endpoint)
+	assert.Equal(t, []string{"my-hook:issue.updated", "gh-a:issues"}, spooled)
 }

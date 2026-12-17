@@ -1865,6 +1865,8 @@ export interface WaitCond {
   workflow?: string;
   check?: string;
   thread?: string;
+  provider?: string;
+  scope?: string;
   from?: string;
   at?: string;
   met?: boolean;

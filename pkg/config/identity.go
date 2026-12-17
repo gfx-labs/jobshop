@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -19,6 +20,9 @@ const (
 	// IdentityGitHubToken is a personal access token, for running jobshop
 	// as a user instead of an App (#340).
 	IdentityGitHubToken = "github-token"
+	// IdentityToken is a provider-agnostic token-authenticated identity for
+	// third-party APIs (Jira, Azure DevOps, GitLab, etc.).
+	IdentityToken = "token"
 )
 
 // IsGitHub reports whether kind is a GitHub identity (App or token).
@@ -64,8 +68,43 @@ type Identity struct {
 	Scopes           []string `yaml:"scopes"`
 	TokenURL         string   `yaml:"token_url"`
 	// WebhookSecretFile holds the Linear webhook signing secret (#300):
-	// the App's, or a workspace webhook's for kind linear (#340).
+	// the App's, or a workspace webhook's for kind linear (#340), or an
+	// optional webhook secret for kind token.
 	WebhookSecretFile Secret `yaml:"webhook_secret_file"`
+	// Token identity: TokenFile and APIURL are required; AuthScheme defaults
+	// to "Bearer" ("Raw" sends the token without a prefix), AuthHeader
+	// defaults to "Authorization", and Targets are optional globs/keys
+	// matched by CoversTarget.
+	AuthScheme string   `yaml:"auth_scheme,omitempty"`
+	AuthHeader string   `yaml:"auth_header,omitempty"`
+	Targets    []string `yaml:"targets,omitempty"`
+}
+
+// TokenAuthScheme returns AuthScheme, defaulting to "Bearer".
+func (i Identity) TokenAuthScheme() string {
+	if s := strings.TrimSpace(i.AuthScheme); s != "" {
+		return s
+	}
+	return "Bearer"
+}
+
+// TokenAuthHeader returns AuthHeader, defaulting to "Authorization".
+func (i Identity) TokenAuthHeader() string {
+	if h := strings.TrimSpace(i.AuthHeader); h != "" {
+		return h
+	}
+	return "Authorization"
+}
+
+// TokenAuthValue formats token according to TokenAuthScheme. "Raw"
+// (case-insensitive) sends token directly; any other scheme prefixes it
+// with "<scheme> ".
+func (i Identity) TokenAuthValue(token string) string {
+	scheme := i.TokenAuthScheme()
+	if strings.EqualFold(scheme, "raw") {
+		return token
+	}
+	return scheme + " " + token
 }
 
 // LinearScopes is Scopes or the default set.
@@ -102,64 +141,147 @@ func (i Identity) CoversTeam(team string) bool {
 	return slices.Contains(i.Teams, team) || slices.Contains(i.Teams, "*")
 }
 
+// CoversTarget reports whether a token identity covers target via its
+// Targets patterns (path.Match, or "*" for any target).
+func (i Identity) CoversTarget(target string) bool {
+	if i.Kind != IdentityToken || target == "" {
+		return false
+	}
+	for _, g := range i.Targets {
+		if g == "*" {
+			return true
+		}
+		if ok, _ := path.Match(g, target); ok {
+			return true
+		}
+	}
+	return false
+}
+
+var identityValidators = map[string]func(Identity) error{
+	IdentityGitHubApp:   checkGitHubAppIdentity,
+	IdentityGitHubToken: checkGitHubTokenIdentity,
+	IdentityLinear:      checkLinearIdentity,
+	IdentityLinearApp:   checkLinearAppIdentity,
+	IdentityToken:       checkTokenIdentity,
+}
+
 func checkIdentity(i Identity) error {
-	switch i.Kind {
-	case IdentityGitHubApp:
-		if i.AppID <= 0 {
-			return errors.New("app_id is required")
+	validate, ok := identityValidators[i.Kind]
+	if !ok {
+		return fmt.Errorf("kind %q must be %q, %q, %q, %q or %q", i.Kind, IdentityGitHubApp, IdentityGitHubToken, IdentityLinear, IdentityLinearApp, IdentityToken)
+	}
+	return validate(i)
+}
+
+func checkGitHubAppIdentity(i Identity) error {
+	if i.AppID <= 0 {
+		return errors.New("app_id is required")
+	}
+	if i.PrivateKeyFile.IsZero() {
+		return errors.New("private_key_file is required")
+	}
+	if len(i.Installations) == 0 || len(i.Repos) == 0 {
+		return errors.New("installations and repos are required")
+	}
+	if err := checkGlobs("repos", i.Repos, false); err != nil {
+		return err
+	}
+	if !i.TokenFile.IsZero() || i.Workspace != "" || len(i.Teams) > 0 || i.linearAppSet() || !i.WebhookSecretFile.IsZero() {
+		return errors.New("token_file, workspace, teams, webhook_secret_file and client_* are not for kind github-app")
+	}
+	if i.tokenOnlySet() {
+		return errors.New("auth_scheme, auth_header and targets are for kind token")
+	}
+	return nil
+}
+
+func checkGitHubTokenIdentity(i Identity) error {
+	if i.TokenFile.IsZero() || len(i.Repos) == 0 {
+		return errors.New("token_file and repos are required")
+	}
+	if err := checkGlobs("repos", i.Repos, false); err != nil {
+		return err
+	}
+	if i.AppID != 0 || !i.PrivateKeyFile.IsZero() || len(i.Installations) > 0 {
+		return errors.New("app_id, private_key_file and installations are for kind github-app")
+	}
+	if i.Workspace != "" || len(i.Teams) > 0 || i.linearAppSet() || !i.WebhookSecretFile.IsZero() {
+		return errors.New("workspace, teams, webhook_secret_file and client_* are for Linear kinds")
+	}
+	if i.tokenOnlySet() {
+		return errors.New("auth_scheme, auth_header and targets are for kind token")
+	}
+	return nil
+}
+
+func checkLinearIdentity(i Identity) error {
+	if i.TokenFile.IsZero() || i.Workspace == "" || len(i.Teams) == 0 {
+		return errors.New("token_file, workspace and teams are required")
+	}
+	if i.githubSet() {
+		return errors.New("app_id, private_key_file, installations, repos and slug are for GitHub kinds")
+	}
+	if i.linearAppSet() {
+		return errors.New("client_id_file, client_secret_file, scopes and token_url are for kind linear-app")
+	}
+	if i.tokenOnlySet() {
+		return errors.New("auth_scheme, auth_header and targets are for kind token")
+	}
+	return nil
+}
+
+func checkLinearAppIdentity(i Identity) error {
+	if i.ClientIDFile.IsZero() || i.ClientSecretFile.IsZero() || i.Workspace == "" || len(i.Teams) == 0 {
+		return errors.New("client_id_file, client_secret_file, workspace and teams are required")
+	}
+	if !i.TokenFile.IsZero() {
+		return errors.New("token_file is for kind linear; linear-app mints its own token")
+	}
+	if i.githubSet() {
+		return errors.New("app_id, private_key_file, installations, repos and slug are for GitHub kinds")
+	}
+	if i.tokenOnlySet() {
+		return errors.New("auth_scheme, auth_header and targets are for kind token")
+	}
+	for _, s := range i.Scopes {
+		if s == "" || strings.ContainsAny(s, ", ") {
+			return fmt.Errorf("scopes: bad scope %q (one per list item)", s)
 		}
-		if i.PrivateKeyFile.IsZero() {
-			return errors.New("private_key_file is required")
+	}
+	return nil
+}
+
+func checkTokenIdentity(i Identity) error {
+	if i.TokenFile.IsZero() {
+		return errors.New("token_file is required")
+	}
+	u, err := url.Parse(i.APIURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("api_url %q must be an http(s) URL with a host", i.APIURL)
+	}
+	if u.User != nil {
+		return errors.New("api_url must not hold credentials; use token_file")
+	}
+	if i.githubSet() {
+		return errors.New("app_id, private_key_file, installations, repos and slug are for GitHub kinds")
+	}
+	if i.Workspace != "" || len(i.Teams) > 0 || i.linearAppSet() {
+		return errors.New("workspace, teams and client_* are for Linear kinds")
+	}
+	if i.AuthHeader != "" && (strings.TrimSpace(i.AuthHeader) == "" || strings.ContainsAny(i.AuthHeader, " \t\r\n:")) {
+		return fmt.Errorf("auth_header %q is not a valid HTTP header name", i.AuthHeader)
+	}
+	if i.AuthScheme != "" && (strings.TrimSpace(i.AuthScheme) == "" || strings.ContainsAny(i.AuthScheme, "\r\n")) {
+		return fmt.Errorf("auth_scheme %q must not be blank or contain line breaks", i.AuthScheme)
+	}
+	for _, g := range i.Targets {
+		if g == "" {
+			return errors.New("targets: empty pattern")
 		}
-		if len(i.Installations) == 0 || len(i.Repos) == 0 {
-			return errors.New("installations and repos are required")
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("targets: bad glob %q", g)
 		}
-		if err := checkGlobs("repos", i.Repos, false); err != nil {
-			return err
-		}
-		if !i.TokenFile.IsZero() || i.Workspace != "" || len(i.Teams) > 0 || i.linearAppSet() || !i.WebhookSecretFile.IsZero() {
-			return errors.New("token_file, workspace, teams, webhook_secret_file and client_* are not for kind github-app")
-		}
-	case IdentityGitHubToken:
-		if i.TokenFile.IsZero() || len(i.Repos) == 0 {
-			return errors.New("token_file and repos are required")
-		}
-		if err := checkGlobs("repos", i.Repos, false); err != nil {
-			return err
-		}
-		if i.AppID != 0 || !i.PrivateKeyFile.IsZero() || len(i.Installations) > 0 {
-			return errors.New("app_id, private_key_file and installations are for kind github-app")
-		}
-		if i.Workspace != "" || len(i.Teams) > 0 || i.linearAppSet() || !i.WebhookSecretFile.IsZero() {
-			return errors.New("workspace, teams, webhook_secret_file and client_* are for Linear kinds")
-		}
-	case IdentityLinear:
-		if i.TokenFile.IsZero() || i.Workspace == "" || len(i.Teams) == 0 {
-			return errors.New("token_file, workspace and teams are required")
-		}
-		if i.githubSet() {
-			return errors.New("app_id, private_key_file, installations, repos and slug are for GitHub kinds")
-		}
-		if i.linearAppSet() {
-			return errors.New("client_id_file, client_secret_file, scopes and token_url are for kind linear-app")
-		}
-	case IdentityLinearApp:
-		if i.ClientIDFile.IsZero() || i.ClientSecretFile.IsZero() || i.Workspace == "" || len(i.Teams) == 0 {
-			return errors.New("client_id_file, client_secret_file, workspace and teams are required")
-		}
-		if !i.TokenFile.IsZero() {
-			return errors.New("token_file is for kind linear; linear-app mints its own token")
-		}
-		if i.githubSet() {
-			return errors.New("app_id, private_key_file, installations, repos and slug are for GitHub kinds")
-		}
-		for _, s := range i.Scopes {
-			if s == "" || strings.ContainsAny(s, ", ") {
-				return fmt.Errorf("scopes: bad scope %q (one per list item)", s)
-			}
-		}
-	default:
-		return fmt.Errorf("kind %q must be %q, %q, %q or %q", i.Kind, IdentityGitHubApp, IdentityGitHubToken, IdentityLinear, IdentityLinearApp)
 	}
 	return nil
 }
@@ -172,9 +294,14 @@ func (i Identity) linearAppSet() bool {
 	return !i.ClientIDFile.IsZero() || !i.ClientSecretFile.IsZero() || len(i.Scopes) > 0 || i.TokenURL != ""
 }
 
+func (i Identity) tokenOnlySet() bool {
+	return i.AuthScheme != "" || i.AuthHeader != "" || len(i.Targets) > 0
+}
+
 // IdentityFor returns the first identity, in sorted name order, among
 // names that covers target: an owner/repo for GitHub, a team key for
-// Linear. No match is "", false.
+// Linear, or a matching target pattern for token identities. No match is
+// "", false.
 func (c *Config) IdentityFor(names []string, target string) (string, bool) {
 	names = slices.Clone(names)
 	slices.Sort(names)
@@ -183,7 +310,7 @@ func (c *Config) IdentityFor(names []string, target string) (string, bool) {
 		if !ok {
 			continue
 		}
-		if i.CoversRepo(target) || i.CoversTeam(target) {
+		if i.CoversRepo(target) || i.CoversTeam(target) || i.CoversTarget(target) {
 			return n, true
 		}
 	}

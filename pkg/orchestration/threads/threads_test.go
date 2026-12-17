@@ -20,6 +20,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/integrations/apicall"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
+	"github.com/gfx-labs/jobshop/pkg/integrations/issuetracker"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
@@ -51,12 +52,47 @@ func TestLinearDeliveryAuthor(t *testing.T) {
 
 func TestKeyAndName(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, "acme/widget#7", Thread{Repo: "acme/widget", Number: 7}.Key())
-	assert.Equal(t, "linear:ENG-5", Thread{Linear: "ENG-5"}.Key())
-	assert.Equal(t, "GitHub acme/widget#7", Thread{Repo: "acme/widget", Number: 7}.Name())
-	assert.Equal(t, "Linear ENG-5", Thread{Linear: "ENG-5"}.Name())
-	assert.Equal(t, GitHubAuthorPrefix, Thread{Repo: "a/b", Number: 1}.AuthorPrefix())
-	assert.Equal(t, LinearAuthorPrefix, Thread{Linear: "ENG-5"}.AuthorPrefix())
+	gh := Thread{Repo: "acme/widget", Number: 7}
+	lin := Thread{Linear: "ENG-5"}
+	jira := Thread{Provider: "jira", Ref: "PROJ-9"}
+	azdo := Thread{Provider: "azdo", Scope: "myorg/proj", Ref: "99"}
+
+	assert.Equal(t, "github", gh.ProviderName())
+	assert.Equal(t, "linear", lin.ProviderName())
+	assert.Equal(t, "jira", jira.ProviderName())
+	assert.Equal(t, "azdo", azdo.ProviderName())
+
+	assert.Equal(t, "acme/widget#7", gh.Key())
+	assert.Equal(t, "linear:ENG-5", lin.Key())
+	assert.Equal(t, "jira:PROJ-9", jira.Key())
+	assert.Equal(t, "azdo:myorg/proj#99", azdo.Key())
+
+	assert.Equal(t, "GitHub acme/widget#7", gh.Name())
+	assert.Equal(t, "Linear ENG-5", lin.Name())
+	assert.Equal(t, "jira PROJ-9", jira.Name())
+	assert.Equal(t, "azdo myorg/proj#99", azdo.Name())
+
+	assert.Equal(t, GitHubAuthorPrefix, gh.AuthorPrefix())
+	assert.Equal(t, LinearAuthorPrefix, lin.AuthorPrefix())
+	assert.Equal(t, "jira:", jira.AuthorPrefix())
+	assert.Equal(t, "azdo:", azdo.AuthorPrefix())
+
+	ref, ok := gh.IssueRef()
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "github", Scope: "acme/widget", Key: "7"}, ref)
+	ref, ok = lin.IssueRef()
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "linear", Key: "ENG-5"}, ref)
+	ref, ok = azdo.IssueRef()
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "azdo", Scope: "myorg/proj", Key: "99"}, ref)
+
+	// Legacy JSON rows stay compact (no empty provider/scope/ref fields).
+	raw, err := json.Marshal(lin)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"provider"`)
+	assert.NotContains(t, string(raw), `"scope"`)
+	assert.NotContains(t, string(raw), `"ref"`)
 }
 
 func TestText(t *testing.T) {
@@ -234,4 +270,140 @@ func TestGHSourceUsesClient(t *testing.T) {
 	require.Len(t, cs, 1)
 	assert.Equal(t, "alice", cs[0].Author)
 	assert.Equal(t, "hello", cs[0].Body)
+}
+
+type fakeIssueTracker struct {
+	name     string
+	comments []issuetracker.Comment
+	gotRefs  []domain.IssueRef
+}
+
+func (f *fakeIssueTracker) Name() string { return f.name }
+
+func (f *fakeIssueTracker) GetIssue(context.Context, domain.IssueRef) (issuetracker.Issue, error) {
+	return issuetracker.Issue{}, nil
+}
+
+func (f *fakeIssueTracker) ListIssues(context.Context, issuetracker.Query) ([]issuetracker.Issue, error) {
+	return nil, nil
+}
+
+func (f *fakeIssueTracker) Comments(_ context.Context, ref domain.IssueRef, _ time.Time) ([]issuetracker.Comment, error) {
+	f.gotRefs = append(f.gotRefs, ref)
+	return f.comments, nil
+}
+
+// TestRegistryAndTrackerSource proves a custom issuetracker.Tracker
+// plugged into threads.Registry via TrackerSource polls comments,
+// detects edits, quotes replies, answers Replies.Reply, and formats
+// Text and DeliveryAuthor without any Linear or GitHub code.
+func TestRegistryAndTrackerSource(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	base := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	editedAt := base.Add(2 * time.Minute)
+	botEditAt := base.Add(3 * time.Minute)
+
+	tracker := &fakeIssueTracker{
+		name: "jira",
+		comments: []issuetracker.Comment{
+			// Older comment edited after since: delivered once as "comment (edited)".
+			{
+				ID: "c1", Author: "Jane Doe", AuthorID: "u-jane", Handle: "jdoe", Name: "Jane Doe", Email: "jane@acme.test",
+				Body: "Updated repro steps\nsecond line", URL: "https://jira.test/PROJ-9#c1",
+				At: base.Add(-time.Hour), EditedAt: &editedAt,
+				IssueTitle: "Fix checkout", IssueState: "In Review",
+			},
+			// Older bot comment edited after since: suppressed.
+			{
+				ID: "c-bot", Author: "CI Bot", AuthorID: "b-ci", Bot: true,
+				Body: "status updated", URL: "https://jira.test/PROJ-9#c-bot",
+				At: base.Add(-30 * time.Minute), EditedAt: &botEditAt,
+				IssueTitle: "Fix checkout", IssueState: "In Review",
+			},
+			// New reply referencing c1 (present in batch -> quotes first line).
+			{
+				ID: "c2", ParentID: "c1", Author: "Sam Ray", AuthorID: "u-sam", Handle: "sray", Name: "Sam Ray",
+				Body: "Confirmed locally.", URL: "https://jira.test/PROJ-9#c2",
+				At:         base.Add(4 * time.Minute),
+				IssueTitle: "Fix checkout", IssueState: "In Review",
+			},
+			// New reply referencing missing parent -> falls back to ParentURL.
+			{
+				ID: "c3", ParentID: "c0", ParentURL: "https://jira.test/PROJ-9#c0",
+				Author: "Jane Doe", AuthorID: "u-jane", Handle: "jdoe", Name: "Jane Doe",
+				Body: "Also check Safari.", URL: "https://jira.test/PROJ-9#c3",
+				At:         base.Add(5 * time.Minute),
+				IssueTitle: "Fix checkout", IssueState: "In Review",
+			},
+		},
+	}
+
+	reg := Registry{
+		"jira": TrackerSource{Tracker: tracker},
+	}
+
+	// Unregistered provider returns a clear error.
+	_, err := reg.Comments(ctx, Thread{Provider: "azdo", Ref: "42"}, base)
+	require.ErrorContains(t, err, `no source registered for provider "azdo"`)
+
+	st, clk := sqlitetest.Open(t)
+	clk.Set(base)
+	storetest.CreateTicket(t, st, store.NewTicket{
+		Title: "checkout fix", Pool: "dev",
+		Meta: json.RawMessage(`{"issue":{"provider":"jira","scope":"acme","key":"PROJ-9"}}`),
+	})
+	cfg := &config.Config{
+		Subscriptions: &config.Subscriptions{
+			Authors: []string{"u-jane", "sray"},
+		},
+	}
+	e := New(&linearThreadHost{cfg: cfg, clk: clk, st: st})
+
+	var (
+		gotTh  Thread
+		polled []Comment
+	)
+	put := func(_ context.Context, th Thread, cm Comment) error {
+		gotTh = th
+		polled = append(polled, cm)
+		return nil
+	}
+
+	assert.True(t, e.Poll(ctx, reg, "", put))
+	require.Len(t, polled, 3, "edited human comment plus two new replies; edited bot comment dropped")
+	require.Equal(t, []domain.IssueRef{{Provider: "jira", Scope: "acme", Key: "PROJ-9"}}, tracker.gotRefs)
+	assert.Equal(t, "jira:acme#PROJ-9", gotTh.Key())
+	assert.Equal(t, "jira", gotTh.ProviderName())
+
+	// Second poll after advancing clock sees nothing new (edit is not redelivered).
+	clk.Advance(10 * time.Minute)
+	assert.False(t, e.Poll(ctx, reg, "", put))
+	assert.Len(t, polled, 3)
+
+	// Filtering uses rich identity (AuthorID/Handle) on custom trackers too.
+	for _, cm := range polled {
+		assert.False(t, e.Ignored(cm), "allowed author %s should not be ignored", cm.Author)
+		assert.Equal(t, "jira", cm.Provider)
+		assert.False(t, cm.Linear)
+	}
+
+	// Single-author vs mixed-author DeliveryAuthor.
+	assert.Equal(t, "jira:jdoe", DeliveryAuthor(gotTh, []Comment{polled[0], polled[2]}))
+	assert.Equal(t, "jira:several", DeliveryAuthor(gotTh, polled))
+
+	body := Text(gotTh, polled)
+	assert.True(t, strings.HasPrefix(body, `New on jira issue acme#PROJ-9 "Fix checkout" (In Review):`), body)
+	assert.Contains(t, body, "jdoe (Jane Doe) comment (edited) https://jira.test/PROJ-9#c1\nUpdated repro steps")
+	assert.Contains(t, body, "sray (Sam Ray) comment https://jira.test/PROJ-9#c2\n"+`in reply to jdoe (Jane Doe): "Updated repro steps"`+"\nConfirmed locally.")
+	assert.Contains(t, body, "jdoe (Jane Doe) comment https://jira.test/PROJ-9#c3\nin reply to https://jira.test/PROJ-9#c0\nAlso check Safari.")
+
+	// thread.reply wait resolves through Registry + TrackerSource.
+	ok, note, err := (Replies{E: e, Src: reg}).Reply(ctx, domain.WaitCond{
+		Type: domain.WaitReply, Thread: "jira:acme#PROJ-9", From: "sray",
+	}, base)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Contains(t, note, "sray (Sam Ray) replied on jira:acme#PROJ-9")
 }

@@ -280,7 +280,9 @@ func (c *Controller) applyWait(ctx context.Context, t domain.Ticket, w *domain.W
 
 // waitHost connects the wait pump to ticket snapshots and revision-checked writes.
 func (c *Controller) waitHost(src workflow.Source, ths threads.Source) workflow.WaitHost {
-	return c.waitHostWith(src, liveLinearWait{c}, threads.Replies{E: c.threadEngine(), Src: ths})
+	wh := c.waitHostWith(src, liveLinearWait{c}, threads.Replies{E: c.threadEngine(), Src: ths})
+	wh.Sources.Trackers = c.trackers()
+	return wh
 }
 
 func (c *Controller) waitHostWith(src workflow.Source, issues workflow.LinearSource, replies workflow.ReplySource) workflow.WaitHost {

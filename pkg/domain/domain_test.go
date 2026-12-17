@@ -220,9 +220,20 @@ func TestWaitValidate(t *testing.T) {
 		{{Type: domain.WaitQuestion}},
 		{{Type: domain.WaitLinearState, Thread: "acme/widget#1", State: "Done"}},
 		{{Type: domain.WaitLinearLabel, Thread: "ENG-1"}},
+		{{Type: domain.WaitIssueState, Thread: "bad", State: "Done"}},
+		{{Type: domain.WaitIssueState, Provider: "BAD!", Thread: "PROJ-1", State: "Done"}},
+		{{Type: domain.WaitIssueState, Provider: "jira", Thread: "PROJ-1"}},
+		{{Type: domain.WaitIssueLabel, Provider: "azdo", Thread: "org/proj#9"}},
 	} {
 		w := &domain.Wait{Reason: "x", Conds: conds}
 		require.ErrorIs(t, w.Validate(), domain.ErrInvalid, "%+v", conds)
+	}
+	for _, cond := range []domain.WaitCond{
+		{Type: domain.WaitIssueState, Provider: "jira", Thread: "PROJ-42", State: "completed"},
+		{Type: domain.WaitIssueLabel, Thread: "azdo:org/proj#91", Label: "ready"},
+		{Type: domain.WaitReply, Thread: "jira:PROJ-42"},
+	} {
+		require.NoError(t, (&domain.Wait{Reason: "x", Conds: []domain.WaitCond{cond}}).Validate(), "%+v", cond)
 	}
 	w := &domain.Wait{Conds: []domain.WaitCond{{Type: domain.WaitTime, At: time.Now()}}}
 	require.ErrorIs(t, w.Validate(), domain.ErrInvalid, "reason is required")
@@ -267,4 +278,35 @@ func TestPlacementAndStepPolicy(t *testing.T) {
 	require.Error(t, domain.ValidateStepPolicy(domain.StepPolicy{MaxReviewRounds: &neg}))
 	require.Error(t, domain.ValidateStepPolicy(domain.StepPolicy{OnRequestChanges: "a", Needs: []string{"b"}}))
 	require.NoError(t, domain.ValidateStepPolicy(domain.StepPolicy{OnRequestChanges: "b", Needs: []string{"b"}}))
+}
+
+func TestIssueRef(t *testing.T) {
+	t.Parallel()
+	ref, ok := domain.ParseIssueRef("", "", "acme/widget#42")
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "github", Scope: "acme/widget", Key: "42"}, ref)
+	assert.Equal(t, "acme/widget#42", ref.CanonicalKey())
+
+	ref, ok = domain.ParseIssueRef("", "", "ENG-12")
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "linear", Key: "ENG-12"}, ref)
+	assert.Equal(t, "linear:ENG-12", ref.CanonicalKey())
+
+	ref, ok = domain.ParseIssueRef("", "", "azdo:myorg/proj#99")
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "azdo", Scope: "myorg/proj", Key: "99"}, ref)
+	assert.Equal(t, "azdo:myorg/proj#99", ref.CanonicalKey())
+
+	// TicketIssueRef prefers meta.issue, falling back to meta.linear and meta.github.
+	ref, ok = domain.TicketIssueRef(json.RawMessage(`{"issue":{"provider":"jira","scope":"acme","key":"PROJ-7"},"linear":{"issue":"ENG-1"}}`))
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "jira", Scope: "acme", Key: "PROJ-7"}, ref)
+
+	ref, ok = domain.TicketIssueRef(json.RawMessage(`{"linear":{"workspace":"acme","issue":"ENG-5"}}`))
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "linear", Scope: "acme", Key: "ENG-5"}, ref)
+
+	ref, ok = domain.TicketIssueRef(json.RawMessage(`{"github":{"repo":"acme/app","issue":19}}`))
+	require.True(t, ok)
+	assert.Equal(t, domain.IssueRef{Provider: "github", Scope: "acme/app", Key: "19"}, ref)
 }

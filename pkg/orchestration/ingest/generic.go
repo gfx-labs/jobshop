@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -48,25 +47,6 @@ func GenericDelivery(ep config.IngestEndpoint, id, kind string, body []byte, now
 		Endpoint: ep.Name, Source: SourceGeneric, DeliveryID: deliveryID(id, body),
 		Kind: kind, ReceivedAt: now.UTC(), Headers: h, Payload: body,
 	}, nil
-}
-
-func (h *Handler) serveGeneric(w http.ResponseWriter, r *http.Request, ep config.IngestEndpoint, body []byte) {
-	var id string
-	if ep.DeliveryIDHeader != "" {
-		id = r.Header.Get(ep.DeliveryIDHeader)
-	}
-	var names []string
-	for _, n := range []string{ep.SignatureHeader, ep.DeliveryIDHeader} {
-		if n != "" {
-			names = append(names, n)
-		}
-	}
-	d, err := GenericDelivery(ep, id, "", body, h.now(), pick(r, names...))
-	if err != nil {
-		http.Error(w, "bad payload", http.StatusBadRequest)
-		return
-	}
-	h.write(w, r, d)
 }
 
 // Put writes one generic delivery straight to the spool (`jobshop ingest

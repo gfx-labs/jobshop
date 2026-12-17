@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,56 +43,145 @@ const (
 	severalAuthors = "several"
 )
 
-// Thread is one followed GitHub thread, or a Linear issue when Linear is
-// set (#233), and its read position.
+// Thread is one followed external thread (GitHub issue/PR, Linear issue,
+// or any issue tracker identified by Provider/Scope/Ref) and its read
+// position (#187, #233).
 type Thread struct {
-	Repo   string    `json:"repo,omitempty"`
-	Number int       `json:"number,omitempty"`
-	PR     bool      `json:"pr,omitempty"`
-	Linear string    `json:"linear,omitempty"`
-	Seen   time.Time `json:"seen"`
+	Provider string    `json:"provider,omitempty"`
+	Scope    string    `json:"scope,omitempty"`
+	Ref      string    `json:"ref,omitempty"`
+	Repo     string    `json:"repo,omitempty"`
+	Number   int       `json:"number,omitempty"`
+	PR       bool      `json:"pr,omitempty"`
+	Linear   string    `json:"linear,omitempty"`
+	Seen     time.Time `json:"seen"`
 }
 
-// Key identifies the thread: owner/name#number, or linear:<issue>.
+// ProviderName returns the lowercase tracker provider name for t.
+// Legacy rows with Linear set default to "linear"; others default to "github".
+func (t Thread) ProviderName() string {
+	if p := strings.ToLower(strings.TrimSpace(t.Provider)); p != "" {
+		return p
+	}
+	if t.Linear != "" {
+		return "linear"
+	}
+	return "github"
+}
+
+// IssueRef returns the canonical external issue reference for t.
+func (t Thread) IssueRef() (domain.IssueRef, bool) {
+	provider := t.ProviderName()
+	scope := strings.TrimSpace(t.Scope)
+	ref := strings.TrimSpace(t.Ref)
+	switch provider {
+	case "github":
+		if scope == "" {
+			scope = strings.TrimSpace(t.Repo)
+		}
+		if ref == "" && t.Number > 0 {
+			ref = strconv.Itoa(t.Number)
+		}
+	case "linear":
+		if ref == "" {
+			ref = strings.TrimSpace(t.Linear)
+		}
+	}
+	return domain.ParseIssueRef(provider, scope, ref)
+}
+
+// ThreadFromIssueRef builds a Thread for ref, populating legacy GitHub
+// and Linear fields when applicable so older consumers keep working.
+func ThreadFromIssueRef(ref domain.IssueRef) Thread {
+	p := strings.ToLower(strings.TrimSpace(ref.Provider))
+	switch p {
+	case "linear":
+		return Thread{Provider: "linear", Scope: ref.Scope, Ref: ref.Key, Linear: ref.Key}
+	case "github":
+		n, _ := strconv.Atoi(ref.Key)
+		return Thread{Provider: "github", Scope: ref.Scope, Ref: ref.Key, Repo: ref.Scope, Number: n}
+	default:
+		return Thread{Provider: p, Scope: ref.Scope, Ref: ref.Key}
+	}
+}
+
+// Key identifies the thread: owner/name#number for GitHub,
+// linear:<issue> for Linear, or <provider>:[<scope>#]<ref> for other
+// trackers.
 func (t Thread) Key() string {
+	if ref, ok := t.IssueRef(); ok {
+		return ref.CanonicalKey()
+	}
 	if t.Linear != "" {
 		return "linear:" + t.Linear
+	}
+	if p := t.ProviderName(); p != "github" && t.Ref != "" {
+		if t.Scope != "" && !strings.Contains(t.Ref, "#") {
+			return p + ":" + t.Scope + "#" + t.Ref
+		}
+		return p + ":" + t.Ref
 	}
 	return fmt.Sprintf("%s#%d", t.Repo, t.Number)
 }
 
 // AuthorPrefix marks ticket comments quoted from the thread's tracker.
 func (t Thread) AuthorPrefix() string {
-	if t.Linear != "" {
-		return LinearAuthorPrefix
-	}
-	return GitHubAuthorPrefix
+	return t.ProviderName() + ":"
 }
 
 // Name is the thread as a message title names it.
 func (t Thread) Name() string {
-	if t.Linear != "" {
-		return "Linear " + t.Linear
+	switch p := t.ProviderName(); p {
+	case "linear":
+		key := t.Linear
+		if key == "" {
+			key = t.Ref
+		}
+		return "Linear " + key
+	case "github":
+		return "GitHub " + t.Key()
+	default:
+		return p + " " + t.displayRef()
 	}
-	return "GitHub " + t.Key()
+}
+
+func (t Thread) displayRef() string {
+	if t.Scope != "" && !strings.Contains(t.Ref, "#") {
+		return t.Scope + "#" + t.Ref
+	}
+	return t.Ref
 }
 
 // GitHub is the thread as pkg/integrations/github reads it.
 func (t Thread) GitHub() github.Thread {
-	return github.Thread{Repo: t.Repo, Number: t.Number, PR: t.PR}
+	repo, num := t.Repo, t.Number
+	if t.ProviderName() == "github" {
+		if repo == "" {
+			repo = t.Scope
+		}
+		if num == 0 && t.Ref != "" {
+			num, _ = strconv.Atoi(t.Ref)
+		}
+	}
+	return github.Thread{Repo: repo, Number: num, PR: t.PR}
 }
 
-// Comment is a comment or review on a thread: the github.Comment plus
-// what the controller adds (the host's own identity, Linear fields).
+// Comment is a comment or review on a thread: the comment fields plus
+// what the controller and tracker adapters add (the host's own identity,
+// provider metadata, reply quoting, and issue context).
 type Comment struct {
 	github.Comment
 	Self bool // the host's own identity; always dropped (#402)
-	// Parent is the comment replied to (Linear threads only).
+	// Parent is the comment replied to.
 	Parent string
-	// Linear-only fields (#595). Linear marks the comment as from a Linear
-	// thread; Author is then "displayName (name)", Name the full name,
-	// Handle the displayName, AuthorID the user or bot actor id. Reply is
-	// the "in reply to ..." line, Title and IssueState the issue's.
+	// Provider names the comment's source tracker ("github", "linear",
+	// "jira", ...). Empty defaults to GitHub unless Linear is set.
+	Provider string
+	// Rich tracker metadata (#595). Linear marks the comment as from a
+	// Linear thread; Author is then "displayName (name)", Name the full
+	// name, Handle the displayName, AuthorID the user or bot actor id.
+	// Reply is the "in reply to ..." line, Title and IssueState the
+	// issue's. TrackerSource populates these for any issuetracker.Tracker.
 	Linear     bool
 	AuthorID   string
 	Name       string
@@ -100,6 +190,10 @@ type Comment struct {
 	Reply      string
 	Title      string
 	IssueState string
+}
+
+func (c Comment) hasRichIdentity() bool {
+	return c.Linear || c.AuthorID != "" || c.Handle != "" || c.Email != ""
 }
 
 // Meta is meta.subscribe.
@@ -116,12 +210,24 @@ func DecodeMeta(meta json.RawMessage) (Meta, map[string]json.RawMessage) {
 }
 
 // Implicit are the threads a ticket follows without asking: its
-// meta.github issue or pr, its meta.linear issue, and PRs linked in its
-// comments.
+// meta.issue reference, its meta.github issue or pr, its meta.linear
+// issue, and PRs linked in its comments.
 func Implicit(t domain.Ticket, comments []domain.Comment) []Thread {
 	var out []Thread
+	seen := map[string]bool{}
+	add := func(th Thread) {
+		k := th.Key()
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, th)
+	}
+	if ref, ok := domain.DecodeMeta[domain.IssueRef](t.Meta, domain.MetaIssue); ok && !ref.IsZero() {
+		add(ThreadFromIssueRef(ref))
+	}
 	if issue := domain.MetaString(t.Meta, "linear", "issue"); linear.KeyPattern.MatchString(issue) {
-		out = append(out, Thread{Linear: issue})
+		add(Thread{Linear: issue})
 	}
 	if gh, ok := domain.DecodeMeta[struct {
 		Repo  string `json:"repo"`
@@ -129,19 +235,25 @@ func Implicit(t domain.Ticket, comments []domain.Comment) []Thread {
 		PR    any    `json:"pr"`
 	}](t.Meta, "github"); ok && gh.Repo != "" {
 		if n := github.RefNumber(gh.Issue); n > 0 {
-			out = append(out, Thread{Repo: gh.Repo, Number: n})
+			add(Thread{Repo: gh.Repo, Number: n})
 		}
 		if n := github.RefNumber(gh.PR); n > 0 {
-			out = append(out, Thread{Repo: gh.Repo, Number: n, PR: true})
+			add(Thread{Repo: gh.Repo, Number: n, PR: true})
+		}
+	}
+	prefixes := []string{GitHubAuthorPrefix, LinearAuthorPrefix}
+	for _, th := range out {
+		if p := th.AuthorPrefix(); !slices.Contains(prefixes, p) {
+			prefixes = append(prefixes, p)
 		}
 	}
 	for _, c := range comments {
-		if strings.HasPrefix(c.Author, GitHubAuthorPrefix) || strings.HasPrefix(c.Author, LinearAuthorPrefix) {
+		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(c.Author, p) }) {
 			continue // quoted tracker text, not the ticket's own links
 		}
 		// PR URLs, e.g. the pr-work "PR <url> head <sha>".
 		for _, ref := range github.PRRefs(c.Body) {
-			out = append(out, Thread{Repo: ref.Repo, Number: ref.Number, PR: true})
+			add(Thread{Repo: ref.Repo, Number: ref.Number, PR: true})
 		}
 	}
 	return out

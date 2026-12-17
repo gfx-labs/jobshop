@@ -42,7 +42,7 @@ flowchart TD
 | Agents, pools and prompts | [Configuration guide](configuration/README.md), [config](../pkg/config) and [pack](../pkg/pack) |
 | Chat escalation, attention and questions | [conversation](../pkg/conversation) |
 | Learnings and memory edits | [knowledge](../pkg/knowledge) and [knowledgesvc](../pkg/orchestration/knowledgesvc) |
-| GitHub, Linear and credentials | [integrations](../pkg/integrations) |
+| Issue trackers, GitHub, Linear and credentials | [integrations](../pkg/integrations) (`issuetracker` contract + provider clients) |
 | Desk frontend | [jobshop-ui-p9](https://github.com/gfx-labs/jobshop-ui-p9) |
 
 ## Controller ownership

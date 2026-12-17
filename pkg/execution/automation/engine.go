@@ -506,8 +506,9 @@ func predeclared() starlark.StringDict {
 		"create_ticket": starlark.NewBuiltin("create_ticket", constructAction),
 		"comment":       starlark.NewBuiltin("comment", constructAction),
 		"http": starlarkstruct.FromStringDict(starlark.String("http"), starlark.StringDict{
-			"get":  capability("http.get", httpCall),
-			"post": capability("http.post", httpCall),
+			"get":     capability("http.get", httpCall),
+			"post":    capability("http.post", httpCall),
+			"request": capability("http.request", httpCall),
 		}),
 		"github": starlarkstruct.FromStringDict(starlark.String("github"), starlark.StringDict{
 			"get":     capability("github.get", githubCall),
