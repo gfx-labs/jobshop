@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -34,13 +33,7 @@ import (
 // poller row for the same comment is the one delivered, so each test
 // also runs a subscription poll that returns the comment.
 
-const e2eYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-pools:
-  dev: {agent: fake, dir: %[1]q}
-subscriptions:
+const e2eYAML = baseYAML + `subscriptions:
   resume_window: 24h
 ingest:
   endpoints:
@@ -361,15 +354,7 @@ func TestIngestE2EHookTimeout(t *testing.T) {
 func TestIngestE2EURLHookSignature(t *testing.T) {
 	t.Parallel()
 	const hookSecret = "hooksecret"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if !hmac.Equal([]byte(r.Header.Get("X-Jobshop-Signature-256")), []byte(hookSignature([]byte(hookSecret), body))) {
-			http.Error(w, "bad signature", http.StatusUnauthorized)
-			return
-		}
-		_, _ = io.WriteString(w, `{"decision":"allow"}`)
-	}))
-	t.Cleanup(srv.Close)
+	srv := signedHookServer(t, []byte(hookSecret), `{"decision":"allow"}`, nil)
 
 	// No signature at all: refused.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, strings.NewReader(`{}`))
@@ -435,10 +420,6 @@ func inboxStates(t *testing.T, c *Controller) []string {
 		out = append(out, it.State)
 	}
 	return out
-}
-
-func hookSignature(secret, body []byte) string {
-	return "sha256=" + sign(string(secret), body)
 }
 
 func mut(name, cmd string) config.AdmissionHook {

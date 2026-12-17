@@ -19,20 +19,12 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
 )
 
-const quietYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-pools:
-  dev: {agent: fake, dir: %[1]q}
-`
-
 // TestSlowTickLogged (JOB-212): a pass at or over the threshold logs one
 // "slow tick" record with the hints, and a faster one logs nothing.
 func TestSlowTickLogged(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
-	c, _, dir := offTickController(t, quietYAML, &log)
+	c, _, dir := offTickController(t, baseYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	c.probe = tickprobe.New(time.Hour, filepath.Join(dir, "db"), nil)
 	c.ticks.Begin()
@@ -63,7 +55,7 @@ func (s clockStore) List(ctx context.Context, f store.Filter) ([]domain.Ticket, 
 	return s.Store.List(ctx, f)
 }
 
-const slowTriggerYAML = quietYAML + `triggers:
+const slowTriggerYAML = baseYAML + `triggers:
   quick:
     when: {cron: '0 6 1 1 *'}
     ticket: {title: quick, pool: dev}
@@ -109,7 +101,7 @@ func TestSlowTickNamesTrigger(t *testing.T) {
 func TestFirstTicksLogged(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
-	c, _, dir := offTickController(t, quietYAML, &log)
+	c, _, dir := offTickController(t, baseYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	c.probe = tickprobe.New(time.Hour, filepath.Join(dir, "db"), nil)
 	c.ticks.Begin()
@@ -131,7 +123,7 @@ func TestFirstTicksLogged(t *testing.T) {
 func TestScanSessionsOffTick(t *testing.T) {
 	t.Parallel()
 	var log lockedBuf
-	c, _, _ := offTickController(t, quietYAML, &log)
+	c, _, _ := offTickController(t, baseYAML, &log)
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	c.ticks.Begin()
 	var scans int
@@ -155,7 +147,7 @@ func TestScanSessionsOffTick(t *testing.T) {
 // leave one wake, so the serve loop runs one further pass, not one each.
 func TestPassWakeCoalesces(t *testing.T) {
 	t.Parallel()
-	c, _, _ := offTickController(t, quietYAML, io.Discard)
+	c, _, _ := offTickController(t, baseYAML, io.Discard)
 	// The pass holds tickMu; the serve loop is inside it, not receiving.
 	unlock := c.tickMu.Acquire(t.Context(), c.metrics, "tick", "")
 	applied := hooks.Invocation{Run: "no-such-run", Plan: &store.Graph{Tickets: []store.NewTicket{{ID: "a"}}}}

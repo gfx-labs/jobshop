@@ -21,15 +21,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// prestartRoot is poolRoot with an operator chat pool and
+// prestartRoot is a fake-agent pool root with an operator chat pool and
 // attention.prestart_max 1.
-func prestartRoot(t *testing.T) (config.Root, func() func()) {
-	root, start := poolRoot(t, "1m")
-	b, err := os.ReadFile(root.Config())
-	require.NoError(t, err)
-	cfg := string(b) + "  operator:\n    project: js\n    agent: fake\n    type: chat\n    max_sessions: 3\n    dir: " + root.Dir + "\nattention:\n  prestart_max: 1\n"
-	controltest.WriteConfig(t, root, cfg)
-	return root, start
+func prestartRoot(t *testing.T) config.Root {
+	t.Helper()
+	return newConfig().
+		fakePool("dev", "").
+		chatPool("operator", "max_sessions: 3").
+		with("attention:\n  prestart_max: 1").
+		root(t)
 }
 
 func attentionSessions(t *testing.T, admin *rpc.Client) map[string]domain.Ticket {
@@ -52,19 +52,19 @@ func attentionSessions(t *testing.T, admin *rpc.Client) map[string]domain.Ticket
 // cap starts on click; a human message lifts read-only; resolving the
 // item closes its chat.
 func TestAttentionPrestart(t *testing.T) {
-	root, start := prestartRoot(t)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := prestartRoot(t)
+	c := startPool(t, root)
+	admin := c.Admin
 	ctx := t.Context()
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 
 	var q1, q2 domain.Ticket
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "which branch?", Labels: []string{"question"}}, &q1))
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "which tag?", Labels: []string{"question"}}, &q2))
 	k1, k2 := "attention:question:"+q1.ID, "attention:question:"+q2.ID
 
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	sess := attentionSessions(t, admin)
 	require.Len(t, sess, 1, "prestart_max 1")
 	s1, ok := sess[k1]
@@ -75,18 +75,18 @@ func TestAttentionPrestart(t *testing.T) {
 	assert.True(t, f.ReadOnly)
 	assert.Equal(t, "operator", s1.Pool)
 	assert.Equal(t, k1, metaDesk(t, getTicket(t, admin, q1.ID).Ticket))
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		return strings.Contains(promptsFile(t, root), "Desk attention item: question "+q1.ID)
 	}, "the first turn gets the context prompt")
 	assert.Contains(t, promptsFile(t, root), "never a bare option number or letter", "a question chat relays clear answer text")
 
 	// Another pass starts nothing new.
-	pass(t, root.Dir, 2)
+	c.Pass(2)
 	assert.Len(t, attentionSessions(t, admin), 1)
 	assert.Equal(t, 1, strings.Count(promptsFile(t, root), "Desk attention item:"))
 
 	// A read-only session cannot write through its socket.
-	sock := dial(t, filepath.Join(root.SessionDir(s1.ID), "cli.sock"))
+	sock := c.Dial(filepath.Join(root.SessionDir(s1.ID), "cli.sock"))
 	err = sock.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "x"}, nil)
 	require.ErrorIs(t, err, rpc.ErrForbidden)
 	require.NoError(t, sock.Call(ctx, rpc.MethodTicketShow, rpc.IDParams{ID: q1.ID}, &rpc.ShowResult{}))
@@ -95,7 +95,7 @@ func TestAttentionPrestart(t *testing.T) {
 	var res rpc.AttentionChatResult
 	require.NoError(t, admin.Call(ctx, rpc.MethodAttentionChat, rpc.AttentionChatParams{Kind: rpc.AttentionQuestion, ID: q1.ID}, &res))
 	assert.Equal(t, rpc.AttentionChatResult{Kind: "question", ID: q1.ID, Key: k1, Session: s1.ID, Pool: "operator"}, res)
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	assert.Equal(t, 1, strings.Count(promptsFile(t, root), "Desk attention item:"), "no new turn on click")
 
 	// Past the cap, the click starts the chat.
@@ -116,7 +116,7 @@ func TestAttentionPrestart(t *testing.T) {
 
 	// Resolving the item closes its chat once nothing keeps it (JOB-52).
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: q1.ID}, nil))
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	assert.Equal(t, domain.StatusClosed, getTicket(t, admin, s1.ID).Ticket.Status)
 	assert.Equal(t, domain.StatusOpen, getTicket(t, admin, s2.ID).Ticket.Status)
 }
@@ -136,8 +136,19 @@ func metaDesk(t *testing.T, tk domain.Ticket) string {
 
 // escChatRoot writes a config with a pack whose workflow pr escalates to
 // pool ops. chat is the escalate.chat_pool line ("" for none).
-func escChatRoot(t *testing.T, chat string) (config.Root, func() func()) {
-	root, start := poolRoot(t, "1m")
+func escChatRoot(t *testing.T, chat string) config.Root {
+	t.Helper()
+	root := newConfig().
+		pack("pack.cue").
+		fakeAgent().
+		idlePool("dev", "").
+		idlePool("ops", "").
+		fakePool("bad", `repo: "$ROOT/no-such-repo"`).
+		chatPool("escalations", "admin: [ticket-release]").
+		with(`hooks:
+  - on: action
+    command: 'echo "{\"decision\":\"ask_human\",\"reason\":\"merges need a person\"}"'`).
+		root(t)
 	pack := filepath.Join(root.Dir, "pk")
 	require.NoError(t, os.MkdirAll(filepath.Join(pack, "prompts"), 0o750))
 	testutil.WriteText(t, filepath.Join(pack, "prompts", "esc.md"), "ESC-RUN {{.ticket}} run {{.run}} wf {{.workflow}} step {{.step}} held {{.held}} ({{.held_title}}) cause {{.cause}}: {{.reason}} site {{.site}}; read {{.issue_ref}}.\n{{.body}}\n")
@@ -157,25 +168,7 @@ func escChatRoot(t *testing.T, chat string) (config.Root, func() func()) {
   }
 }
 `, chat), 0o600)
-	missing := filepath.Join(root.Dir, "no-such-repo")
-	cfg := fmt.Sprintf(`pack: pack.cue
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-hooks:
-  - on: action
-    command: 'echo "{\"decision\":\"ask_human\",\"reason\":\"merges need a person\"}"'
-pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
-  ops: {project: js, agent: fake, max_sessions: 0, dir: %q}
-  bad: {project: js, agent: fake, max_sessions: 1, idle_timeout: 1m, repo: %q}
-  escalations: {project: js, agent: fake, type: chat, dir: %q, admin: [ticket-release]}
-`, os.Args[0], root.Dir, root.Dir, missing, root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-	return root, start
+	return root
 }
 
 const escChatBlock = `    escalate: {
@@ -215,25 +208,25 @@ func metaEsc(t *testing.T, tk domain.Ticket) map[string]any {
 // prompt with vars filled, also across a controller restart, and closing
 // the ticket sends one final message.
 func TestEscalationChat(t *testing.T) {
-	root, start := escChatRoot(t, escChatBlock)
-	stop := start()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := escChatRoot(t, escChatBlock)
+	c := startPool(t, root)
 	ctx := t.Context()
 
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "7"}})
-	closeStep(t, admin, r.Steps[0].ID, "failed")
-	esc := escalations(t, admin, r.Run.ID)
+	r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "7"}})
+	closeStep(t, c.Admin, r.Steps[0].ID, "failed")
+	esc := escalations(t, c.Admin, r.Run.ID)
 	require.Len(t, esc, 1)
 	id := esc[0].ID
 	key := "escalation:" + id
 
-	tk := getTicket(t, admin, id).Ticket
+	tk := getTicket(t, c.Admin, id).Ticket
 	m := metaEsc(t, tk)
 	require.NotNil(t, m, "meta.escalation is recorded")
 	assert.Equal(t, key, m["key"])
 	assert.NotEmpty(t, m["session"])
 	assert.Equal(t, "escalations", m["pool"])
-	sessions := chatSessions(t, admin)
+	sessions := chatSessions(t, c.Admin)
 	require.Len(t, sessions, 1)
 	assert.Equal(t, m["session"], sessions[0].ID)
 	f, err := domain.DecodeFields[domain.SessionFields](sessions[0])
@@ -253,7 +246,7 @@ func TestEscalationChat(t *testing.T) {
 	var firstTurn atomic.Pointer[rpc.SessionEvent]
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sub := dial(t, root.AdminSocket())
+	sub := c.Dial(root.AdminSocket())
 	go func() {
 		_, _ = sub.Subscribe(subCtx, rpc.SessionSubscribeParams{ID: sessions[0].ID}, func(ev rpc.SessionEvent) {
 			if ev.Type == rpc.EventTurnStart {
@@ -267,41 +260,36 @@ func TestEscalationChat(t *testing.T) {
 	assert.Contains(t, turn.Context, "ESC-RUN "+id)
 
 	// A restart opens no second chat and sends no second first message.
-	stop()
-	stop = start()
-	defer stop()
-	admin = dial(t, root.AdminSocket())
-	pass(t, root.Dir, 3)
-	assert.Len(t, chatSessions(t, admin), 1)
+	c = c.Restart()
+	c.Pass(3)
+	assert.Len(t, chatSessions(t, c.Admin), 1)
 	assert.Equal(t, 1, strings.Count(promptsFile(t, root), "ESC-RUN "+id))
 
 	// Closing the ticket sends one final message.
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: id}, nil))
-	pass(t, root.Dir, 3)
-	pass(t, root.Dir, 3)
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: id}, nil))
+	c.Pass(6)
 	require.Eventually(t, func() bool { return strings.Contains(promptsFile(t, root), "escalation "+id+" closed (done)") }, 20*time.Second, 50*time.Millisecond)
 	assert.Equal(t, 1, strings.Count(promptsFile(t, root), "escalation "+id+" closed"))
-	assert.Equal(t, true, metaEsc(t, getTicket(t, admin, id).Ticket)["final"])
+	assert.Equal(t, true, metaEsc(t, getTicket(t, c.Admin, id).Ticket)["final"])
 }
 
 // TestEscalationChatPool: a pool quarantine escalation gets its chat with
 // the pool prompt.
 func TestEscalationChatPool(t *testing.T) {
-	root, start := escChatRoot(t, escChatBlock)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
-	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "bad"})
+	t.Parallel()
+	root := escChatRoot(t, escChatBlock)
+	c := startPool(t, root)
+	createTicket(t, c.Admin, rpc.CreateParams{Title: "t", Pool: "bad"})
 
 	var esc domain.Ticket
 	// Test controllers tick hourly (#433): a pass spawns the session that
 	// quarantines the pool.
-	passUntil(t, root.Dir, func() bool {
-		all := listTickets(t, admin, rpc.ListParams{Label: "needs-human"})
+	c.PassUntil(func() bool {
+		all := listTickets(t, c.Admin, rpc.ListParams{Label: "needs-human"})
 		if len(all) != 1 {
 			return false
 		}
-		esc = getTicket(t, admin, all[0].ID).Ticket
+		esc = getTicket(t, c.Admin, all[0].ID).Ticket
 		return metaEsc(t, esc) != nil
 	}, "the quarantine opens a chat")
 	assert.Equal(t, "escalation:"+esc.ID, metaEsc(t, esc)["key"])
@@ -309,8 +297,8 @@ func TestEscalationChatPool(t *testing.T) {
 		p := promptsFile(t, root)
 		return strings.Contains(p, "ESC-POOL "+esc.ID+" pool bad site acme: spawn: pool bad repo ")
 	}, 20*time.Second, 50*time.Millisecond)
-	pass(t, root.Dir, 3)
-	assert.Len(t, chatSessions(t, admin), 1, "one chat per ticket")
+	c.Pass(3)
+	assert.Len(t, chatSessions(t, c.Admin), 1, "one chat per ticket")
 }
 
 // holdTask files a task as session sess (a worker) and returns its id.
@@ -320,10 +308,10 @@ func holdTask(t *testing.T, sess *rpc.Client, title string) string {
 	return tk.ID
 }
 
-func newWorker(t *testing.T, admin *rpc.Client) (rpc.SessionNewResult, *rpc.Client) {
+func newWorker(t *testing.T, c *controltest.Controller) (rpc.SessionNewResult, *rpc.Client) {
 	t.Helper()
-	s := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-	return s, dial(t, s.Socket)
+	s := newSession(t, c.Admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
+	return s, c.Dial(s.Socket)
 }
 
 // TestEscalationChatHolds (#379): every path that holds work for a
@@ -332,12 +320,12 @@ func newWorker(t *testing.T, admin *rpc.Client) (rpc.SessionNewResult, *rpc.Clie
 // names the worker and its last comment; a guard ask_human names the
 // session and the reason; a question gets none.
 func TestEscalationChatHolds(t *testing.T) {
-	root, start := escChatRoot(t, escChatBlock)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := escChatRoot(t, escChatBlock)
+	c := startPool(t, root)
+	admin := c.Admin
 	ctx := t.Context()
-	worker, w := newWorker(t, admin)
+	worker, w := newWorker(t, c)
 
 	// 1. A worker labels its own ticket.
 	id := holdTask(t, w, "Needs the staging key")
@@ -365,7 +353,7 @@ func TestEscalationChatHolds(t *testing.T) {
 	require.NoError(t, w.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: id}, nil))
 	require.NoError(t, w.Call(ctx, rpc.MethodReport, rpc.ReportParams{State: rpc.ReportWaiting, Note: "waiting", Question: "which key?"}, nil))
 	require.NoError(t, w.Call(ctx, rpc.MethodLabelAdd, rpc.LabelParams{ID: id, Label: "needs-human"}, nil))
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.Len(t, chatSessions(t, admin), 2, "one chat per hold, none for the question")
 	assert.Equal(t, 1, strings.Count(promptsFile(t, root), "ESC-HOLD "+id+" "))
 }
@@ -375,20 +363,20 @@ func TestEscalationChatHolds(t *testing.T) {
 // holds, message the worker and comment; a plain worker cannot release
 // another's ticket.
 func TestEscalationChatPowers(t *testing.T) {
-	root, start := escChatRoot(t, escChatBlock)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := escChatRoot(t, escChatBlock)
+	c := startPool(t, root)
+	admin := c.Admin
 	ctx := t.Context()
-	worker, w := newWorker(t, admin)
-	other, o := newWorker(t, admin)
+	worker, w := newWorker(t, c)
+	other, o := newWorker(t, c)
 	id := holdTask(t, w, "held work")
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketUpdate, rpc.UpdateParams{ID: id, Pool: new("dev")}, nil))
 	claimAs(t, admin, id, worker.Ticket.ID)
 	require.NoError(t, w.Call(ctx, rpc.MethodLabelAdd, rpc.LabelParams{ID: id, Label: "needs-human"}, nil))
 	m := metaEsc(t, getTicket(t, admin, id).Ticket)
 	require.NotNil(t, m)
-	chat := dial(t, filepath.Join(root.SessionDir(m["session"].(string)), "cli.sock"))
+	chat := c.Dial(filepath.Join(root.SessionDir(m["session"].(string)), "cli.sock"))
 
 	assert.ErrorIs(t, o.Call(ctx, rpc.MethodRelease, rpc.ReleaseParams{ID: id}, nil), domain.ErrNotHolder, "no grant, not the holder")
 	_ = other
@@ -412,29 +400,25 @@ func TestEscalationChatPowers(t *testing.T) {
 // TestEscalationChatSweepsLabel: a ticket labeled needs-human by the
 // admin (no event path) gets its chat from the sweep.
 func TestEscalationChatSweepsLabel(t *testing.T) {
-	root, start := escChatRoot(t, escChatBlock)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
-	tk := createTicket(t, admin, rpc.CreateParams{Title: "stuck", Pool: "ops", Labels: []string{"needs-human"}})
-	passUntil(t, root.Dir, func() bool { return metaEsc(t, getTicket(t, admin, tk.ID).Ticket) != nil }, "the sweep opens a chat")
-	assert.Equal(t, "label", metaEsc(t, getTicket(t, admin, tk.ID).Ticket)["cause"])
+	t.Parallel()
+	c := startPool(t, escChatRoot(t, escChatBlock))
+	tk := createTicket(t, c.Admin, rpc.CreateParams{Title: "stuck", Pool: "ops", Labels: []string{"needs-human"}})
+	c.PassUntil(func() bool { return metaEsc(t, getTicket(t, c.Admin, tk.ID).Ticket) != nil }, "the sweep opens a chat")
+	assert.Equal(t, "label", metaEsc(t, getTicket(t, c.Admin, tk.ID).Ticket)["cause"])
 }
 
 // TestEscalationNoChat: a workflow without an escalate chat pool files the
 // ticket and starts no session.
 func TestEscalationNoChat(t *testing.T) {
-	root, start := escChatRoot(t, "")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "7"}})
-	closeStep(t, admin, r.Steps[0].ID, "failed")
-	esc := escalations(t, admin, r.Run.ID)
+	t.Parallel()
+	c := startPool(t, escChatRoot(t, ""))
+	r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "7"}})
+	closeStep(t, c.Admin, r.Steps[0].ID, "failed")
+	esc := escalations(t, c.Admin, r.Run.ID)
 	require.Len(t, esc, 1)
-	pass(t, root.Dir, 3)
-	assert.Empty(t, chatSessions(t, admin))
-	assert.Nil(t, metaEsc(t, getTicket(t, admin, esc[0].ID).Ticket))
+	c.Pass(3)
+	assert.Empty(t, chatSessions(t, c.Admin))
+	assert.Nil(t, metaEsc(t, getTicket(t, c.Admin, esc[0].ID).Ticket))
 }
 
 // TestQuestionOptions (JOB-101): a session asks with context and two
@@ -442,18 +426,13 @@ func TestEscalationNoChat(t *testing.T) {
 // with option 2 delivers the chosen option, its description and the note
 // to the asking session.
 func TestQuestionOptions(t *testing.T) {
-	root, start := poolRoot(t, "1m")
+	t.Parallel()
 	// A chat pool session claims nothing on its own, so the asked ticket
 	// stays held while the question is open.
-	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = fmt.Fprintf(f, "  ask:\n    project: js\n    agent: fake\n    type: chat\n    max_sessions: 2\n    dir: %q\n", root.Dir)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	stop := start()
-	defer stop()
+	root := newConfig().fakePool("dev", "").chatPool("ask", "max_sessions: 2").root(t)
+	c := startPool(t, root)
 	ctx := t.Context()
-	admin := dial(t, root.AdminSocket())
+	admin := c.Admin
 
 	var task domain.Ticket
 	require.NoError(t, admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{
@@ -461,7 +440,7 @@ func TestQuestionOptions(t *testing.T) {
 	}, &task))
 	require.NoError(t, admin.Call(ctx, rpc.MethodCommentAdd, rpc.CommentParams{ID: task.ID, Body: "tests pass on both branches"}, nil))
 	sess := newSession(t, admin, rpc.SessionNewParams{Pool: "ask"})
-	w := dial(t, sess.Socket)
+	w := c.Dial(sess.Socket)
 	require.NoError(t, w.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{ID: task.ID}, nil))
 
 	var rep rpc.ReportResult
@@ -501,7 +480,7 @@ func TestQuestionOptions(t *testing.T) {
 	}
 
 	// An option the question does not have is refused; option 2 answers.
-	err = admin.Call(ctx, rpc.MethodQuestionAnswer, rpc.AnswerParams{ID: q.ID, Option: 3}, nil)
+	err := admin.Call(ctx, rpc.MethodQuestionAnswer, rpc.AnswerParams{ID: q.ID, Option: 3}, nil)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	var ans rpc.AnswerResult
 	require.NoError(t, admin.Call(ctx, rpc.MethodQuestionAnswer, rpc.AnswerParams{ID: q.ID, Option: 2, Text: "after the freeze", From: "@op"}, &ans))
@@ -509,7 +488,7 @@ func TestQuestionOptions(t *testing.T) {
 	want := "Chose option 2: release\nBackport the API with the fix.\n\nNote: after the freeze"
 	assert.Equal(t, want, ans.Message.Body)
 	assert.Equal(t, "answered", ans.Question.Resolution)
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		return strings.Contains(promptsFile(t, root), "Chose option 2: release")
 	}, "the asking session gets the chosen option")
 }

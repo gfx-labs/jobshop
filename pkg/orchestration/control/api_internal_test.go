@@ -251,10 +251,6 @@ func TestActivityGrant(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A GitHub token shape the default gitleaks rules detect, split so the
-// literal is not a token in this file.
-const fakeGHToken = "ghp_" + "Zx9Qw3Er5Ty7Ui9Op1As3Df5Gh7Jk9Lz1Xc3V"
-
 // TestRedactOnWrite (#574): comments, reports and learnings holding a
 // token are stored masked.
 func TestRedactOnWrite(t *testing.T) {

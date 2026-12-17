@@ -220,15 +220,14 @@ func TestDecisionResolveAndGrants(t *testing.T) {
 
 func TestRedactEvent(t *testing.T) {
 	t.Parallel()
-	const tok = "ghp_" + "Zx9Qw3Er5Ty7Ui9Op1As3Df5Gh7Jk9Lz1Xc3V"
 	red := redact.New([]string{"MY_API_TOKEN=env-secret-value-1234"})
 	ev := rpc.SessionEvent{
-		Text: "out " + tok, Context: "env-secret-value-1234", Error: tok,
-		Tool: &rpc.ToolSummary{ID: "t1", Title: "curl -H " + tok, Status: "completed"},
+		Text: "out " + fakeGHToken, Context: "env-secret-value-1234", Error: fakeGHToken,
+		Tool: &rpc.ToolSummary{ID: "t1", Title: "curl -H " + fakeGHToken, Status: "completed"},
 	}
 	redactEvent(red, &ev)
 	b, _ := json.Marshal(ev)
-	assert.NotContains(t, string(b), tok)
+	assert.NotContains(t, string(b), fakeGHToken)
 	assert.NotContains(t, string(b), "env-secret-value-1234")
 	assert.Contains(t, ev.Text, redact.Mask)
 	assert.Equal(t, "t1", ev.Tool.ID)
@@ -468,7 +467,7 @@ func escController(t *testing.T) (*Controller, *config.Config) {
 	dir, err := os.MkdirTemp("", "js-")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	c := fixtureController(t, config.Root{Dir: dir}, cfg, newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC)), nil)
+	c := fixtureController(t, config.Root{Dir: dir}, cfg, defaultClock(), nil)
 	c.ctx, c.cancel = context.WithCancel(t.Context())
 	c.tracer = noop.NewTracerProvider().Tracer("test")
 	t.Cleanup(func() { c.cancel(); c.wg.Wait() })

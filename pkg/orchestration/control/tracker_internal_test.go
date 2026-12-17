@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -503,116 +502,21 @@ func TestDecisionGitHubReject(t *testing.T) {
 	assert.Equal(t, ghCall{"PATCH", "/repos/acme/app/issues/56", map[string]any{"state": "closed", "state_reason": "not_planned"}}, got[1])
 }
 
-type propLinear struct {
-	mu       sync.Mutex
-	state    map[string]string
-	labels   map[string][]string
-	comments map[string][]string
-}
-
-var propStates = []map[string]any{
-	{"id": "s-backlog", "name": "Backlog", "type": "backlog"},
-	{"id": "s-todo", "name": "Todo", "type": "unstarted"},
-	{"id": "s-done", "name": "Done", "type": "completed"},
-	{"id": "s-canceled", "name": "Canceled", "type": "canceled"},
-}
-
-func stateType(name string) string {
-	for _, s := range propStates {
-		if s["name"] == name {
-			return s["type"].(string)
-		}
-	}
-	return ""
-}
-
-func (f *propLinear) handler(t *testing.T) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		var q struct {
-			Query     string         `json:"query"`
-			Variables map[string]any `json:"variables"`
-		}
-		require.NoError(t, json.Unmarshal(b, &q))
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		out := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
-		id, _ := q.Variables["id"].(string)
-		ref := func(k string) map[string]any {
-			return map[string]any{"identifier": k, "title": k, "state": map[string]any{"name": f.state[k], "type": stateType(f.state[k])}}
-		}
-		switch {
-		case strings.Contains(q.Query, "commentCreate"):
-			in, _ := q.Variables["input"].(map[string]any)
-			iid, _ := in["issueId"].(string)
-			body, _ := in["body"].(string)
-			f.comments[iid] = append(f.comments[iid], body)
-			out(map[string]any{"commentCreate": map[string]any{"success": true}})
-		case strings.Contains(q.Query, "issueUpdate"):
-			in, _ := q.Variables["input"].(map[string]any)
-			for _, s := range propStates {
-				if s["id"] == in["stateId"] {
-					f.state[id] = s["name"].(string)
-				}
-			}
-			out(map[string]any{"issueUpdate": map[string]any{"success": true}})
-		case strings.Contains(q.Query, "issueAddLabel"):
-			l := strings.TrimPrefix(q.Variables["labelId"].(string), "lab-")
-			if !slices.Contains(f.labels[id], l) {
-				f.labels[id] = append(f.labels[id], l)
-			}
-			out(map[string]any{"issueAddLabel": map[string]any{"success": true}})
-		case strings.Contains(q.Query, "issueRemoveLabel"):
-			l := strings.TrimPrefix(q.Variables["labelId"].(string), "lab-")
-			f.labels[id] = slices.DeleteFunc(f.labels[id], func(s string) bool { return s == l })
-			out(map[string]any{"issueRemoveLabel": map[string]any{"success": true}})
-		case strings.Contains(q.Query, "issueLabels("):
-			out(map[string]any{"issueLabels": map[string]any{"nodes": []any{map[string]any{"id": "lab-" + q.Variables["name"].(string), "team": nil}}}})
-		case strings.Contains(q.Query, "states(first"):
-			out(map[string]any{"team": map[string]any{"states": map[string]any{"nodes": propStates, "pageInfo": map[string]any{"hasNextPage": false}}}})
-		case strings.Contains(q.Query, "labels { nodes { id name } }"):
-			var ns []any
-			for _, l := range f.labels[id] {
-				ns = append(ns, map[string]any{"id": "lab-" + l, "name": l})
-			}
-			out(map[string]any{"issue": map[string]any{"id": id, "labels": map[string]any{"nodes": ns}}})
-		case strings.Contains(q.Query, "children("):
-			var ch []any
-			if id == "JOB-1" {
-				ch = []any{ref("JOB-2"), ref("JOB-3"), ref("JOB-4")}
-			}
-			out(map[string]any{"issue": map[string]any{
-				"id": id, "identifier": id, "title": id, "state": map[string]any{"name": f.state[id]}, "team": map[string]any{"id": "t", "key": "JOB"},
-				"labels": map[string]any{"nodes": []any{}}, "children": map[string]any{"nodes": ch},
-				"relations": map[string]any{"nodes": []any{}}, "inverseRelations": map[string]any{"nodes": []any{}}, "comments": map[string]any{"nodes": []any{}},
-			}})
-		default:
-			out(map[string]any{"issue": map[string]any{"id": id, "identifier": id, "title": id, "state": map[string]any{"name": f.state[id]}, "team": map[string]any{"id": "t", "key": "JOB"}, "comments": map[string]any{"nodes": []any{}}}})
-		}
-	}
-}
-
-func propController(t *testing.T) (*Controller, *propLinear) {
+func propController(t *testing.T) (*Controller, *fakeLinear) {
 	t.Helper()
 	dir := t.TempDir()
-	tokFile := filepath.Join(dir, "tok")
-	testutil.WriteText(t, tokFile, "lin_api_x\n")
 	cfg := &config.Config{
 		DefaultProject: "js",
 		Projects:       map[string]config.Project{"js": {}},
-		Identities: map[string]config.Identity{
-			"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"JOB"}},
-		},
 	}
 	c := fixtureController(t, config.Root{Dir: dir}, cfg, nil, nil)
-	f := &propLinear{
-		state:    map[string]string{"JOB-1": "Backlog", "JOB-2": "Backlog", "JOB-3": "Done", "JOB-4": "Backlog"},
-		labels:   map[string][]string{"JOB-1": {attention.ProposedLabel}},
-		comments: map[string][]string{},
-	}
-	srv := httptest.NewServer(f.handler(t))
-	t.Cleanup(srv.Close)
-	c.minter, c.linearURL = identity.NewMinter(), srv.URL
+	f := newFakeLinear(t,
+		fakeLinearIssue{Identifier: "JOB-1", State: "Backlog", Labels: []string{attention.ProposedLabel}, Children: []string{"JOB-2", "JOB-3", "JOB-4"}},
+		fakeLinearIssue{Identifier: "JOB-2", State: "Backlog"},
+		fakeLinearIssue{Identifier: "JOB-3", State: "Done"},
+		fakeLinearIssue{Identifier: "JOB-4", State: "Backlog"},
+	)
+	f.attachIdentity(t, c, "JOB")
 	return c, f
 }
 
@@ -622,11 +526,9 @@ func TestApproveLinear(t *testing.T) {
 	t.Parallel()
 	c, f := propController(t)
 	require.NoError(t, c.approveLinear(t.Context(), "JOB-1", "Approved as target by desk:alice."))
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	assert.Equal(t, []string{attention.TargetLabel}, f.labels["JOB-1"])
-	assert.Equal(t, map[string]string{"JOB-1": "Backlog", "JOB-2": "Todo", "JOB-3": "Done", "JOB-4": "Todo"}, f.state)
-	assert.Equal(t, []string{"Approved as target by desk:alice."}, f.comments["JOB-1"])
+	assert.Equal(t, []string{attention.TargetLabel}, f.labels("JOB-1"))
+	assert.Equal(t, map[string]string{"JOB-1": "Backlog", "JOB-2": "Todo", "JOB-3": "Done", "JOB-4": "Todo"}, f.states())
+	assert.Equal(t, []string{"Approved as target by desk:alice."}, f.commentBodies("JOB-1"))
 }
 
 // TestRejectLinear: rejecting cancels the proposal issue.
@@ -634,11 +536,9 @@ func TestRejectLinear(t *testing.T) {
 	t.Parallel()
 	c, f := propController(t)
 	require.NoError(t, c.rejectLinear(t.Context(), "JOB-1", "Rejected by bob."))
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	assert.Equal(t, "Canceled", f.state["JOB-1"])
-	assert.Equal(t, "Backlog", f.state["JOB-2"])
-	assert.Equal(t, []string{"Rejected by bob."}, f.comments["JOB-1"])
+	assert.Equal(t, "Canceled", f.state("JOB-1"))
+	assert.Equal(t, "Backlog", f.state("JOB-2"))
+	assert.Equal(t, []string{"Rejected by bob."}, f.commentBodies("JOB-1"))
 }
 
 const identityYAML = `
@@ -747,24 +647,24 @@ func TestLinearAppCheck(t *testing.T) {
 		return p
 	}
 	var failCreds atomic.Bool
-	tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	fl := newFakeLinear(t)
+	fl.setOnToken(func(w http.ResponseWriter, _ *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
 		if failCreds.Load() {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
-			return
+			return true
 		}
 		_, _ = io.WriteString(w, `{"access_token":"oauth-tok-1","expires_in":3600}`)
-	}))
-	t.Cleanup(tokSrv.Close)
-	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return true
+	})
+	fl.setOnRequest(func(w http.ResponseWriter, r *http.Request, _ linearGQLRequest) bool {
 		if r.Header.Get("Authorization") != "Bearer oauth-tok-1" {
-			_, _ = w.Write([]byte(`{"errors":[{"message":"Authentication required"}]}`))
-			return
+			_, _ = io.WriteString(w, `{"errors":[{"message":"Authentication required"}]}`)
+			return true
 		}
-		_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"u1","name":"elee-agent"}}}`))
-	}))
-	t.Cleanup(gql.Close)
+		return false
+	})
 	yaml := fmt.Sprintf(`
 projects: {js: {}}
 identities:
@@ -775,13 +675,13 @@ identities:
     token_url: %s
     workspace: acme
     teams: [ENG]
-`, write("cid", "cid"), write("secret", "good"), tokSrv.URL)
+`, write("cid", "cid"), write("secret", "good"), fl.URL+"/token")
 	cfg, err := config.Parse([]byte(yaml))
 	require.NoError(t, err)
 	c := fixtureController(t, config.Root{Dir: dir}, cfg, nil, nil)
 	var logs strings.Builder
 	c.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	c.minter, c.linearURL = identity.NewMinter(), gql.URL
+	fl.attach(c)
 	admin := scope{admin: true, actor: "admin"}
 
 	r, err := c.identityCheck(t.Context(), admin, rpc.IdentityParams{Target: "ENG"})
@@ -834,13 +734,7 @@ func TestIdentityTokenStaleRoutesToRenew(t *testing.T) {
 	assert.Equal(t, int32(2), seq.Load())
 }
 
-const eventTriggerYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-pools:
-  dev: {agent: fake, dir: %[1]q}
-triggers:
+const eventTriggerYAML = baseYAML + `triggers:
   green:
     on:
       - github: {event: workflow_run, action: completed, workflow: ci, branch: master, conclusion: success}
@@ -969,13 +863,7 @@ func TestEventTriggerCommandFails(t *testing.T) {
 // holds the trigger while the command runs and is closed when it ends.
 func TestTriggerCommandOffTick(t *testing.T) {
 	t.Parallel()
-	const cmdYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-pools:
-  dev: {agent: fake, dir: %[1]q}
-triggers:
+	const cmdYAML = baseYAML + `triggers:
   cmd:
     when: {open_below: 100}
     command: {run: "cat go; echo ran"}

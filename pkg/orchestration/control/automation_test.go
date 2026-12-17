@@ -48,10 +48,7 @@ func loadHookRoot(t *testing.T, root config.Root, pack, script string) config.Ro
 
 func hookTestRoot(t *testing.T, script string) config.Root {
 	t.Helper()
-	root := controltest.NewRoot(t, `pack: pack.cue
-projects: {js: {}}
-agents: {fake: {command: "false"}}
-`)
+	root := newConfig().pack("pack.cue").noopAgent().root(t)
 	pack := `packs: test: {
 path: "."
 prefix: ""
@@ -688,10 +685,7 @@ def handle(event, args):
 // while the run is open and max_runs counts it.
 func TestHookScanHandler(t *testing.T) {
 	t.Parallel()
-	root := loadHookRoot(t, controltest.NewRoot(t, `pack: pack.cue
-projects: {js: {}}
-agents: {fake: {command: "false"}}
-`), `packs: test: {
+	root := loadHookRoot(t, newConfig().pack("pack.cue").noopAgent().root(t), `packs: test: {
 path: "."
 prefix: ""
 vars: {}
@@ -812,10 +806,7 @@ def push(event, args):
 // run in its repo is skipped, and the answer stands until the next poll.
 func TestScanScriptSignal(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, `pack: pack.cue
-projects: {js: {}}
-agents: {fake: {command: "false"}}
-`)
+	root := newConfig().pack("pack.cue").noopAgent().root(t)
 	// The scan trigger is loaded by a reload after issue 8's run exists: the
 	// controller's first pass runs at start, and a scan that saw 8 without
 	// its run would start a run for it.
@@ -952,4 +943,95 @@ def handle(event, args):
 		assert.Equal(t, body, cs[i]["body"])
 		assert.ElementsMatch(t, []string{"id", "author", "body", "created_at"}, slices.Collect(maps.Keys(cs[i])))
 	}
+}
+
+// wakeRoot is hookTestRoot with a dev pool that may start one fake-agent
+// session, so an agent step a callback creates gets a session.
+func wakeRoot(t *testing.T, script string) config.Root {
+	t.Helper()
+	root := newConfig().pack("pack.cue").fakeAgent().root(t)
+	pack := `packs: test: {
+path: "."
+prefix: ""
+vars: {}
+pools: {
+  dev: {
+    project: "js"
+    agent: "fake"
+    max_sessions: 1
+    dir: "$ROOT"
+  }
+}
+` + dynamicWorkflow + `}
+`
+	return loadHookRoot(t, root, pack, script)
+}
+
+// TestCallbackStepsStartWithoutTicker (JOB-193): the ticker never fires
+// and no test pass runs after the controller's first. A callback creates
+// a command step, which runs and closes; the next callback creates an
+// agent step in a pool with no session, which gets one and claims the
+// step. Each step used to wait for the next 30s tick.
+func TestCallbackStepsStartWithoutTicker(t *testing.T) {
+	t.Parallel()
+	root := wakeRoot(t, `def begin(run):
+    return [start_step(id="gate", type="command", pool="dev", run="printf 'outcome: ready\\n'")]
+
+def completed(run, step):
+    if step.id == "gate":
+        return [start_step(id="review", pool="dev", prompt="Review it", needs=["gate"])]
+    return [finish_run(outcome="done")]
+`)
+	// The fake clock never advances, so no ticker or poll timer fires.
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic"})
+
+	require.Eventually(t, func() bool {
+		return showRun(t, c.Admin, started.Run.ID).Run.Status == domain.StatusClosed
+	}, controltest.DialWait, 10*time.Millisecond, "callback steps did not run without a ticker")
+
+	run := showRun(t, c.Admin, started.Run.ID)
+	assert.Equal(t, "done", run.Run.Resolution)
+	require.Len(t, run.Steps, 2)
+	for _, step := range run.Steps {
+		assert.Equal(t, domain.StatusClosed, step.Status)
+		assert.Equal(t, "done", step.Resolution)
+	}
+
+	// Loop check: with nothing due, passes apply no invocation, so no
+	// pass asks for another.
+	audit := func() int {
+		var records []store.Record
+		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: started.Run.ID}, &records)
+		return len(records)
+	}
+	assert.Equal(t, 3, audit(), "begin, gate completed, review completed")
+	c.Pass(5)
+	assert.Equal(t, 3, audit(), "passes with nothing due apply no invocation")
+}
+
+// TestIdleRunAppliesNoInvocationPerPass (JOB-193): a run waiting on an
+// open step has nothing due, so passes (which kick the callback worker)
+// apply no new invocation and so wake no further pass.
+func TestIdleRunAppliesNoInvocationPerPass(t *testing.T) {
+	t.Parallel()
+	root := hookTestRoot(t, routingHooks)
+	c := controltest.StartWith(t, root)
+	started := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "dynamic", Key: "idle", Inputs: map[string]any{"task": "x"}})
+	records := func() []store.Record {
+		var out []store.Record
+		c.Call(rpc.MethodAutomationList, rpc.AutomationListParams{Run: started.Run.ID}, &out)
+		return out
+	}
+	// The step can exist while its invocation is still planned, so wait
+	// for the invocation to finish before taking the snapshot.
+	c.PassUntil(func() bool {
+		recs := records()
+		return len(showRun(t, c.Admin, started.Run.ID).Steps) == 1 &&
+			len(recs) == 1 && recs[0].State == "done"
+	}, "start hook did not create work")
+	before := records()
+	require.Len(t, before, 1)
+	c.Pass(10)
+	assert.Equal(t, before, records(), "no invocation is created or changed by passes")
 }

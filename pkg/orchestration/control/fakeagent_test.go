@@ -19,7 +19,6 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	host "github.com/gfx-labs/acphost/pkg/acphost"
@@ -27,9 +26,6 @@ import (
 	"github.com/gfx-labs/acphost/pkg/proc"
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
-	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -141,14 +137,6 @@ func writeMarker(t *testing.T, root config.Root, name string) {
 	testutil.WriteFile(t, filepath.Join(root.Dir, name), nil, 0o600)
 }
 
-func waitTurnStarted(t *testing.T, root config.Root) {
-	t.Helper()
-	passEventually(t, root.Dir, func() bool {
-		_, err := os.Stat(filepath.Join(root.Dir, "started"))
-		return err == nil
-	}, "agent did not start a turn")
-}
-
 func hostPidOf(t *testing.T, dir string) int {
 	t.Helper()
 	d, err := proc.Open(dir)
@@ -163,16 +151,6 @@ func hostPidOf(t *testing.T, dir string) int {
 func hostRunning(dir string) bool {
 	d, err := proc.Open(dir)
 	return err == nil && d.Running()
-}
-
-func waitHostRespawn(t *testing.T, root config.Root, sdir string, oldPid int) int {
-	t.Helper()
-	var pid int
-	passEventually(t, root.Dir, func() bool {
-		pid = hostPidOf(t, sdir)
-		return pid != 0 && pid != oldPid && hostRunning(sdir)
-	}, "host respawned")
-	return pid
 }
 
 func readPrompts(t *testing.T, root config.Root) []string {
@@ -203,112 +181,6 @@ func initGitRepo(t *testing.T, dir string) string {
 		require.NoError(t, err, string(out))
 	}
 	return dir
-}
-
-// poolRoot writes a root with one fake-agent pool. start runs a controller
-// and returns a func that stops it (leaving sessions running). Hosts run
-// in-process (controltest.InProcHosts) unless the test uses poolRootReal.
-func poolRoot(t *testing.T, idle string) (config.Root, func() func()) {
-	return poolRootOpt(t, idle, control.Options{})
-}
-
-// realHosts in Options.Hosts asks poolRootOpt for detached host processes.
-// Tests about the process tree use it: restart and adopt, crash and
-// quarantine, sandbox, env refresh, stuck and busy, and any test that
-// detects a respawn by a new host pid (an in-process host has the test's).
-type realHosts struct{}
-
-func (realHosts) Start(string) error { return errors.New("realHosts is a marker") }
-func (realHosts) Stop(string) bool   { return false }
-
-// poolRootReal is poolRoot with real controller -> host -> agent trees.
-func poolRootReal(t *testing.T, idle string) (config.Root, func() func()) {
-	return poolRootOpt(t, idle, control.Options{Hosts: realHosts{}})
-}
-
-func poolRootOpt(t *testing.T, idle string, opt control.Options) (config.Root, func() func()) {
-	// Each root has its own dir, sockets and hosts; the race build spends
-	// ~1s per host spawn, so serial runs are mostly waiting.
-	t.Parallel()
-	t.Helper()
-	dir := controltest.ShortDir(t)
-	root := config.Root{Dir: dir}
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: %s\n    dir: %q\n", os.Args[0], idle, dir)
-	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfg)
-	// The controller reads time through its clock, so backoffs, restart
-	// delays and idle polls run on fake time that passEventually and
-	// advance step (JOB-73). A test that passes its own Clock keeps it.
-	if opt.Clock == nil {
-		clk := clock.NewFake(time.Now())
-		fakeClocks.Store(dir, clk)
-		opt.Clock = clk
-	}
-	var inproc *controltest.InProcHosts
-	switch opt.Hosts.(type) {
-	case realHosts:
-		opt.Hosts = nil
-	case nil:
-		inproc = controltest.NewInProcHosts()
-		opt.Hosts = inproc
-	}
-	start := func() func() {
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		opt = withPass(dir, opt)
-		opt.Tick = time.Hour
-		if opt.HostExe == "" {
-			opt.HostExe = os.Args[0]
-		}
-		if opt.Log == nil {
-			opt.Log = testLog(t)
-		}
-		if opt.Backoff == 0 {
-			opt.Backoff = 100 * time.Millisecond
-		}
-		if opt.Poll == 0 {
-			opt.Poll = 50 * time.Millisecond
-		}
-		if opt.RestartDelay == 0 {
-			opt.RestartDelay = 50 * time.Millisecond
-		}
-		if opt.MessagePoll == 0 {
-			opt.MessagePoll = 50 * time.Millisecond
-		}
-		go func() {
-			done <- control.Run(ctx, root, opt)
-		}()
-		return func() { cancel(); assert.NoError(t, <-done) }
-	}
-	t.Cleanup(func() {
-		// Stop leftover hosts so the test leaves no processes behind.
-		if inproc != nil {
-			inproc.StopAll()
-		}
-		entries, _ := os.ReadDir(root.SessionDir(""))
-		var pids []int
-		for _, e := range entries {
-			if b, err := os.ReadFile(filepath.Join(root.SessionDir(e.Name()), proc.SupervisorPidFile)); err == nil {
-				var p int
-				// An in-process host's pid is this process.
-				if _, err := fmt.Sscan(string(b), &p); err == nil && p > 1 && p != selfPid {
-					if syscall.Kill(p, syscall.SIGTERM) == nil {
-						pids = append(pids, p)
-					}
-				}
-			}
-		}
-		// Wait for the hosts to go before removing their dirs.
-		assert.Eventually(t, func() bool {
-			for _, p := range pids {
-				b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p))
-				if err == nil && !strings.Contains(string(b), ") Z ") {
-					return false
-				}
-			}
-			return true
-		}, dialWait, 20*time.Millisecond)
-	})
-	return root, start
 }
 
 // recordCwd appends "<cwd>\t<git common dir>" to the file named by the

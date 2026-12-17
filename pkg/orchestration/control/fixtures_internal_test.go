@@ -9,8 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -152,24 +153,33 @@ func fakeAgentSession(t *testing.T, c *Controller) domain.Ticket {
 	})
 }
 
+// A GitHub token shape the default gitleaks rules detect, split so the
+// literal is not a token in this file.
+const fakeGHToken = "ghp_" + "Zx9Qw3Er5Ty7Ui9Op1As3Df5Gh7Jk9Lz1Xc3V"
+
+const (
+	baseYAML = `projects:
+  js: {}
+agents:
+  fake: {command: /bin/false}
+pools:
+  dev: {agent: fake, dir: %[1]q}
+`
+	baseDevPlanYAML = baseYAML + "  plan: {agent: fake, dir: %[1]q}\n"
+)
+
 const rulesBase = "projects:\n  js: {}\nagents:\n  fake:\n    command: x\npools:\n" +
 	"  dev:\n    agent: fake\n    dir: /tmp\n    prompt: POOL-DEV\n" +
 	"  plan:\n    agent: fake\n    dir: /tmp\n    prompt: POOL-PLAN\n" +
 	"  chat:\n    agent: fake\n    dir: /tmp\n    type: chat\n    prompt: POOL-CHAT\n"
 
-type bytesLog struct {
-	b strings.Builder
-}
-
-func (l *bytesLog) Write(p []byte) (int, error) { return l.b.Write(p) }
-
-func rulesController(t *testing.T, cfgYAML string) (*Controller, *bytesLog) {
+func rulesController(t *testing.T, cfgYAML string) (*Controller, *lockedBuf) {
 	t.Helper()
 	dir := t.TempDir()
 	root := config.Root{Dir: dir}
 	testutil.WriteText(t, filepath.Join(dir, config.FileName), cfgYAML)
 	c := fixtureController(t, root, loadConfig(t, root), nil, nil)
-	logs := &bytesLog{}
+	logs := &lockedBuf{}
 	c.log = slog.New(slog.NewTextHandler(logs, nil))
 	return c, logs
 }
@@ -181,14 +191,7 @@ func setConfig(t *testing.T, c *Controller, cfgYAML string) {
 	installConfig(t, c, loadConfig(t, c.root))
 }
 
-const scanYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-pools:
-  dev: {agent: fake, dir: %[1]q}
-  plan: {agent: fake, dir: %[1]q}
-workflows:
+const scanYAML = baseDevPlanYAML + `workflows:
   triage:
     vars: [signal, subject, detail]
     escalate_pool: plan
@@ -224,6 +227,8 @@ type scanClock struct{ *clock.Fake }
 
 func newScanClock(t time.Time) *scanClock { return &scanClock{clock.NewFake(t)} }
 
+func defaultClock() *scanClock { return newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC)) }
+
 func (c *scanClock) now() time.Time { return c.Now() }
 
 func (c *scanClock) advance(d time.Duration) { c.Advance(d) }
@@ -242,7 +247,7 @@ func scanControllerYAML(t *testing.T, yaml string) (*Controller, *scanClock, str
 	dir := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(dir, config.FileName), fmt.Appendf(nil, yaml, dir), 0o600)
 	root := config.Root{Dir: dir}
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	c := fixtureController(t, root, loadConfig(t, root), clk, nil)
 	return c, clk, dir
 }
@@ -303,4 +308,27 @@ func sign(secret string, b []byte) string {
 	m := hmac.New(sha256.New, []byte(secret))
 	m.Write(b)
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+func hookSignature(secret, body []byte) string {
+	return "sha256=" + sign(string(secret), body)
+}
+
+// signedHookServer serves a URL hook endpoint that verifies X-Jobshop-Signature-256
+// against secret and replies with respBody (or delegates to onOK if non-nil).
+func signedHookServer(t *testing.T, secret []byte, respBody string, onOK func(http.ResponseWriter, *http.Request) bool) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !hmac.Equal([]byte(r.Header.Get("X-Jobshop-Signature-256")), []byte(hookSignature(secret, body))) {
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		if onOK != nil && onOK(w, r) {
+			return
+		}
+		_, _ = io.WriteString(w, respBody)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }

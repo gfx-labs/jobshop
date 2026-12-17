@@ -1,7 +1,6 @@
 package control_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -20,10 +19,8 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
-	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -186,52 +183,8 @@ func autoRoot(t *testing.T, url string) config.Root {
 	}
 }
 `)
-	cfg := fmt.Sprintf(`pack: pack.cue
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
-`, os.Args[0], dir)
-	controltest.WriteConfig(t, root, cfg)
+	newConfig().pack("pack.cue").selfAgent().idlePool("dev", "").write(t, root)
 	return root
-}
-
-// startAuto runs a controller on root with a fake clock. stop cancels it
-// and waits for it to exit.
-func startAuto(t *testing.T, root config.Root, clk clock.Clock) (admin *rpc.Client, stop func()) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- control.Run(ctx, root, withPass(root.Dir, control.Options{Tick: time.Hour, Clock: clk, Log: testLog(t)}))
-	}()
-	var once sync.Once
-	stop = func() {
-		once.Do(func() {
-			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) {
-				require.NoError(t, err)
-			}
-		})
-	}
-	t.Cleanup(stop)
-	return dial(t, root.AdminSocket()), stop
-}
-
-// passUntilWall runs passes until cond holds. Attempts run in goroutines
-// outside the pass, so this waits on the condition, not a pass count.
-func passUntilWall(t *testing.T, root config.Root, cond func() bool, msg string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		if cond() {
-			return true
-		}
-		pass(t, root.Dir, 1)
-		return cond()
-	}, 30*time.Second, 10*time.Millisecond, msg)
 }
 
 // TestAutoStepsMixedRun runs command, http and agent steps in one run: a
@@ -243,8 +196,8 @@ func TestAutoStepsMixedRun(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	root := autoRoot(t, ts.URL)
-	clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	admin, _ := startAuto(t, root, clk)
+	c := controltest.StartWith(t, root)
+	admin := c.Admin
 
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "mixed", Vars: map[string]string{"issue": "7"}})
 	require.Len(t, r.Steps, 3)
@@ -252,18 +205,18 @@ func TestAutoStepsMixedRun(t *testing.T) {
 	assert.Equal(t, "command probe", r.Steps[0].Title)
 	probe := r.Steps[0].ID
 
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		s := showRun(t, admin, r.Run.ID).Steps[0]
 		return stepFields(t, s).Result == "not_yet" && s.Status == domain.StatusOpen
 	}, "probe deferred")
 	s := showRun(t, admin, r.Run.ID).Steps[0]
 	assert.Equal(t, 0, stepFields(t, s).Failures, "not yet is not a failure")
-	assert.Equal(t, clk.Now().Add(time.Minute), s.DeferUntil.UTC())
-	pass(t, root.Dir, 2)
+	assert.Equal(t, c.Clock.Now().Add(time.Minute), s.DeferUntil.UTC())
+	c.Pass(2)
 	assert.Equal(t, domain.StatusOpen, showRun(t, admin, r.Run.ID).Steps[0].Status, "deferred until retry_after")
 
-	clk.Advance(time.Minute)
-	passUntilWall(t, root, func() bool {
+	c.Clock.Advance(time.Minute)
+	c.PassUntil(func() bool {
 		return showRun(t, admin, r.Run.ID).Steps[1].Status == domain.StatusClosed
 	}, "probe and notify done")
 	res := showRun(t, admin, r.Run.ID)
@@ -285,7 +238,7 @@ func TestAutoStepsMixedRun(t *testing.T) {
 	assert.Equal(t, "dev", res.Steps[2].Pool)
 	assert.NotEqual(t, probe, res.Steps[2].ID)
 	closeStep(t, admin, res.Steps[2].ID, "done")
-	passUntilWall(t, root, func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
+	c.PassUntil(func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
 
 	orphans := listTickets(t, admin, rpc.ListParams{Orphaned: true})
 	assert.Empty(t, orphans, "command and http steps are not orphans")
@@ -299,9 +252,9 @@ func TestAutoStepCommandArgsTemplates(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	root := autoRoot(t, ts.URL)
-	admin, _ := startAuto(t, root, clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)))
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "gomixed", Vars: map[string]string{"issue": "9"}})
-	passUntilWall(t, root, func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
+	c := controltest.StartWith(t, root)
+	r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "gomixed", Vars: map[string]string{"issue": "9"}})
+	c.PassUntil(func() bool { return runState(t, showRun(t, c.Admin, r.Run.ID)) == domain.RunDone }, "run done")
 	bodies, _ := srv.snapshot()
 	require.Len(t, bodies, 1)
 	assert.JSONEq(t, `{"sha":"go9","issue":"9"}`, bodies[0])
@@ -314,17 +267,16 @@ func TestAutoStepHTTPRetryAfter(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	root := autoRoot(t, ts.URL)
-	clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	admin, _ := startAuto(t, root, clk)
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "later", Vars: map[string]string{"issue": "1"}})
-	passUntilWall(t, root, func() bool {
+	c := controltest.StartWith(t, root)
+	r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "later", Vars: map[string]string{"issue": "1"}})
+	c.PassUntil(func() bool {
 		// The result is recorded before the release sets defer_until:
 		// wait for both writes.
-		s := showRun(t, admin, r.Run.ID).Steps[0]
+		s := showRun(t, c.Admin, r.Run.ID).Steps[0]
 		return stepFields(t, s).Result == "not_yet" && !s.DeferUntil.IsZero()
 	}, "deferred")
-	s := showRun(t, admin, r.Run.ID).Steps[0]
-	assert.Equal(t, clk.Now().Add(30*time.Second), s.DeferUntil.UTC())
+	s := showRun(t, c.Admin, r.Run.ID).Steps[0]
+	assert.Equal(t, c.Clock.Now().Add(30*time.Second), s.DeferUntil.UTC())
 	assert.Equal(t, 0, stepFields(t, s).Failures)
 }
 
@@ -333,14 +285,15 @@ func TestAutoStepHTTPRetryAfter(t *testing.T) {
 func TestAutoStepFailureEscalates(t *testing.T) {
 	t.Parallel()
 	root := autoRoot(t, "http://127.0.0.1:1")
-	admin, _ := startAuto(t, root, clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)))
+	c := controltest.StartWith(t, root)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "failing", Vars: map[string]string{"issue": "1"}})
 	devTickets := func() []domain.Ticket {
 		return listTickets(t, admin, rpc.ListParams{Pool: "dev"})
 	}
 	// The run goes needs-human before the escalation ticket is written:
 	// wait for both.
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunNeedsHuman && len(devTickets()) > 0
 	}, "needs human with escalation")
 	s := showRun(t, admin, r.Run.ID).Steps[0]
@@ -375,18 +328,17 @@ func TestAutoStepRestart(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			root := autoRoot(t, "http://127.0.0.1:1")
-			clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-			admin, stop := startAuto(t, root, clk)
-			r := startRun(t, admin, rpc.RunStartParams{Workflow: "slow-" + mode, Vars: map[string]string{"issue": "1"}})
-			passUntilWall(t, root, func() bool { return len(keyLines(t, root)) == 1 }, "first attempt started")
-			stop()
+			c := controltest.StartWith(t, root)
+			r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "slow-" + mode, Vars: map[string]string{"issue": "1"}})
+			c.PassUntil(func() bool { return len(keyLines(t, root)) == 1 }, "first attempt started")
+			c.Stop()
 
 			writeMarker(t, root, "go")
-			admin, _ = startAuto(t, root, clk)
-			passUntilWall(t, root, func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
+			c = c.Restart()
+			c.PassUntil(func() bool { return runState(t, showRun(t, c.Admin, r.Run.ID)) == domain.RunDone }, "run done")
 			keys := keyLines(t, root)
 			require.Len(t, keys, 2, "one attempt per controller, none duplicated")
-			f := stepFields(t, showRun(t, admin, r.Run.ID).Steps[0])
+			f := stepFields(t, showRun(t, c.Admin, r.Run.ID).Steps[0])
 			if mode == config.OnRestartRetry {
 				assert.Equal(t, keys[0], keys[1], "same attempt key after restart")
 				assert.Equal(t, 0, f.Failures)
@@ -406,17 +358,16 @@ func TestAutoStepHTTPRestart(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	root := autoRoot(t, ts.URL)
-	clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	admin, stop := startAuto(t, root, clk)
-	r := startRun(t, admin, rpc.RunStartParams{Workflow: "slowhttp", Vars: map[string]string{"issue": "1"}})
-	passUntilWall(t, root, func() bool { _, k := srv.snapshot(); return len(k) == 1 }, "first request")
-	stop()
+	c := controltest.StartWith(t, root)
+	r := startRun(t, c.Admin, rpc.RunStartParams{Workflow: "slowhttp", Vars: map[string]string{"issue": "1"}})
+	c.PassUntil(func() bool { _, k := srv.snapshot(); return len(k) == 1 }, "first request")
+	c.Stop()
 
 	srv.mu.Lock()
 	srv.block = false
 	srv.mu.Unlock()
-	admin, _ = startAuto(t, root, clk)
-	passUntilWall(t, root, func() bool { return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone }, "run done")
+	c = c.Restart()
+	c.PassUntil(func() bool { return runState(t, showRun(t, c.Admin, r.Run.ID)) == domain.RunDone }, "run done")
 	_, keys := srv.snapshot()
 	require.Len(t, keys, 2)
 	assert.Equal(t, keys[0], keys[1], "same Idempotency-Key after restart")
@@ -468,20 +419,11 @@ func worktreeRoot(t *testing.T, sandbox bool) (config.Root, string) {
 	}
 }
 `)
-	sb := ""
+	devBody := fmt.Sprintf("repo: %q", repo)
 	if sandbox {
-		sb = ", sandbox: {backend: bubblewrap, ro: " + testSystemRO + "}"
+		devBody += "\nsandbox: {backend: bubblewrap, ro: " + testSystemRO + "}"
 	}
-	cfg := fmt.Sprintf(`pack: pack.cue
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-pools:
-  dev: {project: js, agent: fake, max_sessions: 0, repo: %q%s}
-`, os.Args[0], repo, sb)
-	controltest.WriteConfig(t, root, cfg)
+	newConfig().pack("pack.cue").selfAgent().idlePool("dev", devBody).write(t, root)
 	return root, repo
 }
 
@@ -504,10 +446,10 @@ func TestCommandStepSandbox(t *testing.T) {
 func testCommandStepWorktree(t *testing.T, sandbox bool) {
 	t.Helper()
 	root, repo := worktreeRoot(t, sandbox)
-	clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	admin, _ := startAuto(t, root, clk)
+	c := controltest.StartWith(t, root)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "wt", Vars: map[string]string{"issue": "9"}})
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		return showRun(t, admin, r.Run.ID).Steps[1].Status == domain.StatusClosed
 	}, "steps done")
 	res := showRun(t, admin, r.Run.ID)
@@ -525,7 +467,7 @@ func testCommandStepWorktree(t *testing.T, sandbox bool) {
 	assert.True(t, os.IsNotExist(err), "main checkout untouched")
 
 	// State is written before the close that removes the dir.
-	passUntilWall(t, root, func() bool {
+	c.PassUntil(func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "runs", r.Run.ID))
 		return runState(t, showRun(t, admin, r.Run.ID)) == domain.RunDone && os.IsNotExist(err)
 	}, "run done and run dir removed")

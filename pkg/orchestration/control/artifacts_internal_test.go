@@ -30,7 +30,7 @@ func newArtifactHarness(t *testing.T, maxBytes int64) *artifactHarness {
 	t.Helper()
 	dir := t.TempDir()
 	root := config.Root{Dir: dir}
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	cfg := &config.Config{DefaultProject: "js", Artifacts: config.Artifacts{MaxBytes: maxBytes}}
 	c := fixtureController(t, root, cfg, clk, nil)
 	run := storetest.CreateRun(t, c.store, "work", "", nil)

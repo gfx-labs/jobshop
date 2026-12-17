@@ -39,7 +39,7 @@ func sessionScanController(t *testing.T, pruneAfter string) (*Controller, *scanC
 		Pools:    map[string]config.Pool{"dev": {Agent: "fake", Dir: dir}},
 		Sessions: config.Sessions{PruneAfter: config.Days(pruneAfter)},
 	}
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	c := fixtureController(t, root, cfg, clk, nil)
 	var logBuf lockedBuf
 	c.log = slog.New(slog.NewTextHandler(&logBuf, nil))

@@ -20,7 +20,6 @@ import (
 	"github.com/gfx-labs/acphost/pkg/proc"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
@@ -60,123 +59,112 @@ func promptLog(t *testing.T, dir string) []string {
 // provider rate limit: the next controller does not prompt until the stored
 // backoff has passed, then retries the same ticket.
 func TestRestartKeepsBackoff(t *testing.T) {
+	t.Parallel()
 	backoffs := new(atomic.Int32)
-	root, start := poolRootOpt(t, "1m", control.Options{
-		Hosts: realHosts{}, Log: slog.New(backoffLog{testLog(t).Handler(), backoffs}),
-	})
+	root := newConfig().fakePool("dev", "").root(t)
 	testutil.WriteText(t, filepath.Join(root.Dir, "ratelimit"), "1")
-	stop := start()
-	defer func() { stop() }()
-	admin := dial(t, root.AdminSocket())
+	c := startPoolReal(t, root, control.Options{Log: slog.New(backoffLog{testLog(t).Handler(), backoffs})})
 
-	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
+	task := createTicket(t, c.Admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	show := func(id string) domain.Ticket { return getTicket(t, c.Admin, id).Ticket }
 	// Passes only, no clock steps: the backoff must not run out here.
 	var id string
-	passUntil(t, root.Dir, func() bool {
-		list := sessionTickets(t, admin)
+	c.PassUntil(func() bool {
+		list := sessionTickets(t, c.Admin)
 		if len(list) != 1 {
 			return false
 		}
 		id = list[0].ID
-		return backoffs.Load() == 1 && sessionFieldsOf(t, admin, id).BackoffUntil != nil
+		return backoffs.Load() == 1 && sessionFieldsOf(t, c.Admin, id).BackoffUntil != nil
 	}, "backoff stored")
-	until := *sessionFieldsOf(t, admin, id).BackoffUntil
+	until := *sessionFieldsOf(t, c.Admin, id).BackoffUntil
 	require.Len(t, promptLog(t, root.Dir), 1, "the rate limited prompt")
 
-	stop()
-	stop = start()
-	admin = dial(t, root.AdminSocket())
+	c = c.Restart()
 	// The restarted runner reads the stored backoff and shows it.
-	passUntil(t, root.Dir, func() bool {
-		list := listSessions(t, admin, rpc.SessionListParams{})
+	c.PassUntil(func() bool {
+		list := listSessions(t, c.Admin, rpc.SessionListParams{})
 		return len(list) == 1 && list[0].BackoffUntil != nil
 	}, "backoff read after restart")
-	list := listSessions(t, admin, rpc.SessionListParams{})
+	list := listSessions(t, c.Admin, rpc.SessionListParams{})
 	assert.True(t, list[0].BackoffUntil.Equal(until), "same backoff end: %s vs %s", list[0].BackoffUntil, until)
-	pass(t, root.Dir, 5)
+	c.Pass(5)
 	assert.Len(t, promptLog(t, root.Dir), 1, "no prompt while the backoff runs")
 	assert.Equal(t, domain.StatusInProgress, show(task.ID).Status, "claim kept")
 
 	// Past the backoff the ticket is retried and closed.
-	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "ticket not retried")
+	c.PassEventually(func() bool { return show(task.ID).Status == domain.StatusClosed }, "ticket not retried")
 	assert.Len(t, promptLog(t, root.Dir), 2)
-	assert.Nil(t, sessionFieldsOf(t, admin, id).BackoffUntil, "backoff cleared once it passed")
+	assert.Nil(t, sessionFieldsOf(t, c.Admin, id).BackoffUntil, "backoff cleared once it passed")
 }
 
 // TestRestartKeepsChatPoolPrompt restarts the controller between two chat
 // messages: the second turn does not carry the pool prompt again.
 func TestRestartKeepsChatPoolPrompt(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	f, err := os.OpenFile(root.Config(), os.O_APPEND|os.O_WRONLY, 0o600)
-	require.NoError(t, err)
-	_, err = fmt.Fprintf(f, "  chat:\n    project: js\n    agent: fake\n    type: chat\n    prompt: CHAT-POOL-PROMPT\n    dir: %q\nprompt_rules:\n  - {name: chat-always, text: CHAT-ALWAYS, at: before, inject: always, match: {pools: [chat]}}\n", root.Dir)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	stop := start()
-	defer func() { stop() }()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().
+		fakePool("dev", "").
+		chatPool("chat", "prompt: CHAT-POOL-PROMPT").
+		with("prompt_rules:\n  - {name: chat-always, text: CHAT-ALWAYS, at: before, inject: always, match: {pools: [chat]}}").
+		root(t)
+	c := startPool(t, root)
 	send := func(text string) rpc.SessionSendResult {
 		t.Helper()
 		var res rpc.SessionSendResult
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionSend, rpc.SessionSendParams{Pool: "chat", Key: "matrix:r:1", Text: text}, &res))
+		require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodSessionSend, rpc.SessionSendParams{Pool: "chat", Key: "matrix:r:1", Text: text}, &res))
 		return res
 	}
 	first := send("hello")
-	passEventually(t, root.Dir, func() bool { return len(promptLog(t, root.Dir)) == 1 }, "first message delivered")
-	passEventually(t, root.Dir, func() bool { return sessionFieldsOf(t, admin, first.Session).Delivered != nil }, "delivery stored")
+	c.PassEventually(func() bool { return len(promptLog(t, root.Dir)) == 1 }, "first message delivered")
+	c.PassEventually(func() bool { return sessionFieldsOf(t, c.Admin, first.Session).Delivered != nil }, "delivery stored")
 	assert.Contains(t, promptLog(t, root.Dir)[0], "CHAT-POOL-PROMPT")
 	assert.Contains(t, promptLog(t, root.Dir)[0], "CHAT-ALWAYS")
-	stored := sessionFieldsOf(t, admin, first.Session)
+	stored := sessionFieldsOf(t, c.Admin, first.Session)
 	assert.Contains(t, stored.Injected, "@pool")
 
-	stop()
-	stop = start()
-	admin = dial(t, root.AdminSocket())
+	c = c.Restart()
 	again := send("after the restart")
 	assert.Equal(t, first.Session, again.Session)
-	passEventually(t, root.Dir, func() bool { return len(promptLog(t, root.Dir)) == 2 }, "second message delivered")
+	c.PassEventually(func() bool { return len(promptLog(t, root.Dir)) == 2 }, "second message delivered")
 	p := promptLog(t, root.Dir)[1]
 	assert.Contains(t, p, "after the restart")
 	assert.NotContains(t, p, "CHAT-POOL-PROMPT", "pool prompt not resent after a controller restart")
 	assert.NotContains(t, p, "CHAT-ALWAYS", "pool prompt turn rules not resent: the chat is past its first message turn")
-	assert.NotNil(t, sessionFieldsOf(t, admin, first.Session).Delivered)
+	assert.NotNil(t, sessionFieldsOf(t, c.Admin, first.Session).Delivered)
 }
 
 // TestRestartKeepsRecoveryAndSummary respawns a host whose conversation
 // cannot be reloaded, and restarts the controller before the next prompt:
 // that prompt still opens with the recovery note and the journal summary.
 func TestRestartKeepsRecoveryAndSummary(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
-	stop := start()
-	defer func() { stop() }()
-	admin := dial(t, root.AdminSocket())
-	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
-	first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool { return show(first.ID).Status == domain.StatusClosed }, "first ticket not closed")
-	sessions := sessionTickets(t, admin)
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
+	c := startPoolReal(t, root)
+	show := func(id string) domain.Ticket { return getTicket(t, c.Admin, id).Ticket }
+	first := createTicket(t, c.Admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
+	c.PassEventually(func() bool { return show(first.ID).Status == domain.StatusClosed }, "first ticket not closed")
+	sessions := sessionTickets(t, c.Admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
 	sdir := root.SessionDir(id)
 	pid := hostPidOf(t, sdir)
 
 	writeMarker(t, root, "loadfail")
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, nil))
-	passEventually(t, root.Dir, func() bool {
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, nil))
+	c.PassEventually(func() bool {
 		p := hostPidOf(t, sdir)
-		f := sessionFieldsOf(t, admin, id)
+		f := sessionFieldsOf(t, c.Admin, id)
 		return p != 0 && p != pid && hostRunning(sdir) && f.SeedDue && f.RecoveryDue
 	}, "host respawned with a new conversation")
-	f := sessionFieldsOf(t, admin, id)
+	f := sessionFieldsOf(t, c.Admin, id)
 	assert.NotEmpty(t, f.ACPSession)
 	pid = hostPidOf(t, sdir)
 
-	stop()
+	c.Stop()
 	require.True(t, hostRunning(sdir), "host outlives the controller")
-	stop = start()
-	admin = dial(t, root.AdminSocket())
-	second := createTicket(t, admin, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool { return show(second.ID).Status == domain.StatusClosed }, "second ticket not closed")
+	c = c.Restart()
+	second := createTicket(t, c.Admin, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"})
+	c.PassEventually(func() bool { return show(second.ID).Status == domain.StatusClosed }, "second ticket not closed")
 	assert.Equal(t, pid, hostPidOf(t, sdir), "the new controller adopted the respawned host")
 
 	prompts := promptLog(t, root.Dir)
@@ -192,7 +180,7 @@ func TestRestartKeepsRecoveryAndSummary(t *testing.T) {
 	assert.Contains(t, before, "first-ticket-title", "summary rebuilt from the journal")
 	assert.Contains(t, after, "this session was resumed", "recovery note kept")
 	assert.Equal(t, 1, strings.Count(strings.Join(prompts, "\n"), "this session was resumed"), "note once")
-	got := sessionFieldsOf(t, admin, id)
+	got := sessionFieldsOf(t, c.Admin, id)
 	assert.False(t, got.SeedDue || got.RecoveryDue, "marks cleared once the prompt carried them")
 }
 
@@ -217,11 +205,10 @@ func (s *syncBuf) String() string {
 // whose pool is not configured are listed and warned about once; setting
 // a configured pool drops the ticket out.
 func TestOrphanedTickets(t *testing.T) {
+	t.Parallel()
 	var logs syncBuf
-	root, start := poolRootOpt(t, "1m", control.Options{Log: slog.New(slog.NewTextHandler(&logs, nil))})
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, newConfig().fakePool("dev", "").root(t), control.Options{Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	admin := c.Admin
 
 	var none, gone domain.Ticket
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Project: "js", Title: "none"}, &none))
@@ -248,10 +235,10 @@ func TestOrphanedTickets(t *testing.T) {
 		}
 		return n
 	}
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		return warned(none.ID, "no_pool") == 1 && warned(gone.ID, "unknown_pool") == 1
 	}, "condition not met after supervisor passes")
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.Equal(t, 1, warned(none.ID, "no_pool"), "warn once, not every tick")
 	assert.Equal(t, 1, warned(gone.ID, "unknown_pool"))
 
@@ -275,7 +262,7 @@ func TestSystemdScopeRestart(t *testing.T) {
 	if b, err := os.ReadFile("/proc/self/cgroup"); os.Geteuid() != 0 && (err != nil || !strings.Contains(string(b), fmt.Sprintf("/user@%d.service/", os.Geteuid()))) {
 		t.Skip("not in the user manager's cgroup tree (run under systemd-run --user --scope)")
 	}
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
 	// No dash: a dash nests the slice under its prefix's slice.
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
@@ -289,37 +276,20 @@ func TestSystemdScopeRestart(t *testing.T) {
 		}
 		_ = exec.Command("systemctl", args...).Run()
 	})
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-pools:
-  dev:
-    project: js
-    agent: fake
-    max_sessions: 1
-    idle_timeout: 1m
-    dir: %q
-    isolation:
-      limits: {memory: 256M, pids: 512, cpu: "1.5"}
-limits:
-  cgroup_driver: systemd
-  sessions_slice: %s
-`, os.Args[0], root.Dir, slice)
-	controltest.WriteConfig(t, root, cfg)
+	root := newConfig().
+		fakePool("dev", "isolation:\n  limits: {memory: 256M, pids: 512, cpu: \"1.5\"}").
+		with(fmt.Sprintf("limits:\n  cgroup_driver: systemd\n  sessions_slice: %s", slice)).
+		root(t)
 	writeMarker(t, root, "block")
-	stop := start()
-	admin := dial(t, root.AdminSocket())
-	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
-		quarantined(t, admin)
+	c := startPoolReal(t, root)
+	task := createTicket(t, c.Admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	c.PassEventually(func() bool {
+		quarantined(t, c.Admin)
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		return err == nil
 	}, "limited agent started its turn")
 
-	sessions := sessionTickets(t, admin)
+	sessions := sessionTickets(t, c.Admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	iso, ok, err := host.ReadIsolation(sdir)
@@ -359,18 +329,15 @@ limits:
 	// Two restarts (JOB-99): the cgroupfs EBUSY of JOB-97 showed on the
 	// restart after the first.
 	for i := range 2 {
-		stop()
+		c.Stop()
 		require.True(t, hostRunning(sdir), "host outlives the controller (restart %d)", i+1)
-		stop = start()
-		// Serving: a stop during startup cancels the migration.
-		admin = dial(t, root.AdminSocket())
+		c = c.Restart()
 		assert.Equal(t, before, limits(), "the scope keeps its limits across restart %d", i+1)
 	}
-	defer func() { stop() }()
 
 	writeMarker(t, root, "go")
-	passEventually(t, root.Dir, func() bool {
-		got := getTicket(t, admin, task.ID).Ticket
+	c.PassEventually(func() bool {
+		got := getTicket(t, c.Admin, task.ID).Ticket
 		return got.Status == domain.StatusClosed
 	}, "the adopted turn closes the ticket")
 	pid2, err := os.ReadFile(filepath.Join(sdir, proc.SupervisorPidFile))

@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -858,26 +856,17 @@ func TestLinearOutageWaits(t *testing.T) {
 	var hang atomic.Bool
 	var reqs atomic.Int32
 	hang.Store(true)
-	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gql := newFakeLinear(t)
+	gql.defaultState = "Done"
+	gql.autoIssue = true
+	gql.setOnRequest(func(_ http.ResponseWriter, r *http.Request, _ linearGQLRequest) bool {
 		reqs.Add(1)
-		// Read the body first: only then does the server see the client
-		// give up and cancel r.Context().
-		b, _ := io.ReadAll(r.Body)
 		if hang.Load() {
 			<-r.Context().Done()
-			return
+			return true
 		}
-		var q struct {
-			Variables struct {
-				ID string `json:"id"`
-			} `json:"variables"`
-		}
-		_ = json.Unmarshal(b, &q)
-		_, _ = w.Write([]byte(`{"data":{"issue":{"id":"i","identifier":"` + q.Variables.ID + `","title":"t","description":"",` +
-			`"state":{"name":"Done","type":"completed"},"team":{"key":"ENG"},"labels":{"nodes":[]},"children":{"nodes":[]},` +
-			`"relations":{"nodes":[]},"inverseRelations":{"nodes":[]},"comments":{"nodes":[]}}}}`))
-	}))
-	t.Cleanup(gql.Close)
+		return false
+	})
 
 	c, clk, prs, ths := waitController(t)
 	var logs lockedBuf

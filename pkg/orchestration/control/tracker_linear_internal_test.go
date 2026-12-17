@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation/question"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/ingest"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
@@ -62,19 +60,12 @@ func TestLinearIntakeRPC(t *testing.T) {
 	assert.Equal(t, rpc.LinearIntakeResult{Watched: true}, res)
 }
 
-const linearScanStartYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-identities:
+const linearScanStartYAML = baseDevPlanYAML + `identities:
   lin:
     kind: linear
     token_file: %[1]s/token
     workspace: acme
     teams: [JOB]
-pools:
-  dev: {agent: fake, dir: %[1]q}
-  plan: {agent: fake, dir: %[1]q}
 workflows:
   triage:
     vars: [signal, subject, detail]
@@ -109,46 +100,12 @@ func TestLinearScanStart(t *testing.T) {
 	testutil.WriteText(t, filepath.Join(dir, "token"), "lin_api_x\n")
 	ctx := t.Context()
 
-	issue := func(key string, labels ...any) map[string]any {
-		return map[string]any{
-			"identifier": key, "title": "Issue " + key, "url": "u", "updatedAt": "2026-11-01T00:00:00Z",
-			"state": map[string]any{"id": "s", "name": "Todo", "type": "unstarted"}, "assignee": nil,
-			"labels": map[string]any{"nodes": labels},
-		}
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		var q struct {
-			Query     string         `json:"query"`
-			Variables map[string]any `json:"variables"`
-		}
-		require.NoError(t, json.Unmarshal(b, &q))
-		if strings.Contains(q.Query, "issues(") {
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"issues": map[string]any{
-				"nodes": []any{
-					issue("JOB-1"),
-					issue("JOB-2", map[string]any{"name": "Blocked"}),
-					issue("JOB-3"),
-				},
-				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil},
-			}}})
-			return
-		}
-		if strings.Contains(q.Query, "issue(id:") {
-			id, _ := q.Variables["id"].(string)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"issue": map[string]any{
-				"id": id, "identifier": id, "title": "Issue " + id, "description": "",
-				"state": map[string]any{"name": "Todo", "type": "unstarted"}, "team": map[string]any{"key": "JOB"},
-				"labels": map[string]any{"nodes": []any{}}, "children": map[string]any{"nodes": []any{}},
-				"relations": map[string]any{"nodes": []any{}}, "inverseRelations": map[string]any{"nodes": []any{}},
-				"comments": map[string]any{"nodes": []any{}},
-			}}})
-			return
-		}
-		_, _ = io.WriteString(w, `{"data":{}}`)
-	}))
-	t.Cleanup(srv.Close)
-	c.minter, c.linearURL = identity.NewMinter(), srv.URL
+	fl := newFakeLinear(t,
+		fakeLinearIssue{Identifier: "JOB-1", Title: "Issue JOB-1"},
+		fakeLinearIssue{Identifier: "JOB-2", Title: "Issue JOB-2", Labels: []string{"Blocked"}},
+		fakeLinearIssue{Identifier: "JOB-3", Title: "Issue JOB-3"},
+	)
+	fl.attach(c)
 
 	// The planner already started JOB-3 under the shared key.
 	admin := scope{admin: true, actor: "admin"}
@@ -212,13 +169,8 @@ func TestHookLinearClient(t *testing.T) {
 	c := fixtureController(t, config.Root{Dir: dir}, cfg, nil, nil)
 	ctx := t.Context()
 
-	var auth []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth = append(auth, r.Header.Get("Authorization"))
-		_, _ = io.WriteString(w, `{"data":{"viewer":{"id":"u","name":"bot"}}}`)
-	}))
-	t.Cleanup(srv.Close)
-	c.minter, c.linearURL = identity.NewMinter(), srv.URL
+	fl := newFakeLinear(t)
+	fl.attach(c)
 
 	ops, err := c.linearForTeam(c.config(), "OPS")
 	require.NoError(t, err)
@@ -233,19 +185,14 @@ func TestHookLinearClient(t *testing.T) {
 	testutil.WriteText(t, engFile, "lin_api_rotated\n")
 	_, err = eng.Viewer(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"lin_api_ops", "lin_api_rotated"}, auth, "key read per request")
+	assert.Equal(t, []string{"lin_api_ops", "lin_api_rotated"}, fl.auths(), "key read per request")
 
 	// An identity's api_url selects its endpoint over the default URL.
-	var own int
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		own++
-		_, _ = io.WriteString(w, `{"data":{"viewer":{"id":"u","name":"bot"}}}`)
-	}))
-	t.Cleanup(fake.Close)
+	own := newFakeLinear(t)
 	updated := *c.config()
 	updated.Identities = maps.Clone(c.config().Identities)
 	id := updated.Identities["ops"]
-	id.APIURL = fake.URL
+	id.APIURL = own.URL
 	updated.Identities["ops"] = id
 	installConfig(t, c, &updated)
 
@@ -253,8 +200,8 @@ func TestHookLinearClient(t *testing.T) {
 	assert.NotSame(t, ops, moved, "a changed endpoint replaces the cached client")
 	_, err = moved.Viewer(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 1, own)
-	assert.Len(t, auth, 2, "the default endpoint saw no further call")
+	assert.Len(t, own.auths(), 1)
+	assert.Len(t, fl.auths(), 2, "the default endpoint saw no further call")
 }
 
 func createQuestion(t *testing.T, c *Controller, tk, sess domain.Ticket, body string) domain.Ticket {
@@ -295,14 +242,12 @@ func TestLinearWebhookComment(t *testing.T) {
 	qTicket := createQuestion(t, c, tk, sess, "Keep it?")
 
 	c.sweepLinearAsks(ctx, c.config())
-	f.ask.mu.Lock()
-	askID, _ := f.ask.comments[0]["id"].(string)
-	f.ask.mu.Unlock()
+	askID := f.comments("ENG-5")[0].ID
 
 	// Register the thread, then deliver the reply by signed webhook.
 	c.pollSubscriptions(ctx, c.threadSrc())
 	clk.advance(time.Minute)
-	f.ask.reply(askID, "yes", "Wile", clk.now())
+	f.reply("ENG-5", askID, "yes", "Wile", clk.now())
 
 	body, err := json.Marshal(map[string]any{
 		"action": "create", "type": "Comment", "organizationId": "org-1",
@@ -342,18 +287,12 @@ func TestLinearQuestion(t *testing.T) {
 	t.Parallel()
 	c, clk, gh := subController(t)
 	ctx := t.Context()
-	tokFile := filepath.Join(t.TempDir(), "tok")
-	testutil.WriteText(t, tokFile, "lin_api_x\n")
+	f := newFakeLinear(t, fakeLinearIssue{ID: "iss-5", Identifier: "ENG-5", Title: "Fix login"})
+	f.setClock(clk.now)
+	f.attachIdentity(t, c, "ENG")
 	cfg := *c.config()
-	cfg.Identities = map[string]config.Identity{
-		"lin": {Kind: config.IdentityLinear, TokenFile: config.SecretPath(tokFile), Workspace: "acme", Teams: []string{"ENG"}},
-	}
 	cfg.Linear = config.Linear{AskOnIssue: true}
 	installConfig(t, c, &cfg)
-	f := &askLinear{now: clk.now}
-	srv := httptest.NewServer(f.handler(t))
-	t.Cleanup(srv.Close)
-	c.minter, c.linearURL = identity.NewMinter(), srv.URL
 	src := threads.Mux{GH: gh, Linear: c.threadEngine().LinearSource()}
 
 	sess := mkSession(t, c)
@@ -366,14 +305,13 @@ func TestLinearQuestion(t *testing.T) {
 
 	c.sweepLinearAsks(ctx, c.config())
 	c.sweepLinearAsks(ctx, c.config())
-	n, labels := f.state()
-	assert.Equal(t, 1, n, "posted once")
-	assert.Equal(t, []string{linearsvc.BlockedLabel}, labels)
+	_, _, _, creates := f.counts()
+	assert.Equal(t, 1, creates, "posted once")
+	assert.Equal(t, []string{linearsvc.BlockedLabel}, f.labels("ENG-5"))
 
-	f.mu.Lock()
-	body, _ := f.comments[0]["body"].(string)
-	askID, _ := f.comments[0]["id"].(string)
-	f.mu.Unlock()
+	cs := f.comments("ENG-5")
+	require.Len(t, cs, 1)
+	body, askID := cs[0].Body, cs[0].ID
 	assert.True(t, strings.HasPrefix(body, "https://linear.app/acme/profiles/wile "), body)
 	assert.Contains(t, body, "Keep the old login page?")
 
@@ -385,8 +323,8 @@ func TestLinearQuestion(t *testing.T) {
 	// The session's ticket follows ENG-5; the reply comes through subscriptions.
 	c.pollSubscriptions(ctx, src)
 	clk.advance(time.Minute)
-	f.reply("other", "unrelated note", "Ann", clk.now())
-	f.reply(askID, "yes, keep it", "Wile", clk.now())
+	f.reply("ENG-5", "other", "unrelated note", "Ann", clk.now())
+	f.reply("ENG-5", askID, "yes, keep it", "Wile", clk.now())
 	c.pollSubscriptions(ctx, src)
 
 	got = mustGet(t, c, qTicket.ID)
@@ -401,6 +339,5 @@ func TestLinearQuestion(t *testing.T) {
 	}
 	assert.True(t, answer, "the reply is the answer")
 	assert.True(t, news, "other comments are delivered as usual, without the answer")
-	_, labels = f.state()
-	assert.Empty(t, labels, "Blocked removed on answer")
+	assert.Empty(t, f.labels("ENG-5"), "Blocked removed on answer")
 }

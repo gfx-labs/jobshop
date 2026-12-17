@@ -150,7 +150,7 @@ func TestDetachedHostCgroupFallback(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { session.StopDetached(dir, time.Second) })
 	assert.True(t, d.Running())
-	assert.Contains(t, logs.b.String(), "session host stays in the controller cgroup")
+	assert.Contains(t, logs.String(), "session host stays in the controller cgroup")
 }
 
 // TestDetachedHostScopeFallback (#992): with the systemd driver and no
@@ -167,7 +167,7 @@ func TestDetachedHostScopeFallback(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { session.StopDetached(dir, time.Second) })
 	assert.True(t, d.Running())
-	assert.Contains(t, logs.b.String(), "session host stays in the controller cgroup")
+	assert.Contains(t, logs.String(), "session host stays in the controller cgroup")
 }
 
 // TestStopHostKills (#904): a host that ignores SIGTERM is killed once

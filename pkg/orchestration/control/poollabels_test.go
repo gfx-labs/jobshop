@@ -1,16 +1,11 @@
 package control_test
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
-	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,15 +14,13 @@ import (
 // TestPoolListLabels (JOB-81): pool.list returns each pool's labels and
 // project, and the label filter keeps only matching pools.
 func TestPoolListLabels(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n"+
-		"  dev: {project: js, agent: fake, max_sessions: 1, dir: %q, labels: [review, sonnet]}\n"+
-		"  plan: {project: js, agent: fake, max_sessions: 1, dir: %q, labels: [review]}\n"+
-		"  bare: {project: js, agent: fake, max_sessions: 1, dir: %q}\n", os.Args[0], root.Dir, root.Dir, root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().
+		fakePool("dev", "labels: [review, sonnet]").
+		fakePool("plan", "labels: [review]").
+		fakePool("bare", "").
+		root(t)
+	admin := startPool(t, root).Admin
 
 	names := func(p rpc.PoolListParams) (map[string][]string, rpc.PoolStatusResult) {
 		var st rpc.PoolStatusResult
@@ -60,34 +53,20 @@ func keysOf[V any](m map[string]V) []string {
 // TestPoolShowSandbox (JOB-83): pool.show returns the merged sandbox and
 // isolation of a pool with the level that set each entry.
 func TestPoolShowSandbox(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	cfg := fmt.Sprintf(`projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-    args: [fake-agent]
-sandbox_profiles:
+	t.Parallel()
+	root := newConfig().
+		fakePool("iso", `labels: ["tier:iso"]
+sandbox: {profiles: [host, egress-deny], ro: [/extra]}`).
+		with(`sandbox_profiles:
   host: {backend: bubblewrap, ro: [/nix/store]}
   egress-deny: {network: pasta, deny: [10.0.0.0/8]}
 isolation_profiles:
   mapped: {user: {uid: 1000, map_uid: 100000, map_gid: 100000, groups: [jobshop]}}
 defaults:
   isolation_by_label:
-    - {labels: ["tier:iso"], profiles: [mapped]}
-pools:
-  iso:
-    project: js
-    agent: fake
-    max_sessions: 1
-    dir: %q
-    labels: ["tier:iso"]
-    sandbox: {profiles: [host, egress-deny], ro: [/extra]}
-`, os.Args[0], root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+    - {labels: ["tier:iso"], profiles: [mapped]}`).
+		root(t)
+	admin := startPool(t, root).Admin
 
 	var res rpc.PoolShowResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolShow, rpc.PoolShowParams{Pool: "iso"}, &res))
@@ -119,13 +98,10 @@ pools:
 // 2026-11-02 01:32-05:40 (#146): the first spawn quarantines the pool,
 // files one escalation, and starts no second session until reload.
 func TestSpawnQuarantine(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
-	missing := filepath.Join(root.Dir, "no-such-repo")
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n", os.Args[0], missing)
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().fakePool("dev", `repo: "$ROOT/no-such-repo"`).root(t)
+	c := startPoolReal(t, root)
+	admin := c.Admin
 	list := func(p rpc.ListParams) []domain.Ticket {
 		return listTickets(t, admin, p)
 	}
@@ -135,9 +111,9 @@ func TestSpawnQuarantine(t *testing.T) {
 	}
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool { return status().Quarantined["dev"] != "" }, "pool quarantined")
+	c.PassEventually(func() bool { return status().Quarantined["dev"] != "" }, "pool quarantined")
 	assert.Contains(t, status().Quarantined["dev"], "no-such-repo")
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	sessions := list(rpc.ListParams{Kind: domain.KindSession})
 	require.Len(t, sessions, 1, "one spawn, no retries")
 	assert.Equal(t, "crashed", sessions[0].Resolution)
@@ -149,36 +125,27 @@ func TestSpawnQuarantine(t *testing.T) {
 
 	// A second quarantine while the first escalation is open files none.
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolUnquarantine, rpc.PoolParams{Pool: "dev"}, nil))
-	passEventually(t, root.Dir, func() bool { return len(list(rpc.ListParams{Kind: domain.KindSession})) == 2 }, "second spawn")
-	passEventually(t, root.Dir, func() bool { return status().Quarantined["dev"] != "" }, "pool quarantined")
+	c.PassEventually(func() bool { return len(list(rpc.ListParams{Kind: domain.KindSession})) == 2 }, "second spawn")
+	c.PassEventually(func() bool { return status().Quarantined["dev"] != "" }, "pool quarantined")
 	assert.Len(t, list(rpc.ListParams{Label: "needs-human"}), 1, "escalation deduped per pool")
 
 	// Reload clears it; the fixed config starts a session that does work.
-	testutil.WriteFile(t, root.Config(), fmt.Appendf(nil, "projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n", os.Args[0], root.Dir), 0o600)
+	newConfig().fakePool("dev", "").write(t, root)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
 	assert.Empty(t, status().Quarantined)
-	passEventually(t, root.Dir, func() bool {
-		var got struct {
-			Ticket domain.Ticket `json:"ticket"`
-		}
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketShow, rpc.IDParams{ID: task.ID}, &got))
-		return got.Ticket.Status == domain.StatusClosed
-	}, "fixed pool does the work")
+	waitTicketClosed(t, c, task.ID)
 }
 
 // TestSpawnQuarantineAgentMissing: an agent command that is not there is
 // permanent too.
 func TestSpawnQuarantineAgentMissing(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: no-such-agent-146\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    dir: %q\n", root.Dir)
-	controltest.WriteConfig(t, root, cfg)
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
-	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, nil))
+	t.Parallel()
+	root := newConfig().agentCommand("no-such-agent-146").fakePool("dev", "").root(t)
+	c := startPoolReal(t, root)
+	require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, nil))
 	var st rpc.PoolStatusResult
-	passEventually(t, root.Dir, func() bool {
-		require.NoError(t, admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
+	c.PassEventually(func() bool {
+		require.NoError(t, c.Admin.Call(t.Context(), rpc.MethodPoolList, nil, &st))
 		return st.Quarantined["dev"] != ""
 	}, "condition not met after supervisor passes")
 	assert.Contains(t, st.Quarantined["dev"], "no-such-agent-146")

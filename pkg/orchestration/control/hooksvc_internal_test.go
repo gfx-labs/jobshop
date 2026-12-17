@@ -2,13 +2,9 @@ package control
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,15 +28,7 @@ func TestHookURLConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	secret := []byte("topsecret")
 	testutil.WriteFile(t, filepath.Join(dir, "sec"), secret, 0o600)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if !hmac.Equal([]byte(r.Header.Get("X-Jobshop-Signature-256")), []byte(hookSignature(secret, body))) {
-			http.Error(w, "bad signature", http.StatusUnauthorized)
-			return
-		}
-		_, _ = io.WriteString(w, `{"decision":"deny","reason":"remote says no"}`)
-	}))
-	t.Cleanup(srv.Close)
+	srv := signedHookServer(t, secret, `{"decision":"deny","reason":"remote says no"}`, nil)
 
 	cfg := &config.Config{
 		Hooks: []config.Hook{{On: config.HookAction, URL: srv.URL, SecretFile: config.SecretPath("sec")}},
@@ -137,7 +125,7 @@ func pendingHookInvocations(t *testing.T, s store.Store) []hooks.Invocation {
 
 func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 	t.Parallel()
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	c := fixtureController(t, config.Root{Dir: t.TempDir()}, &config.Config{}, clk, nil)
 	s := &hookChildReads{Store: c.store}
 	c.store = s
@@ -195,7 +183,7 @@ func TestEnqueueRunHookSnapshotsBatched(t *testing.T) {
 
 func TestEnqueueRunHookBatchFailurePreservesOffers(t *testing.T) {
 	t.Parallel()
-	clk := newScanClock(time.Date(2026, 11, 2, 8, 0, 0, 0, time.UTC))
+	clk := defaultClock()
 	c := fixtureController(t, config.Root{Dir: t.TempDir()}, &config.Config{}, clk, nil)
 	s := &hookChildReads{Store: c.store, batchFails: true}
 	c.store = s

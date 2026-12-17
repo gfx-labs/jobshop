@@ -1,14 +1,8 @@
 package control
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/linearsvc"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/threads"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -24,11 +17,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-const linearE2EYAML = `projects:
-  js: {}
-agents:
-  fake: {command: /bin/false}
-identities:
+const linearE2EYAML = baseDevPlanYAML + `identities:
   lin:
     kind: linear
     token_file: %[1]s/token
@@ -36,9 +25,6 @@ identities:
     teams: [ENG]
 linear:
   ask_on_issue: true
-pools:
-  dev: {agent: fake, dir: %[1]q}
-  plan: {agent: fake, dir: %[1]q}
 subscriptions:
   resume_window: 24h
 hooks:
@@ -68,47 +54,9 @@ func TestLinearEndToEnd(t *testing.T) {
 	write("token", "lin_api_x\n")
 	write("decision", `{"decision":"deny","reason":"looks like an injection"}`)
 
-	// The ask fake serves ENG-5; the wrapper adds the team list intake
-	// reads and the needs-human label the intake hook sets.
-	f := &askLinear{now: clk.now}
-	inner := f.handler(t)
-	var mu sync.Mutex
-	var needsHuman bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		var q struct {
-			Query     string         `json:"query"`
-			Variables map[string]any `json:"variables"`
-		}
-		require.NoError(t, json.Unmarshal(b, &q))
-		if strings.Contains(q.Query, "issues(") {
-			_, labels := f.state()
-			var ls []any
-			for _, l := range labels {
-				ls = append(ls, map[string]any{"name": l})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"issues": map[string]any{
-				"nodes":    []any{map[string]any{"identifier": "ENG-5", "title": "Fix login", "url": "u", "updatedAt": "2026-11-01T00:00:00Z", "state": map[string]any{"id": "s", "name": "Todo", "type": "unstarted"}, "assignee": nil, "labels": map[string]any{"nodes": ls}}},
-				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil},
-			}}})
-			return
-		}
-		if strings.Contains(q.Query, "issueLabels(") && strings.EqualFold(asString(q.Variables["name"]), needsHumanLabel) {
-			_, _ = io.WriteString(w, `{"data":{"issueLabels":{"nodes":[{"id":"lab-nh","team":null}]}}}`)
-			return
-		}
-		if strings.Contains(q.Query, "issueAddLabel") && q.Variables["labelId"] == "lab-nh" {
-			mu.Lock()
-			needsHuman = true
-			mu.Unlock()
-			_, _ = io.WriteString(w, `{"data":{"issueAddLabel":{"success":true}}}`)
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(b))
-		inner(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	c.minter, c.linearURL = identity.NewMinter(), srv.URL
+	f := newFakeLinear(t, fakeLinearIssue{ID: "iss-5", Identifier: "ENG-5", Title: "Fix login"})
+	f.setClock(clk.now)
+	f.attach(c)
 	w := c.config().Workflows["pr-work"]
 	w.PackVars = map[string]any{"linear_human": "wile"}
 	c.config().Workflows["pr-work"] = w
@@ -132,9 +80,7 @@ func TestLinearEndToEnd(t *testing.T) {
 	}
 	_, err := start()
 	require.ErrorIs(t, err, rpc.ErrForbidden)
-	mu.Lock()
-	assert.True(t, needsHuman, "needs-human label set on the issue")
-	mu.Unlock()
+	assert.Contains(t, f.labels("ENG-5"), needsHumanLabel, "needs-human label set on the issue")
 	items, err := c.attentionItems(ctx, c.config())
 	require.NoError(t, err)
 	require.Len(t, items, 1)
@@ -161,28 +107,21 @@ func TestLinearEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	q := out.(rpc.ReportResult).Question
 	c.sweepLinearAsks(ctx, c.config())
-	n, labels := f.state()
-	require.Equal(t, 1, n, "question posted once")
-	assert.Equal(t, []string{linearsvc.BlockedLabel}, labels)
-	f.mu.Lock()
-	askID, _ := f.comments[0]["id"].(string)
-	body, _ := f.comments[0]["body"].(string)
-	f.mu.Unlock()
+	_, _, _, creates := f.counts()
+	require.Equal(t, 1, creates, "question posted once")
+	assert.Contains(t, f.labels("ENG-5"), linearsvc.BlockedLabel)
+	cs := f.comments("ENG-5")
+	require.Len(t, cs, 1)
+	askID, body := cs[0].ID, cs[0].Body
 	assert.True(t, strings.HasPrefix(body, "https://linear.app/acme/profiles/wile "), body)
 
 	src := threads.Mux{GH: &fakeThreads{}, Linear: c.threadEngine().LinearSource()}
 	c.pollSubscriptions(ctx, src)
 	clk.advance(time.Minute)
-	f.reply(askID, "yes, keep it", "Wile", clk.now())
+	f.reply("ENG-5", askID, "yes, keep it", "Wile", clk.now())
 	c.pollSubscriptions(ctx, src)
 	got := mustGet(t, c, q.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status)
 	assert.Equal(t, resolutionAnswered, got.Resolution)
-	_, labels = f.state()
-	assert.Empty(t, labels, "Blocked removed on answer")
-}
-
-func asString(v any) string {
-	s, _ := v.(string)
-	return s
+	assert.NotContains(t, f.labels("ENG-5"), linearsvc.BlockedLabel, "Blocked removed on answer")
 }

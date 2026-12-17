@@ -1,8 +1,6 @@
 package control_test
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,12 +25,18 @@ import (
 // pack declaring a three-step workflow.
 func runRoot(t *testing.T) *rpc.Client {
 	t.Helper()
+	return runRootCtrl(t).Admin
+}
+
+// runRootCtrl is runRoot returning the full controltest.Controller.
+func runRootCtrl(t *testing.T) *controltest.Controller {
+	t.Helper()
 	return runRootLease(t, "", nil)
 }
 
-// runRootLease is runRoot with a lease (Go duration, "" for the default)
-// and clock (nil for the real one).
-func runRootLease(t *testing.T, lease string, clk clock.Clock) *rpc.Client {
+// runRootLease is runRootCtrl with a lease (Go duration, "" for the default)
+// and clock (nil for the fake default clock).
+func runRootLease(t *testing.T, lease string, clk clock.Clock) *controltest.Controller {
 	t.Helper()
 	t.Parallel()
 	dir := controltest.ShortDir(t)
@@ -194,39 +198,19 @@ func runRootLease(t *testing.T, lease string, clk clock.Clock) *rpc.Client {
 	other := filepath.Join(dir, "ox")
 	require.NoError(t, os.MkdirAll(other, 0o750))
 	testutil.WriteFile(t, filepath.Join(dir, "ox.cue"), fmt.Appendf(nil, `packs: ox: {path: "ox", prefix: "", pools: "ox-dev": {project: "js", agent: "fake", max_sessions: 0, dir: %q}}`, dir), 0o600)
-	cfg := fmt.Sprintf(`pack: pack.cue
-lease: %q
+	newConfig().
+		pack("pack.cue").
+		selfAgent().
+		idlePool("dev", "").
+		idlePool("refinery", "").
+		with(fmt.Sprintf(`lease: %q
 resources:
   pr: {keyed: true}
   emu: {max: 2}
   flagship: {max: 1}
-  workhorse: {max: 4}
-projects:
-  js: {}
-agents:
-  fake:
-    command: %q
-pools:
-  dev: {project: js, agent: fake, max_sessions: 0, dir: %q}
-  refinery: {project: js, agent: fake, max_sessions: 0, dir: %q}
-`, lease, os.Args[0], dir, dir)
-	controltest.WriteConfig(t, root, cfg)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		done <- control.Run(ctx, root, withPass(dir, control.Options{Tick: time.Hour, Clock: clk}))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			require.NoError(t, err)
-		}
-	})
-	admin := dial(t, root.AdminSocket())
-	if ch, ok := passChans.Load(dir); ok {
-		passChans.Store(admin, ch)
-	}
-	return admin
+  workhorse: {max: 4}`, lease)).
+		write(t, root)
+	return controltest.Start(t, root, control.Options{Clock: clk})
 }
 
 func startRun(t *testing.T, admin *rpc.Client, p rpc.RunStartParams) rpc.RunResult {
@@ -387,8 +371,8 @@ func TestRunStepResources(t *testing.T) {
 // after prefer_for, and back up when the top option frees; a high-risk
 // step never falls back (#409).
 func TestRunPlacement(t *testing.T) {
-	clk := clock.NewFake(time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
-	admin := runRootLease(t, "", clk)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	hog := startRun(t, admin, rpc.RunStartParams{Workflow: "placed", Vars: map[string]string{"pr": "1", "risk": "low"}})
 	low := startRun(t, admin, rpc.RunStartParams{Workflow: "placed", Vars: map[string]string{"pr": "2", "risk": "low"}})
 	high := startRun(t, admin, rpc.RunStartParams{Workflow: "placed", Vars: map[string]string{"pr": "3", "risk": "high"}})
@@ -405,12 +389,12 @@ func TestRunPlacement(t *testing.T) {
 
 	// hog takes the only flagship slot.
 	claimAs(t, admin, hog.Steps[0].ID, "s1")
-	pass(t, admin, 2)
+	c.Pass(2)
 	pool, _ = placement(low.Run.ID)
 	assert.Equal(t, "refinery", pool, "holds out for flagship during prefer_for")
 
-	clk.Advance(11 * time.Minute)
-	passUntil(t, admin, func() bool { pool, _ = placement(low.Run.ID); return pool == "dev" }, "falls back after prefer_for")
+	c.Clock.Advance(11 * time.Minute)
+	c.PassUntil(func() bool { pool, _ = placement(low.Run.ID); return pool == "dev" }, "falls back after prefer_for")
 	_, p = placement(low.Run.ID)
 	assert.True(t, p.Fallback())
 	assert.Equal(t, []string{"pr:acme#2", "workhorse"}, p.Options[p.Chosen].Resources)
@@ -421,7 +405,7 @@ func TestRunPlacement(t *testing.T) {
 
 	// Flagship frees before low is claimed: it moves back up.
 	closeStep(t, admin, hog.Steps[0].ID, "done")
-	passUntil(t, admin, func() bool { pool, _ = placement(low.Run.ID); return pool == "refinery" }, "back on flagship once free")
+	c.PassUntil(func() bool { pool, _ = placement(low.Run.ID); return pool == "refinery" }, "back on flagship once free")
 }
 
 func TestRunStartErrors(t *testing.T) {
@@ -622,7 +606,7 @@ func TestSelfdevDrill(t *testing.T) {
 func selfdevRoot(t *testing.T) *rpc.Client {
 	t.Helper()
 	t.Parallel()
-	root := controltest.NewRoot(t, fmt.Sprintf("pack: pack.cue\nprojects: {js: {}}\nagents: {fake: {command: %q}}\n", os.Args[0]))
+	root := newConfig().pack("pack.cue").selfAgent().root(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(root.Dir, "pack"), 0o700))
 	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pack: {
 	path: "pack", prefix: ""
@@ -649,7 +633,7 @@ func selfdevRoot(t *testing.T) *rpc.Client {
 	}
 }
 `)
-	return startAdmin(t, root)
+	return controltest.StartWith(t, root).Admin
 }
 
 // TestRunShowStepPRLinks: a PR opened after the run started is a run link

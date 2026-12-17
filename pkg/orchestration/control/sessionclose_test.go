@@ -21,15 +21,15 @@ import (
 // ends the session at once, hands the ticket back to its pool without a
 // failure, keeps the journal readable and lets a new session take the work.
 func TestSessionClose(t *testing.T) {
-	root, start := poolRoot(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
 	writeMarker(t, root, "block")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 	show := func(id string) rpc.ShowResult { return getTicket(t, admin, id) }
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "work", Pool: "dev"})
-	waitTurnStarted(t, root)
+	waitTurn(t, c)
 	sessID := show(task.ID).Ticket.Holder
 	require.NotEmpty(t, sessID)
 
@@ -40,7 +40,7 @@ func TestSessionClose(t *testing.T) {
 	assert.Equal(t, rpc.HeldTicket{ID: task.ID, Title: "work", Kind: domain.KindTask, Status: domain.StatusInProgress, Pool: "dev"}, dry.Held[0])
 	assert.Equal(t, domain.StatusOpen, show(sessID).Ticket.Status, "dry run leaves the session open")
 
-	sess := dial(t, filepath.Join(root.SessionDir(sessID), "cli.sock"))
+	sess := c.Dial(filepath.Join(root.SessionDir(sessID), "cli.sock"))
 	assert.ErrorIs(t, sess.Call(t.Context(), rpc.MethodSessionClose, rpc.SessionCloseParams{ID: sessID}, nil), rpc.ErrForbidden)
 	err := admin.Call(t.Context(), rpc.MethodSessionClose, rpc.SessionCloseParams{ID: sessID, Handoff: "nope"}, nil)
 	assert.ErrorIs(t, err, domain.ErrInvalid)
@@ -68,22 +68,8 @@ func TestSessionClose(t *testing.T) {
 
 	// The slot is free: a new session takes the handed-back ticket.
 	writeMarker(t, root, "go")
-	passEventually(t, root.Dir, func() bool { return show(task.ID).Ticket.Status == domain.StatusClosed }, "a new session finishes the ticket")
+	c.PassEventually(func() bool { return show(task.ID).Ticket.Status == domain.StatusClosed }, "a new session finishes the ticket")
 	assert.NotEqual(t, sessID, show(task.ID).Ticket.Holder)
-}
-
-// setPoolConfig rewrites the dev pool's model lines and reloads if asked.
-func setPoolConfig(t *testing.T, root config.Root, lines string) {
-	t.Helper()
-	path := root.Config()
-	b, err := os.ReadFile(path)
-	require.NoError(t, err)
-	s := string(b)
-	if i := strings.Index(s, "    # model\n"); i >= 0 {
-		s = s[:i]
-	}
-	s += "    # model\n" + lines
-	testutil.WriteText(t, path, s)
 }
 
 func configSets(t *testing.T, root config.Root) string {
@@ -96,12 +82,11 @@ func configSets(t *testing.T, root config.Root) string {
 // unadvertised id is skipped, a reload applies between turns and never
 // during one, and `session config` overrides and resets one session.
 func TestSessionConfig(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "model: m1\nconfig_options: {other_id: x}").root(t)
 	writeMarker(t, root, "configopts")
-	setPoolConfig(t, root, "    model: m1\n    config_options: {other_id: x}\n")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPoolReal(t, root)
+	admin := c.Admin
 	show := func(id string) domain.Ticket { return getTicket(t, admin, id).Ticket }
 	info := func() rpc.SessionInfo {
 		infos := listSessions(t, admin, rpc.SessionListParams{})
@@ -110,7 +95,7 @@ func TestSessionConfig(t *testing.T) {
 	}
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { return show(task.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	assert.Equal(t, "model=m1 busy=false\n", configSets(t, root), "set once before the turn; other_id skipped")
 	in := info()
 	assert.Equal(t, "m1", in.Model)
@@ -120,15 +105,15 @@ func TestSessionConfig(t *testing.T) {
 	// A reload during a turn waits for it to end.
 	writeMarker(t, root, "block")
 	busy := createTicket(t, admin, rpc.CreateParams{Title: "busy", Pool: "dev"})
-	waitTurnStarted(t, root)
-	setPoolConfig(t, root, "    model: m2\n    effort: high\n")
+	waitTurn(t, c)
+	newConfig().fakePool("dev", "model: m2\neffort: high").write(t, root)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.NotContains(t, configSets(t, root), "m2", "not applied mid-turn")
 	writeMarker(t, root, "go")
-	passEventually(t, root.Dir, func() bool { return show(busy.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { return show(busy.ID).Status == domain.StatusClosed }, "condition not met after supervisor passes")
 	// Model and effort are applied one after the other; wait for both.
-	passEventually(t, root.Dir, func() bool { in := info(); return in.Model == "m2" && in.Effort == "high" }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { in := info(); return in.Model == "m2" && in.Effort == "high" }, "condition not met after supervisor passes")
 	sets := configSets(t, root)
 	assert.Contains(t, sets, "model=m2 busy=false")
 	assert.Contains(t, sets, "reasoning_effort=high busy=false")
@@ -139,37 +124,36 @@ func TestSessionConfig(t *testing.T) {
 
 	// Override one session, then reset back to the pool's value.
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionConfig, rpc.SessionConfigParams{ID: sess, Options: map[string]string{"model": "openai-oauth:m3"}}, nil))
-	passEventually(t, root.Dir, func() bool { return info().Model == "openai-oauth:m3" }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { return info().Model == "openai-oauth:m3" }, "condition not met after supervisor passes")
 	assert.Equal(t, map[string]string{"model": "openai-oauth:m3"}, info().Override)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionConfig, rpc.SessionConfigParams{ID: sess, Reset: true}, nil))
-	passEventually(t, root.Dir, func() bool { return info().Model == "m2" }, "condition not met after supervisor passes")
+	c.PassEventually(func() bool { return info().Model == "m2" }, "condition not met after supervisor passes")
 	assert.Empty(t, info().Override)
 	assert.Equal(t, domain.StatusOpen, show(sess).Status)
 
 	assert.Error(t, admin.Call(t.Context(), rpc.MethodSessionConfig, rpc.SessionConfigParams{ID: sess}, nil), "options or reset required")
-	sc := dial(t, filepath.Join(root.SessionDir(sess), "cli.sock"))
+	sc := c.Dial(filepath.Join(root.SessionDir(sess), "cli.sock"))
 	assert.ErrorIs(t, sc.Call(t.Context(), rpc.MethodSessionConfig, rpc.SessionConfigParams{ID: sess, Reset: true}, nil), rpc.ErrForbidden)
 }
 
 // TestSessionConfigRejected: an option the agent refuses ends the session
 // config_failed before any turn runs.
 func TestSessionConfigRejected(t *testing.T) {
-	root, start := poolRoot(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "model: bad-route").root(t)
 	writeMarker(t, root, "configopts")
 	testutil.WriteText(t, filepath.Join(root.Dir, "configreject"), "bad-route")
-	setPoolConfig(t, root, "    model: bad-route\n")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 	// Finish the start-up tick before the ticket exists: under load it
 	// could otherwise spawn the session, and the pass below a second one
 	// once the first ended.
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 
 	createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 	// One pass spawns the session; the hourly tick never comes (#550).
 	// No more passes: one would spawn another session after this one ends.
-	pass(t, root.Dir, 1)
+	c.Pass(1)
 	var sess domain.Ticket
 	require.Eventually(t, func() bool {
 		all := listTickets(t, admin, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusClosed})
@@ -178,7 +162,7 @@ func TestSessionConfigRejected(t *testing.T) {
 		}
 		sess = all[0]
 		return true
-	}, dialWait, 50*time.Millisecond)
+	}, controltest.DialWait, 50*time.Millisecond)
 	assert.Equal(t, "config_failed", sess.Resolution)
 	// Count this session's sets only: under load another session may
 	// spawn after it ends and try again (JOB-45).
@@ -190,8 +174,8 @@ func TestSessionConfigRejected(t *testing.T) {
 
 func TestSessionNamesAndHistory(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
-	admin := startAdmin(t, root)
+	c := controltest.StartWith(t, newConfig().root(t))
+	admin := c.Admin
 	ctx := t.Context()
 	var a, b rpc.SessionNewResult
 	require.NoError(t, admin.Call(ctx, rpc.MethodSessionNew, rpc.SessionNewParams{Agent: "jcode", Pool: "dev", DisplayName: "fix ci"}, &a))
@@ -208,7 +192,7 @@ func TestSessionNamesAndHistory(t *testing.T) {
 		}
 		assert.Equal(t, map[string]string{a.Ticket.ID: "fix ci", b.Ticket.ID: "dev jcode"}, list(), "set at spawn; default is the session title")
 
-		sb := dial(t, b.Socket)
+		sb := c.Dial(b.Socket)
 		var info rpc.SessionInfo
 		require.NoError(t, sb.Call(ctx, rpc.MethodSessionRename, rpc.SessionRenameParams{Name: "  fix   ci "}, &info))
 		assert.Equal(t, "fix ci", info.DisplayName, "whitespace collapsed")
@@ -224,6 +208,7 @@ func TestSessionNamesAndHistory(t *testing.T) {
 		crashed := a.Ticket.ID
 		require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: crashed, Resolution: "crashed"}, nil))
 		require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: b.Ticket.ID, Resolution: "done"}, nil))
+		c.Clock.Advance(time.Millisecond)
 		newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 		ids := func(p rpc.SessionListParams) []string {
 			infos := listSessions(t, admin, p)
@@ -249,18 +234,18 @@ func TestSessionNamesAndHistory(t *testing.T) {
 // pair for each on the ticket. The rows do not move the ticket's revision,
 // and ticket.timeline lists the two turns on the working span.
 func TestTurnRows(t *testing.T) {
-	root, start := poolRoot(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
 	// The first turn blocks until "go", so the fake clock can move inside the
 	// claim: a claim with no length is not drawn.
 	writeMarker(t, root, "noclose")
 	writeMarker(t, root, "block")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	c := startPool(t, root)
+	admin := c.Admin
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "work", Pool: "dev"})
-	waitTurnStarted(t, root)
-	advance(t, root.Dir, time.Minute)
+	waitTurn(t, c)
+	c.Clock.Advance(time.Minute)
 	writeMarker(t, root, "go")
 	var got rpc.ShowResult
 	ends := func() int {
@@ -273,7 +258,7 @@ func TestTurnRows(t *testing.T) {
 		}
 		return n
 	}
-	passEventually(t, root.Dir, func() bool { return ends() >= 2 }, "two turns recorded")
+	c.PassEventually(func() bool { return ends() >= 2 }, "two turns recorded")
 
 	var ops []string
 	var claimRev int64

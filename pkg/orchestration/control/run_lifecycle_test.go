@@ -33,7 +33,8 @@ func failReview(t *testing.T, admin *rpc.Client, review string) {
 // first escalation closes superseded when the run is resumed, the second
 // when the run finishes (JOB-195).
 func TestDerivedEscalationsClose(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "78"}})
 	closeStep(t, admin, r.Steps[0].ID, "done")
 	review := r.Steps[1].ID
@@ -41,7 +42,7 @@ func TestDerivedEscalationsClose(t *testing.T) {
 	esc := escalations(t, admin, r.Run.ID)
 	require.Len(t, esc, 1)
 	assert.Equal(t, domain.StatusOpen, esc[0].Status, "open while the run needs a human")
-	pass(t, admin, 2)
+	c.Pass(2)
 	assert.Equal(t, domain.StatusOpen, getTicket(t, admin, esc[0].ID).Ticket.Status, "a sweep leaves the current round")
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: r.Run.ID}, nil))
@@ -64,7 +65,7 @@ func TestDerivedEscalationsClose(t *testing.T) {
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: r.Run.ID}, nil))
 	closeStep(t, admin, review, "done")
 	closeStep(t, admin, r.Steps[2].ID, "done")
-	pass(t, admin, 2)
+	c.Pass(2)
 	assert.Equal(t, "done", showRun(t, admin, r.Run.ID).Run.Resolution)
 	for _, e := range []string{esc[0].ID, second.ID} {
 		got := getTicket(t, admin, e)
@@ -78,7 +79,8 @@ func TestDerivedEscalationsClose(t *testing.T) {
 // while the run lives, and closes it with a comment when the run is
 // cancelled.
 func TestDerivedEscalationHeld(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	r := startRun(t, admin, rpc.RunStartParams{Workflow: "pr", Vars: map[string]string{"issue": "79"}})
 	closeStep(t, admin, r.Steps[0].ID, "done")
 	review := r.Steps[1].ID
@@ -88,7 +90,7 @@ func TestDerivedEscalationHeld(t *testing.T) {
 	claimAs(t, admin, esc[0].ID, "human-1")
 
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodRunResume, rpc.RunResumeParams{ID: r.Run.ID}, nil))
-	pass(t, admin, 2)
+	c.Pass(2)
 	got := getTicket(t, admin, esc[0].ID)
 	assert.Equal(t, domain.StatusInProgress, got.Ticket.Status, "held: not closed under its holder")
 	assert.Equal(t, "human-1", got.Ticket.Holder)
@@ -117,17 +119,18 @@ func TestDerivedEscalationHeld(t *testing.T) {
 // TestDerivedQuestionWithdrawn closes a question when the ticket it asks
 // about closes without an answer.
 func TestDerivedQuestionWithdrawn(t *testing.T) {
-	admin := runRoot(t)
+	c := runRootCtrl(t)
+	admin := c.Admin
 	task := createTicket(t, admin, rpc.CreateParams{Project: "js", Title: "work"})
 	var rep rpc.ReportResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReport, rpc.ReportParams{ID: task.ID, State: rpc.ReportWaiting, Note: "waiting", Question: "which key?"}, &rep))
 	require.NotNil(t, rep.Question)
 	q := rep.Question.ID
-	pass(t, admin, 2)
+	c.Pass(2)
 	assert.Equal(t, domain.StatusOpen, getTicket(t, admin, q).Ticket.Status, "open while its ticket is")
 
 	closeStep(t, admin, task.ID, "done")
-	pass(t, admin, 2)
+	c.Pass(2)
 	got := getTicket(t, admin, q)
 	assert.Equal(t, domain.StatusClosed, got.Ticket.Status)
 	assert.Equal(t, "withdrawn", got.Ticket.Resolution)
@@ -207,11 +210,10 @@ func TestRunGraph(t *testing.T) {
 // back to its pool instead of queueing behind Y, and a second, idle
 // session claims it.
 func TestWaitResumeBusySession(t *testing.T) {
-	root, start := poolRoot(t, "1m")
-	writePoolConfig(t, root, 2, "")
-	stop := start()
-	defer stop()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().fakePool("dev", "max_sessions: 2").root(t)
+	c := startPool(t, root)
+	admin := c.Admin
 	show := func(id string) rpc.ShowResult { return getTicket(t, admin, id) }
 	waiting := func(tk domain.Ticket) bool {
 		var f struct {
@@ -227,7 +229,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 	require.NoError(t, err)
 	testutil.WriteFile(t, filepath.Join(root.Dir, "park"), park, 0o600)
 	x := createTicket(t, admin, rpc.CreateParams{Title: "x", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		got := show(x.ID).Ticket
 		return got.Status == domain.StatusOpen && waiting(got)
 	}, "A parks X")
@@ -241,7 +243,7 @@ func TestWaitResumeBusySession(t *testing.T) {
 	// A claims Y and stays mid-turn on it.
 	writeMarker(t, root, "block")
 	y := createTicket(t, admin, rpc.CreateParams{Title: "y", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "started"))
 		got := show(y.ID).Ticket
 		return err == nil && got.Status == domain.StatusInProgress && got.Holder == a
@@ -254,13 +256,13 @@ func TestWaitResumeBusySession(t *testing.T) {
 	require.NotEmpty(t, got.Comments)
 	assert.Contains(t, got.Comments[len(got.Comments)-1].Body, "Session "+a+" is busy on "+y.ID)
 
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		got := show(x.ID).Ticket
 		return got.Status == domain.StatusInProgress && got.Holder != "" && got.Holder != a
 	}, "an idle session claims X while A is busy on Y")
 	assert.Equal(t, domain.StatusInProgress, show(y.ID).Ticket.Status, "A still on Y")
 
 	writeMarker(t, root, "go")
-	waitClosed(t, root, admin, x.ID)
-	waitClosed(t, root, admin, y.ID)
+	waitTicketClosed(t, c, x.ID)
+	waitTicketClosed(t, c, y.ID)
 }

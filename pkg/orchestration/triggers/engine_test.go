@@ -4,229 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	packpkg "github.com/gfx-labs/jobshop/pkg/pack"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
-	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite/sqlitetest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
-	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
-	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
-
-type timeoutRecord struct {
-	poller  string
-	timeout time.Duration
-	args    []any
-}
-
-type engineHost struct {
-	Host
-	t          *testing.T
-	st         store.Store
-	clk        *clock.Fake
-	cfg        *config.Config
-	background bool
-	wg         sync.WaitGroup
-	tickMu     sync.Mutex
-	metrics    *telemetry.Metrics
-
-	runCheck    func(ctx context.Context, cmd string) (CommandRun, error)
-	fire        func(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, key string, ev Event) (domain.Ticket, error)
-	linearFound func(ctx context.Context, cfg *config.Config, sig config.ScanSignal) ([]Finding, error)
-	linearBusy  func(ctx context.Context, key string) (bool, error)
-
-	mu       sync.Mutex
-	timeouts []timeoutRecord
-}
-
-func newEngineHarness(t *testing.T, cfg *config.Config) (*Engine, *engineHost) {
-	t.Helper()
-	st, clk := sqlitetest.Open(t)
-	if cfg == nil {
-		cfg = &config.Config{}
-	}
-	if cfg.DefaultProject == "" {
-		cfg.DefaultProject = "js"
-	}
-	if cfg.Projects == nil {
-		cfg.Projects = map[string]config.Project{"js": {}}
-	}
-	if cfg.Pools == nil {
-		cfg.Pools = map[string]config.Pool{
-			"dev":  {Project: "js"},
-			"plan": {Project: "js"},
-		}
-	}
-	h := &engineHost{t: t, st: st, clk: clk, cfg: cfg}
-	t.Cleanup(h.wg.Wait)
-	return New(h), h
-}
-
-func (h *engineHost) Config() *config.Config { return h.cfg }
-func (h *engineHost) Now() time.Time         { return h.clk.Now() }
-func (h *engineHost) Started() time.Time     { return sqlitetest.DefaultTime }
-func (h *engineHost) Log() *slog.Logger      { return testutil.DiscardLog() }
-func (h *engineHost) Store() store.Store     { return h.st }
-func (h *engineHost) Background() bool       { return h.background }
-func (h *engineHost) Context() context.Context {
-	return h.t.Context()
-}
-func (h *engineHost) Go(fn func())   { h.wg.Go(fn) }
-func (h *engineHost) Draining() bool { return false }
-
-func (h *engineHost) TriggerTook(ctx context.Context, name string, took time.Duration) {
-	if h.metrics != nil {
-		h.metrics.RecordTrigger(ctx, name, took)
-	}
-}
-
-func (h *engineHost) LockTick(context.Context, string, string) func() {
-	h.tickMu.Lock()
-	return h.tickMu.Unlock
-}
-
-func (h *engineHost) RootSpan(ctx context.Context, _ string, _ ...attribute.KeyValue) (context.Context, trace.Span) {
-	return ctx, trace.SpanFromContext(ctx)
-}
-
-func (h *engineHost) TimedOut(poller string, timeout time.Duration, args ...any) {
-	h.mu.Lock()
-	h.timeouts = append(h.timeouts, timeoutRecord{poller: poller, timeout: timeout, args: args})
-	h.mu.Unlock()
-}
-
-func (h *engineHost) RunCheck(ctx context.Context, cmd string) (CommandRun, error) {
-	if h.runCheck == nil {
-		return CommandRun{Exit: "code 1"}, nil
-	}
-	return h.runCheck(ctx, cmd)
-}
-
-func (h *engineHost) Fire(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, key string, ev Event) (domain.Ticket, error) {
-	if h.fire != nil {
-		return h.fire(ctx, cfg, name, tr, key, ev)
-	}
-	a, err := PlanEvent(cfg, name, tr, key, ev)
-	if err != nil {
-		return domain.Ticket{}, err
-	}
-	if a.Ticket.Project == "" {
-		a.Ticket.Project = "js"
-	}
-	return store.Create(ctx, h.st, "controller", a.Ticket)
-}
-
-func (h *engineHost) FireFinding(ctx context.Context, cfg *config.Config, name string, tr config.Trigger, s Finding) (domain.Ticket, bool, error) {
-	p, m, err := PlanFinding(cfg, name, tr, s, func(string, string) (string, error) { return "", nil })
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	if existing, err := store.OpenRun(ctx, h.st, p.Workflow, p.Key); err == nil {
-		return existing, true, nil
-	}
-	title := p.Title
-	if title == "" {
-		title = "Run " + p.Workflow + " " + p.Key
-	}
-	fields, err := json.Marshal(domain.RunFields{Workflow: p.Workflow, Key: p.Key, Vars: p.Vars, State: domain.RunRunning})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	meta, err := json.Marshal(map[string]any{Pack: m})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	run, err := store.Create(ctx, h.st, "controller", store.NewTicket{
-		Project: "js", Kind: domain.KindRun, Title: title, Fields: fields, Meta: meta,
-	})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	sf, err := json.Marshal(domain.StepFields{Run: run.ID, Step: "work", Index: 0})
-	if err != nil {
-		return domain.Ticket{}, false, err
-	}
-	_, err = store.Create(ctx, h.st, "controller", store.NewTicket{
-		Project: "js", Kind: domain.KindStep, Title: "Step " + s.Subject, Pool: "plan", ParentID: run.ID, Fields: sf,
-	})
-	return run, false, err
-}
-
-func (h *engineHost) QuarantinedPools(*config.Config) []Finding           { return nil }
-func (h *engineHost) JournalAt(string) time.Time                          { return time.Time{} }
-func (h *engineHost) WaitsOnQuestion(context.Context, domain.Ticket) bool { return false }
-
-func (h *engineHost) LinearIssues(ctx context.Context, cfg *config.Config, sig config.ScanSignal) ([]Finding, error) {
-	if h.linearFound == nil {
-		return nil, nil
-	}
-	return h.linearFound(ctx, cfg, sig)
-}
-
-func (h *engineHost) LinearIssueBusy(ctx context.Context, key string) (bool, error) {
-	if h.linearBusy == nil {
-		return false, nil
-	}
-	return h.linearBusy(ctx, key)
-}
-
-func (h *engineHost) triggerRuns(name string) []domain.Ticket {
-	h.t.Helper()
-	rs, err := h.st.List(h.t.Context(), store.Filter{
-		Kind: domain.KindRun, MetaPack: Pack, MetaKey: "name", MetaValue: name, Order: store.OrderNewest,
-	})
-	require.NoError(h.t, err)
-	return rs
-}
-
-func (h *engineHost) runKeys(name string) []string {
-	h.t.Helper()
-	var keys []string
-	for _, r := range h.triggerRuns(name) {
-		f, err := domain.DecodeFields[domain.RunFields](r)
-		require.NoError(h.t, err)
-		keys = append(keys, f.Key)
-	}
-	return keys
-}
-
-func (h *engineHost) closeRun(r domain.Ticket) {
-	h.t.Helper()
-	steps, err := store.Children(h.t.Context(), h.st, r.ID)
-	require.NoError(h.t, err)
-	for _, s := range steps {
-		if s.Status != domain.StatusClosed {
-			storetest.Close(h.t, h.st, s.ID, "done")
-		}
-	}
-	storetest.Close(h.t, h.st, r.ID, "done")
-}
-
-func (h *engineHost) markNeedsHuman(r domain.Ticket) {
-	h.t.Helper()
-	f, err := domain.DecodeFields[domain.RunFields](r)
-	require.NoError(h.t, err)
-	f.State = domain.RunNeedsHuman
-	raw, err := json.Marshal(f)
-	require.NoError(h.t, err)
-	_, err = h.st.Update(h.t.Context(), "controller", r.ID, store.Update{Fields: raw})
-	require.NoError(h.t, err)
-}
 
 func scanPrefixConfig() *config.Config {
 	return &config.Config{
@@ -250,7 +43,7 @@ func scanPrefixConfig() *config.Config {
 // cooldown and max_runs apply to them.
 func TestScanKeyPrefix(t *testing.T) {
 	t.Parallel()
-	eng, h := newEngineHarness(t, scanPrefixConfig())
+	eng, h := newTestHarness(t, scanPrefixConfig())
 	ctx := t.Context()
 	h.runCheck = func(_ context.Context, cmd string) (CommandRun, error) {
 		if cmd == "reviews" {
@@ -298,7 +91,7 @@ func TestScanKeyPrefix(t *testing.T) {
 // signal and subject, so a prefixed trigger and a default one share it.
 func TestScanKeyPrefixHold(t *testing.T) {
 	t.Parallel()
-	eng, h := newEngineHarness(t, scanPrefixConfig())
+	eng, h := newTestHarness(t, scanPrefixConfig())
 	ctx := t.Context()
 	h.runCheck = func(_ context.Context, cmd string) (CommandRun, error) {
 		switch cmd {
@@ -369,7 +162,7 @@ func dispatchEvent(ctx context.Context, eng *Engine, cfg *config.Config, items .
 // again, and the poll alone still fires a new one.
 func TestScanTriggerOn(t *testing.T) {
 	t.Parallel()
-	eng, h := newEngineHarness(t, scanEventConfig())
+	eng, h := newTestHarness(t, scanEventConfig())
 	ctx := t.Context()
 	reviews := []string{"5@abc review requested", "7@def review requested"}
 	var seen []string
@@ -419,7 +212,7 @@ func TestScanTriggerOn(t *testing.T) {
 // and its check is not woken by events.
 func TestScanTriggerNoOn(t *testing.T) {
 	t.Parallel()
-	eng, h := newEngineHarness(t, scanEventConfig())
+	eng, h := newTestHarness(t, scanEventConfig())
 	ctx := t.Context()
 	plainChecks := 0
 	h.runCheck = func(_ context.Context, cmd string) (CommandRun, error) {
@@ -451,7 +244,7 @@ func TestTriggerDurationMetric(t *testing.T) {
 			"quick":    {When: config.TriggerWhen{Check: "fast"}, Ticket: &config.TriggerTicket{Title: "q", Pool: "dev"}},
 		},
 	}
-	eng, h := newEngineHarness(t, cfg)
+	eng, h := newTestHarness(t, cfg)
 	metrics, err := telemetry.NewMetrics()
 	require.NoError(t, err)
 	h.metrics = metrics
@@ -483,7 +276,7 @@ func TestOffTickTimeout(t *testing.T) {
 		Ticket: &config.TriggerTicket{Title: "never", Pool: "dev"},
 	}
 	cfg := &config.Config{Triggers: map[string]config.Trigger{"slow-check": tr}}
-	eng, h := newEngineHarness(t, cfg)
+	eng, h := newTestHarness(t, cfg)
 	h.background = true
 	h.runCheck = func(ctx context.Context, _ string) (CommandRun, error) {
 		<-ctx.Done()
@@ -536,7 +329,7 @@ func scanFireConfig(maxOpen int) *config.Config {
 // cooldown, max_runs and List Why.
 func TestScanFire(t *testing.T) {
 	t.Parallel()
-	eng, h := newEngineHarness(t, scanFireConfig(0))
+	eng, h := newTestHarness(t, scanFireConfig(0))
 	ctx := t.Context()
 	h.runCheck = func(context.Context, string) (CommandRun, error) {
 		return CommandRun{Stdout: "issue-7 no run\n"}, nil
@@ -598,7 +391,7 @@ func TestScanMaxOpen(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			eng, h := newEngineHarness(t, scanFireConfig(tc.maxOpen))
+			eng, h := newTestHarness(t, scanFireConfig(tc.maxOpen))
 			ctx := t.Context()
 			require.Equal(t, tc.want, h.cfg.Triggers["scan"].ScanMaxOpen())
 			h.runCheck = func(context.Context, string) (CommandRun, error) {
@@ -648,7 +441,7 @@ func scanCheckRuns(t *testing.T, st store.Store) []domain.Ticket {
 // (#704).
 func TestScanNoCascade(t *testing.T) {
 	t.Parallel()
-	eng, h := newEngineHarness(t, scanCascadeConfig())
+	eng, h := newTestHarness(t, scanCascadeConfig())
 	ctx := t.Context()
 
 	work := storetest.CreateRun(t, h.st, "work", "w1", nil)
@@ -678,7 +471,7 @@ func TestScanOwnInstance(t *testing.T) {
 		{Path: "a", Workflows: []string{"check-a"}},
 		{Path: "b", Workflows: []string{"check-b", "work"}},
 	}
-	eng, h := newEngineHarness(t, cfg)
+	eng, h := newTestHarness(t, cfg)
 	ctx := t.Context()
 
 	work := storetest.CreateRun(t, h.st, "work", "w1", nil)
@@ -712,7 +505,7 @@ func TestScanLinearIssueBusyRecheck(t *testing.T) {
 			},
 		},
 	}
-	eng, h := newEngineHarness(t, cfg)
+	eng, h := newTestHarness(t, cfg)
 	h.linearFound = func(context.Context, *config.Config, config.ScanSignal) ([]Finding, error) {
 		return []Finding{
 			{Signal: config.SignalLinearIssueNoRun, Subject: "ENG-1", Detail: "busy now"},

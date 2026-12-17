@@ -1,35 +1,19 @@
 package control_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// startAdmin keeps the real clock for tests that exercise wall-time filters.
-func startAdmin(t *testing.T, root config.Root) *rpc.Client {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- control.Run(ctx, root, control.Options{Tick: time.Hour}) }()
-	t.Cleanup(func() {
-		cancel()
-		require.NoError(t, <-done)
-	})
-	return dial(t, root.AdminSocket())
-}
 
 func createTicket(t *testing.T, client *rpc.Client, p rpc.CreateParams) domain.Ticket {
 	t.Helper()
@@ -82,13 +66,12 @@ func poolStatus(t *testing.T, client *rpc.Client) rpc.PoolStatusResult {
 // only act as itself, and closing the session frees its claims.
 func TestSessionScope(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
-	admin := startAdmin(t, root)
+	c := controltest.StartWith(t, newConfig().root(t))
 	ctx := t.Context()
-	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
+	task := createTicket(t, c.Admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	sess := newSession(t, c.Admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
 
-	s := dial(t, sess.Socket)
+	s := c.Dial(sess.Socket)
 	err := s.Call(ctx, rpc.MethodClaim, rpc.ClaimParams{Holder: "someone-else"}, nil)
 	assert.ErrorIs(t, err, rpc.ErrForbidden)
 	err = s.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "x", Holder: sess.Ticket.ID}, nil)
@@ -104,29 +87,11 @@ func TestSessionScope(t *testing.T) {
 	follow := createTicket(t, s, rpc.CreateParams{Title: "follow-up"})
 	assert.Equal(t, "dev", follow.Pool, "a session's task with no pool goes to its own pool")
 
-	require.NoError(t, admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: sess.Ticket.ID}, nil))
-	got := getTicket(t, admin, task.ID).Ticket
+	require.NoError(t, c.Admin.Call(ctx, rpc.MethodTicketClose, rpc.CloseParams{ID: sess.Ticket.ID}, nil))
+	got := getTicket(t, c.Admin, task.ID).Ticket
 	assert.Equal(t, domain.StatusOpen, got.Status, "closing a session releases its claims")
 	_, err = os.Stat(sess.Socket)
 	assert.ErrorIs(t, err, os.ErrNotExist, "session socket is removed")
-}
-
-// dialWait bounds dial and the other Eventually waits in these tests only
-// on failure: they return as soon as the condition holds. With ~40 parallel
-// controllers under -race -count=5, startup (migrate, config and pack load)
-// and trigger passes took over 5s (#365).
-const dialWait = 2 * time.Minute
-
-func dial(t *testing.T, path string) *rpc.Client {
-	t.Helper()
-	var c *rpc.Client
-	require.Eventually(t, func() bool {
-		var err error
-		c, err = rpc.Dial(t.Context(), path)
-		return err == nil
-	}, dialWait, 10*time.Millisecond)
-	t.Cleanup(func() { _ = c.Close() })
-	return c
 }
 
 // Session lists have no cursor, so old history must not hide newer chats.
@@ -160,13 +125,12 @@ func TestSessionListBeyondDefaultPage(t *testing.T) {
 // TestMetaPacks checks that meta keys must be built-in or listed packs.
 func TestMetaPacks(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\nmeta_packs: [gx]\n")
-	admin := startAdmin(t, root)
+	c := controltest.StartWith(t, newConfig().with("meta_packs: [gx]").root(t))
 	ctx := t.Context()
-	tk := createTicket(t, admin, rpc.CreateParams{Title: "a", Meta: []byte(`{"github":{"n":1},"gx":{}}`)})
-	err := admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Meta: []byte(`{"gihtub":{}}`)}, nil)
+	tk := createTicket(t, c.Admin, rpc.CreateParams{Title: "a", Meta: []byte(`{"github":{"n":1},"gx":{}}`)})
+	err := c.Admin.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "b", Meta: []byte(`{"gihtub":{}}`)}, nil)
 	require.ErrorContains(t, err, "unknown pack")
-	err = admin.Call(ctx, rpc.MethodTicketUpdate, rpc.UpdateParams{ID: tk.ID, Meta: []byte(`{"nope":{}}`)}, nil)
+	err = c.Admin.Call(ctx, rpc.MethodTicketUpdate, rpc.UpdateParams{ID: tk.ID, Meta: []byte(`{"nope":{}}`)}, nil)
 	require.ErrorContains(t, err, "unknown pack")
 }
 
@@ -174,28 +138,27 @@ func TestMetaPacks(t *testing.T) {
 // and history records it; a session socket cannot.
 func TestMetaActor(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
-	admin := startAdmin(t, root)
+	c := controltest.StartWith(t, newConfig().root(t))
 	ctx := t.Context()
 	actx := rpc.WithActor(ctx, "desk:alice")
 	var task domain.Ticket
-	require.NoError(t, admin.Call(actx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
+	require.NoError(t, c.Admin.Call(actx, rpc.MethodTicketCreate, rpc.CreateParams{Title: "t", Pool: "dev"}, &task))
 	assert.Equal(t, "desk:alice", task.CreatedBy)
-	require.NoError(t, admin.Call(actx, rpc.MethodCommentAdd, rpc.CommentParams{ID: task.ID, Body: "hi"}, nil))
-	plain := createTicket(t, admin, rpc.CreateParams{Title: "u", Pool: "dev"})
+	require.NoError(t, c.Admin.Call(actx, rpc.MethodCommentAdd, rpc.CommentParams{ID: task.ID, Body: "hi"}, nil))
+	plain := createTicket(t, c.Admin, rpc.CreateParams{Title: "u", Pool: "dev"})
 	assert.Equal(t, "admin", plain.CreatedBy, "no actor: unchanged")
 
-	show := getTicket(t, admin, task.ID)
+	show := getTicket(t, c.Admin, task.ID)
 	require.NotEmpty(t, show.History)
 	assert.Equal(t, "desk:alice", show.History[0].Actor)
 	require.Len(t, show.Comments, 1)
 	assert.Equal(t, "desk:alice", show.Comments[0].Author)
 
-	err := admin.Call(rpc.WithActor(ctx, "bad\x00name"), rpc.MethodWhoami, struct{}{}, nil)
+	err := c.Admin.Call(rpc.WithActor(ctx, "bad\x00name"), rpc.MethodWhoami, struct{}{}, nil)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 
-	sess := newSession(t, admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
-	s := dial(t, sess.Socket)
+	sess := newSession(t, c.Admin, rpc.SessionNewParams{Agent: "jcode", Pool: "dev"})
+	s := c.Dial(sess.Socket)
 	err = s.Call(rpc.WithActor(ctx, "desk:alice"), rpc.MethodWhoami, struct{}{}, nil)
 	require.ErrorIs(t, err, rpc.ErrForbidden, "a session socket cannot set the actor")
 	var who rpc.Whoami
@@ -237,8 +200,8 @@ func TestTicketListFilters(t *testing.T) {
 // clears (#577). A later report opens a new one.
 func TestTicketUpsert(t *testing.T) {
 	t.Parallel()
-	root := controltest.NewRoot(t, "projects:\n  js: {}\n")
-	admin := startAdmin(t, root)
+	c := controltest.StartWith(t, newConfig().root(t))
+	admin := c.Admin
 	ctx := t.Context()
 
 	up := func(p rpc.UpsertParams) rpc.UpsertResult {

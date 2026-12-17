@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -167,32 +166,20 @@ func writeOps(out io.Writer, indent string, ops map[string]opStat, ticks int) {
 	}
 }
 
-type profileHost struct {
-	Host
-	root config.Root
-	st   store.Store
-	now  func() time.Time
-}
-
-func (h *profileHost) Store() store.Store                                  { return h.st }
-func (h *profileHost) Now() time.Time                                      { return h.now() }
-func (h *profileHost) Log() *slog.Logger                                   { return testutil.DiscardLog() }
-func (h *profileHost) Background() bool                                    { return false }
-func (h *profileHost) QuarantinedPools(*config.Config) []Finding           { return nil }
-func (h *profileHost) WaitsOnQuestion(context.Context, domain.Ticket) bool { return false }
-
-func (h *profileHost) JournalAt(session string) time.Time {
-	if fi, err := os.Stat(filepath.Join(h.root.SessionDir(session), "journal.ndjson")); err == nil {
-		return fi.ModTime()
-	}
-	return time.Time{}
-}
-
 func profileScanEval(t *testing.T, root config.Root, cfg *config.Config, st store.Store, now func() time.Time, ticks int, out io.Writer) {
 	t.Helper()
 	ctx := t.Context()
 	cs := &countStore{Store: st}
-	eng := New(&profileHost{root: root, st: cs, now: now})
+	eng := New(&stubHost{
+		st:  cs,
+		now: now,
+		journalAtFn: func(session string) time.Time {
+			if fi, err := os.Stat(filepath.Join(root.SessionDir(session), "journal.ndjson")); err == nil {
+				return fi.ModTime()
+			}
+			return time.Time{}
+		},
+	})
 
 	names := make([]string, 0, len(cfg.Triggers))
 	for name, tr := range cfg.Triggers {
@@ -299,11 +286,8 @@ func TestScanEvalProfileFixture(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	st, clk := sqlitetest.OpenDir(t, dir)
-	cfg := &config.Config{
-		DefaultProject: "js",
-		Projects:       map[string]config.Project{"js": {}},
-		Pools:          map[string]config.Pool{"dev": {Project: "js"}, "plan": {Project: "js"}},
-		Workflows:      map[string]config.Workflow{"triage": {}},
+	cfg := defaultTestConfig(&config.Config{
+		Workflows: map[string]config.Workflow{"triage": {}},
 		Triggers: map[string]config.Trigger{
 			"scan": {
 				Run: &config.TriggerRun{Workflow: "triage"},
@@ -318,7 +302,7 @@ func TestScanEvalProfileFixture(t *testing.T) {
 				}},
 			},
 		},
-	}
+	})
 	for range 3 {
 		storetest.CreateTicket(t, st, store.NewTicket{Title: "x", Pool: "dev"})
 	}

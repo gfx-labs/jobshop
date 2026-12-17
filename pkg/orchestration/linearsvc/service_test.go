@@ -1,6 +1,7 @@
 package linearsvc_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,15 +180,19 @@ func (h *linearHost) Keys(project string) linear.KeyStore {
 	return testKeyStore{st: h.st, project: project}
 }
 
+func defaultLinearConfig() *config.Config {
+	return &config.Config{
+		Identities: map[string]config.Identity{"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}}},
+	}
+}
+
 func newAskHarness(t *testing.T) (*linearsvc.Service, *linearHost, *askServer) {
 	t.Helper()
 	st, clk := sqlitetest.Open(t)
 	ask := &askServer{now: clk.Now}
 	srv := ask.serve(t)
-	cfg := &config.Config{
-		Identities: map[string]config.Identity{"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}}},
-		Linear:     config.Linear{AskOnIssue: true},
-	}
+	cfg := defaultLinearConfig()
+	cfg.Linear.AskOnIssue = true
 	cl := linear.New(srv.URL, apicall.Static("lin_api_x"))
 	h := &linearHost{cfg: cfg, st: st, clk: clk, client: cl}
 	return linearsvc.New(h), h, ask
@@ -293,14 +298,29 @@ func linearContextReply(body []byte) string {
 		`,"state":{"name":"Todo","type":"unstarted"},"team":{"key":"ENG"},"labels":{"nodes":[]},"children":{"nodes":[]},"relations":{"nodes":[]},"inverseRelations":{"nodes":[` + inv + `]},"comments":{"nodes":[]}}}}`
 }
 
-// TestLinearIntake (#287): Signal authenticates to Linear, filters by state,
-// label, skip_label and open runs, caches reads for the poll interval and
-// re-reads once the interval passes.
-func TestLinearIntake(t *testing.T) {
-	t.Parallel()
+type gqlIssue struct {
+	ID, Title, State, StateType, Label, UpdatedAt string
+}
+
+// serveLinearIntake serves GraphQL issues and issue-context queries for intake
+// tests, returning the server and an atomic count of list reads.
+func serveLinearIntake(t *testing.T, issues []gqlIssue, authToken string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	nodes := make([]map[string]any, len(issues))
+	for i, is := range issues {
+		nodes[i] = map[string]any{
+			"identifier": is.ID,
+			"title":      cmp.Or(is.Title, "t"),
+			"url":        "u",
+			"updatedAt":  cmp.Or(is.UpdatedAt, "2026-11-01T00:00:00Z"),
+			"state":      map[string]any{"id": "s", "name": cmp.Or(is.State, "Todo"), "type": cmp.Or(is.StateType, "unstarted")},
+			"assignee":   nil,
+			"labels":     map[string]any{"nodes": []map[string]any{{"name": cmp.Or(is.Label, "agent")}}},
+		}
+	}
 	var reads atomic.Int32
-	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "lin_api_test" {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if authToken != "" && r.Header.Get("Authorization") != authToken {
 			_, _ = w.Write([]byte(`{"errors":[{"message":"Authentication required"}]}`))
 			return
 		}
@@ -310,24 +330,35 @@ func TestLinearIntake(t *testing.T) {
 			return
 		}
 		reads.Add(1)
-		issue := func(id, state, typ, label string) string {
-			return `{"identifier":"` + id + `","title":"t ` + id + `","url":"u","updatedAt":"2026-11-01T00:00:00Z","state":{"id":"s","name":"` + state + `","type":"` + typ + `"},"assignee":null,"labels":{"nodes":[{"name":"` + label + `"}]}}`
-		}
-		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[` +
-			issue("ENG-1", "Todo", "unstarted", "agent") + `,` +
-			issue("ENG-2", "Todo", "unstarted", "Needs-Human") + `,` +
-			issue("ENG-3", "In Review", "started", "agent") + `,` +
-			issue("ENG-4", "Backlog", "backlog", "agent") + `,` +
-			issue("ENG-5", "Todo", "unstarted", "other") + `,` +
-			issue("ENG-6", "Todo", "completed", "agent") +
-			`],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"issues": map[string]any{
+					"nodes":    nodes,
+					"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil},
+				},
+			},
+		})
 	}))
-	t.Cleanup(gql.Close)
+	t.Cleanup(srv.Close)
+	return srv, &reads
+}
+
+// TestLinearIntake (#287): Signal authenticates to Linear, filters by state,
+// label, skip_label and open runs, caches reads for the poll interval and
+// re-reads once the interval passes.
+func TestLinearIntake(t *testing.T) {
+	t.Parallel()
+	gql, reads := serveLinearIntake(t, []gqlIssue{
+		{ID: "ENG-1", Title: "t ENG-1"},
+		{ID: "ENG-2", Title: "t ENG-2", Label: "Needs-Human"},
+		{ID: "ENG-3", Title: "t ENG-3", State: "In Review", StateType: "started"},
+		{ID: "ENG-4", Title: "t ENG-4", State: "Backlog", StateType: "backlog"},
+		{ID: "ENG-5", Title: "t ENG-5", Label: "other"},
+		{ID: "ENG-6", Title: "t ENG-6", StateType: "completed"},
+	}, "lin_api_test")
 
 	st, clk := sqlitetest.Open(t)
-	cfg := &config.Config{
-		Identities: map[string]config.Identity{"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}}},
-	}
+	cfg := defaultLinearConfig()
 	svc := linearsvc.New(&linearHost{cfg: cfg, st: st, clk: clk, client: linear.New(gql.URL, apicall.Static("lin_api_test"))})
 	ctx := t.Context()
 
@@ -375,25 +406,11 @@ func TestLinearIntake(t *testing.T) {
 // does not block.
 func TestLinearIntakeBlocked(t *testing.T) {
 	t.Parallel()
-	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), "issue(id:") {
-			_, _ = w.Write([]byte(linearContextReply(b)))
-			return
-		}
-		issue := func(id string) string {
-			return `{"identifier":"` + id + `","title":"t","url":"u","updatedAt":"2026-11-01T00:00:00Z","state":{"id":"s","name":"Todo","type":"unstarted"},"assignee":null,"labels":{"nodes":[{"name":"agent"}]}}`
-		}
-		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[` + issue("ENG-7") + `,` + issue("ENG-8") + `,` + issue("ENG-9") +
-			`],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
-	}))
-	t.Cleanup(gql.Close)
+	gql, _ := serveLinearIntake(t, []gqlIssue{{ID: "ENG-7"}, {ID: "ENG-8"}, {ID: "ENG-9"}}, "")
 
 	st, clk := sqlitetest.Open(t)
-	cfg := &config.Config{
-		Identities: map[string]config.Identity{"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}}},
-		Workflows:  map[string]config.Workflow{"pr-work": {Tracker: config.TrackerLinear, Repo: "acme/app"}},
-	}
+	cfg := defaultLinearConfig()
+	cfg.Workflows = map[string]config.Workflow{"pr-work": {Tracker: config.TrackerLinear, Repo: "acme/app"}}
 	var asked []string
 	h := &linearHost{
 		cfg: cfg, st: st, clk: clk, client: linear.New(gql.URL, apicall.Static("lin_api_test")),
@@ -417,27 +434,12 @@ func TestLinearIntakeBlocked(t *testing.T) {
 func TestLinearIntakeGrace(t *testing.T) {
 	t.Parallel()
 	st, clk := sqlitetest.Open(t)
-	oldAt := clk.Now().Add(-10 * time.Minute).Format(time.RFC3339)
-	recentAt := clk.Now().Add(-2 * time.Minute).Format(time.RFC3339)
-	gql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), "issue(id:") {
-			_, _ = w.Write([]byte(linearContextReply(b)))
-			return
-		}
-		issue := func(id, updated string) string {
-			return `{"identifier":"` + id + `","title":"t","url":"u","updatedAt":"` + updated + `","state":{"id":"s","name":"Todo","type":"unstarted"},"assignee":null,"labels":{"nodes":[{"name":"agent"}]}}`
-		}
-		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[` +
-			issue("ENG-1", oldAt) + `,` +
-			issue("ENG-2", recentAt) +
-			`],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}`))
-	}))
-	t.Cleanup(gql.Close)
+	gql, _ := serveLinearIntake(t, []gqlIssue{
+		{ID: "ENG-1", UpdatedAt: clk.Now().Add(-10 * time.Minute).Format(time.RFC3339)},
+		{ID: "ENG-2", UpdatedAt: clk.Now().Add(-2 * time.Minute).Format(time.RFC3339)},
+	}, "")
 
-	cfg := &config.Config{
-		Identities: map[string]config.Identity{"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}}},
-	}
+	cfg := defaultLinearConfig()
 	svc := linearsvc.New(&linearHost{cfg: cfg, st: st, clk: clk, client: linear.New(gql.URL, apicall.Static("lin_api_test"))})
 	sig := config.ScanSignal{Signal: config.SignalLinearIssueNoRun, Team: "ENG", States: "Todo", Labels: "agent", Poll: "5m", Grace: "5m"}
 	ctx := t.Context()

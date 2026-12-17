@@ -2,7 +2,6 @@ package control
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -24,78 +23,16 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
-// gateLinear serves ENG-5 for GetContext and IssueTitle with a configurable
-// blocker and labels.
-type gateLinear struct {
-	mu      sync.Mutex
-	blocker bool
-	labels  []string
-	reads   int
-	titles  int
-}
-
-func (f *gateLinear) serve(t *testing.T) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		var q struct {
-			Query string `json:"query"`
-		}
-		require.NoError(t, json.Unmarshal(b, &q))
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if strings.Contains(q.Query, "IssueTitle") {
-			f.titles++
-			_, _ = io.WriteString(w, `{"data":{"issue":{"title":"Fix login"}}}`)
-			return
-		}
-		f.reads++
-		var inv []any
-		if f.blocker {
-			inv = append(inv, map[string]any{"type": "blocks", "issue": map[string]any{"identifier": "ENG-4", "title": "first", "state": map[string]any{"name": "Todo", "type": "unstarted"}}})
-		}
-		var ls []any
-		for _, l := range f.labels {
-			ls = append(ls, map[string]any{"name": l})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"issue": map[string]any{
-			"id": "iss-5", "identifier": "ENG-5", "title": "Fix login", "description": "d",
-			"state":            map[string]any{"id": "s", "name": "Todo", "type": "unstarted"},
-			"team":             map[string]any{"id": "t", "key": "ENG"},
-			"labels":           map[string]any{"nodes": ls},
-			"children":         map[string]any{"nodes": []any{}},
-			"relations":        map[string]any{"nodes": []any{}},
-			"inverseRelations": map[string]any{"nodes": inv},
-			"comments":         map[string]any{"nodes": []any{}},
-		}}})
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func (f *gateLinear) set(blocker bool, labels ...string) {
-	f.mu.Lock()
-	f.blocker, f.labels = blocker, labels
-	f.mu.Unlock()
-}
-
-func (f *gateLinear) counts() (reads, titles int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.reads, f.titles
-}
-
-func linearRunController(t *testing.T) (*Controller, *gateLinear) {
+func linearRunController(t *testing.T) (*Controller, *fakeLinear) {
 	t.Helper()
 	c, _, _ := scanController(t)
-	fl := &gateLinear{}
-	srv := fl.serve(t)
+	fl := newFakeLinear(t, fakeLinearIssue{ID: "iss-5", Identifier: "ENG-5", Title: "Fix login", Description: "d"})
 	cfg := &config.Config{
 		DefaultProject: "js",
 		Projects:       map[string]config.Project{"js": {}},
 		Pools:          map[string]config.Pool{"dev": {Project: "js"}},
 		Identities: map[string]config.Identity{
-			"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}, APIURL: srv.URL},
+			"lin": {Kind: config.IdentityLinear, Workspace: "acme", Teams: []string{"ENG"}, APIURL: fl.URL},
 		},
 		Workflows: map[string]config.Workflow{"lw": {
 			Vars: []string{"issue"}, Issue: "issue", Repo: "acme/app", Tracker: config.TrackerLinear, LinearWorkspace: "acme",
@@ -106,7 +43,7 @@ func linearRunController(t *testing.T) (*Controller, *gateLinear) {
 		}}}},
 	}
 	installConfig(t, c, cfg)
-	c.clients.linear = map[string]*linear.Client{"lin": linear.New(srv.URL, apicall.Static("lin_api_x"))}
+	c.clients.linear = map[string]*linear.Client{"lin": linear.New(fl.URL, apicall.Static("lin_api_x"))}
 	return c, fl
 }
 
@@ -134,36 +71,39 @@ func TestRunStartEligibleGate(t *testing.T) {
 		return res.(rpc.RunResult), nil
 	}
 
-	fl.set(true)
+	eng4 := fakeLinearBlocker{Identifier: "ENG-4", Title: "first", State: "Todo"}
+	fl.setBlocker("ENG-5", eng4)
 	_, err := start(false)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	assert.Contains(t, err.Error(), "blocked by ENG-4")
 	assert.Contains(t, err.Error(), "--force")
 	assert.Zero(t, runCount(t, c))
 
-	fl.set(false, "tracking")
+	fl.setBlocker("ENG-5")
+	fl.setLabels("ENG-5", "tracking")
 	_, err = start(false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "label tracking is skipped")
 	assert.Zero(t, runCount(t, c))
 
-	fl.set(true)
+	fl.setBlocker("ENG-5", eng4)
+	fl.setLabels("ENG-5")
 	first, err := start(true)
 	require.NoError(t, err)
 	assert.False(t, first.Existing)
 	assert.Equal(t, 1, runCount(t, c))
 
-	reads, titles := fl.counts()
+	reads, titles, _, _ := fl.counts()
 	again, err := start(false)
 	require.NoError(t, err, "key reuse returns the open run")
 	assert.True(t, again.Existing)
 	assert.Equal(t, first.Run.ID, again.Run.ID)
-	readsAfter, titlesAfter := fl.counts()
+	readsAfter, titlesAfter, _, _ := fl.counts()
 	assert.Equal(t, reads, readsAfter, "key reuse does not read Linear")
 	assert.Equal(t, titles, titlesAfter, "key reuse does not re-read the title")
 
 	// Eligible: starts without --force.
-	fl.set(false)
+	fl.setBlocker("ENG-5")
 	_, err = c.runCancel(ctx, admin, rpc.RunCancelParams{ID: first.Run.ID})
 	require.NoError(t, err)
 	third, err := start(false)
@@ -187,7 +127,7 @@ func TestRunTitleLinear(t *testing.T) {
 	first := res.(rpc.RunResult)
 	assert.False(t, first.Existing)
 	assert.Equal(t, 1, runCount(t, c))
-	reads, titles := fl.counts()
+	reads, titles, _, _ := fl.counts()
 	assert.Zero(t, reads)
 	assert.Equal(t, 1, titles, "the run title is read")
 	assert.Equal(t, "Fix login", first.Run.Title, "the run is titled with the issue's title")
@@ -198,7 +138,7 @@ func TestRunTitleLinear(t *testing.T) {
 	again := res.(rpc.RunResult)
 	assert.True(t, again.Existing)
 	assert.Equal(t, first.Run.ID, again.Run.ID)
-	_, titlesAfter := fl.counts()
+	_, titlesAfter, _, _ := fl.counts()
 	assert.Equal(t, 1, titlesAfter, "a repeated start returns the open run and reads nothing")
 }
 

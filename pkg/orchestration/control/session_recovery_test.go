@@ -20,7 +20,6 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/control"
-	"github.com/gfx-labs/jobshop/pkg/orchestration/control/controltest"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -30,51 +29,49 @@ import (
 // agent survive, the new controller adopts them, and the turn's result
 // still closes the ticket.
 func TestControllerRestart(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
 	writeMarker(t, root, "block")
-	stop := start()
+	c := startPoolReal(t, root)
 
-	admin := dial(t, root.AdminSocket())
-	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	waitTurnStarted(t, root)
+	task := createTicket(t, c.Admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	waitTurn(t, c)
 
-	sessions := sessionTickets(t, admin)
+	sessions := sessionTickets(t, c.Admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	pid := hostPidOf(t, sdir)
 	require.NotZero(t, pid)
 
-	stop()
+	c.Stop()
 	require.True(t, hostRunning(sdir), "host outlives the controller")
-	stop = start()
-	defer stop()
+	c = c.Restart()
 	// The agent's JOBSHOP_SOCKET is served again by the new controller
 	// (#325), so it can still comment, close or release.
-	cli := dial(t, filepath.Join(sdir, "cli.sock"))
+	cli := c.Dial(filepath.Join(sdir, "cli.sock"))
 	assert.Equal(t, task.ID, ticketOf(t, cli, task.ID).ID)
 	writeMarker(t, root, "go")
 
-	admin = dial(t, root.AdminSocket())
-	waitClosed(t, root, admin, task.ID)
+	waitTicketClosed(t, c, task.ID)
 	assert.Equal(t, pid, hostPidOf(t, sdir), "same host adopted")
-	assert.Equal(t, domain.StatusOpen, ticketOf(t, admin, sessions[0].ID).Status)
+	assert.Equal(t, domain.StatusOpen, ticketOf(t, c.Admin, sessions[0].ID).Status)
 }
 
 // TestEnvRefresh adopts an idle host whose spec env no longer matches what
 // the controller would write: it is respawned and the session stays open.
 func TestEnvRefresh(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
-	stop := start()
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
+	c := startPoolReal(t, root)
 
-	admin := dial(t, root.AdminSocket())
-	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	waitClosed(t, root, admin, task.ID)
-	sessions := sessionTickets(t, admin)
+	task := createTicket(t, c.Admin, rpc.CreateParams{Title: "t", Pool: "dev"})
+	waitTicketClosed(t, c, task.ID)
+	sessions := sessionTickets(t, c.Admin)
 	require.Len(t, sessions, 1)
 	sdir := root.SessionDir(sessions[0].ID)
 	pid := hostPidOf(t, sdir)
 	require.NotZero(t, pid)
-	stop()
+	c.Stop()
 
 	// Pretend the host was spawned by an older deploy with another env.
 	spec, err := session.Read(sdir)
@@ -83,13 +80,11 @@ func TestEnvRefresh(t *testing.T) {
 	spec.EnvHash = "old"
 	require.NoError(t, session.Write(sdir, spec))
 
-	stop = start()
-	defer stop()
 	// The respawned agent's tool shell keeps the session env (#780).
 	writeMarker(t, root, "shellenv")
-	admin = dial(t, root.AdminSocket())
-	waitHostRespawn(t, root, sdir, pid)
-	passEventually(t, root.Dir, func() bool {
+	c = c.Restart()
+	waitRespawn(t, c, sdir, pid)
+	c.PassEventually(func() bool {
 		_, err := os.Stat(filepath.Join(root.Dir, "shellenv.out"))
 		return err == nil
 	}, "respawned agent ran its shell")
@@ -99,27 +94,28 @@ func TestEnvRefresh(t *testing.T) {
 	assert.True(t, strings.HasPrefix(shell, filepath.Dir(os.Args[0])+":"), "jobshop's dir first on the shell PATH: %s", shell)
 	assert.True(t, strings.HasSuffix(shell, "|"+sessions[0].ID), "JOBSHOP_SESSION in the shell: %s", shell)
 	assert.Contains(t, shell, os.Getenv("PATH"), "the controller PATH is kept")
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		s, err := session.Read(sdir)
 		return err == nil && s.EnvHash != "old"
 	}, "spec env hash updated")
-	assert.Equal(t, domain.StatusOpen, ticketOf(t, admin, sessions[0].ID).Status)
+	assert.Equal(t, domain.StatusOpen, ticketOf(t, c.Admin, sessions[0].ID).Status)
 
 	// The refreshed host resumed the conversation: a new ticket gets a turn.
-	next := createTicket(t, admin, rpc.CreateParams{Title: "after refresh", Pool: "dev"})
-	waitClosed(t, root, admin, next.ID)
-	assert.Equal(t, domain.StatusOpen, ticketOf(t, admin, sessions[0].ID).Status, "same session, not crashed")
+	next := createTicket(t, c.Admin, rpc.CreateParams{Title: "after refresh", Pool: "dev"})
+	waitTicketClosed(t, c, next.ID)
+	assert.Equal(t, domain.StatusOpen, ticketOf(t, c.Admin, sessions[0].ID).Status, "same session, not crashed")
 }
 
 // TestSessionRestartIdle restarts an idle session: the host is replaced
 // with a freshly built spec, a ticket it holds stays claimed, and the crash
 // counter does not move.
 func TestSessionRestartIdle(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
-	defer start()()
-	admin := dial(t, root.AdminSocket())
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
+	c := startPoolReal(t, root)
+	admin := c.Admin
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	waitClosed(t, root, admin, task.ID)
+	waitTicketClosed(t, c, task.ID)
 	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
@@ -142,9 +138,9 @@ func TestSessionRestartIdle(t *testing.T) {
 	oldSpec, err := session.Read(sdir)
 	require.NoError(t, err)
 	require.NotContains(t, oldSpec.Env, "RESTART_MARK=1")
-	patchFile(t, root.Config(), "    args: [fake-agent]\n", "    args: [fake-agent]\n    env: {RESTART_MARK: \"1\"}\n")
+	newConfig().agentEnv("RESTART_MARK", "1").fakePool("dev", "").write(t, root)
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodReload, struct{}{}, nil))
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		s, err := session.Read(sdir)
 		p := hostPidOf(t, sdir)
 		return err == nil && slices.Contains(s.Env, "RESTART_MARK=1") && p != 0 && p != pid && hostRunning(sdir)
@@ -157,7 +153,7 @@ func TestSessionRestartIdle(t *testing.T) {
 	var res rpc.SessionRestartResult
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, &res))
 	assert.Equal(t, pid, res.HostPid)
-	waitHostRespawn(t, root, sdir, pid)
+	waitRespawn(t, c, sdir, pid)
 	s, err := session.Read(sdir)
 	require.NoError(t, err)
 	assert.Contains(t, s.Env, "RESTART_MARK=1", "spec reflects the reloaded config")
@@ -174,7 +170,7 @@ func TestSessionRestartIdle(t *testing.T) {
 	// first: the fake agent closes "the current ticket", which needs one.
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodRelease, rpc.ReleaseParams{ID: held.ID, Reason: "test"}, nil))
 	next := createTicket(t, admin, rpc.CreateParams{Title: "after", Pool: "dev"})
-	waitClosed(t, root, admin, next.ID)
+	waitTicketClosed(t, c, next.ID)
 
 	// Unknown, closed and non-session ids are errors.
 	assert.ErrorIs(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: "js-nope"}, nil), domain.ErrNotFound)
@@ -182,20 +178,21 @@ func TestSessionRestartIdle(t *testing.T) {
 	ext := newSession(t, admin, rpc.SessionNewParams{Agent: "ext"})
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodTicketClose, rpc.CloseParams{ID: ext.Ticket.ID}, nil))
 	assert.Error(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: ext.Ticket.ID}, nil))
-	sess := dial(t, filepath.Join(sdir, "cli.sock"))
+	sess := c.Dial(filepath.Join(sdir, "cli.sock"))
 	assert.ErrorIs(t, sess.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, nil), rpc.ErrForbidden)
 }
 
 // TestSessionRestartBusy: a restart waits for the running turn; --now
 // cancels it and the restarted host gets the still-claimed ticket again.
 func TestSessionRestartBusy(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
 	writeMarker(t, root, "block")
-	defer start()()
-	admin := dial(t, root.AdminSocket())
+	c := startPoolReal(t, root)
+	admin := c.Admin
 	started := filepath.Join(root.Dir, "started")
 	first := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
-	waitTurnStarted(t, root)
+	waitTurn(t, c)
 	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
@@ -204,27 +201,27 @@ func TestSessionRestartBusy(t *testing.T) {
 
 	// Without --now the turn keeps running.
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, nil))
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.Equal(t, pid, hostPidOf(t, sdir), "busy host not restarted")
 	assert.Equal(t, domain.StatusInProgress, ticketOf(t, admin, first.ID).Status)
 	writeMarker(t, root, "go")
-	waitClosed(t, root, admin, first.ID)
-	pid = waitHostRespawn(t, root, sdir, pid)
+	waitTicketClosed(t, c, first.ID)
+	pid = waitRespawn(t, c, sdir, pid)
 
 	// --now cancels a running turn; the ticket stays claimed.
 	require.NoError(t, os.Remove(filepath.Join(root.Dir, "go")))
 	require.NoError(t, os.Remove(started))
 	second := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	waitTurnStarted(t, root)
+	waitTurn(t, c)
 	require.NoError(t, os.Remove(started))
 	require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id, Now: true}, nil))
-	waitHostRespawn(t, root, sdir, pid)
+	waitRespawn(t, c, sdir, pid)
 	got := ticketOf(t, admin, second.ID)
 	assert.Equal(t, domain.StatusInProgress, got.Status, "claim kept")
 	assert.Equal(t, id, got.Holder)
-	waitTurnStarted(t, root) // the new host is prompted with the held ticket
+	waitTurn(t, c) // the new host is prompted with the held ticket
 	writeMarker(t, root, "go")
-	waitClosed(t, root, admin, second.ID)
+	waitTicketClosed(t, c, second.ID)
 	assert.Equal(t, domain.StatusOpen, ticketOf(t, admin, id).Status)
 	infos := listSessions(t, admin, rpc.SessionListParams{})
 	require.Len(t, infos, 1)
@@ -235,15 +232,15 @@ func TestSessionRestartBusy(t *testing.T) {
 // gasserver (2026-11-01): the session respawns its host with a new worktree
 // and keeps working instead of failing every tool call.
 func TestWorktreeDeleted(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().root(t)
 	repo := initGitRepo(t, filepath.Join(root.Dir, "repo"))
-	cfg := fmt.Sprintf("projects:\n  js: {}\nagents:\n  fake:\n    command: %q\n    args: [fake-agent]\npools:\n  dev:\n    project: js\n    agent: fake\n    max_sessions: 1\n    idle_timeout: 1m\n    repo: %q\n    ref: master\n", os.Args[0], repo)
-	controltest.WriteConfig(t, root, cfg)
-	defer start()()
+	newConfig().fakePool("dev", fmt.Sprintf("repo: %q\nref: master", repo)).write(t, root)
+	c := startPoolReal(t, root)
+	admin := c.Admin
 
-	admin := dial(t, root.AdminSocket())
 	first := createTicket(t, admin, rpc.CreateParams{Title: "a", Pool: "dev"})
-	waitClosed(t, root, admin, first.ID)
+	waitTicketClosed(t, c, first.ID)
 
 	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
@@ -262,14 +259,14 @@ func TestWorktreeDeleted(t *testing.T) {
 
 	require.NoError(t, os.RemoveAll(work))
 
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		pid := hostPidOf(t, sdir)
 		_, werr := os.Stat(work)
 		return pid != 0 && pid != oldPid && werr == nil
 	}, "host respawned with a new worktree")
 
 	second := createTicket(t, admin, rpc.CreateParams{Title: "b", Pool: "dev"})
-	waitClosed(t, root, admin, second.ID)
+	waitTicketClosed(t, c, second.ID)
 	sessions = sessionTickets(t, admin)
 	assert.Len(t, sessions, 1, "same session, not a new one")
 	assert.Equal(t, domain.StatusOpen, sessions[0].Status)
@@ -280,19 +277,21 @@ func TestWorktreeDeleted(t *testing.T) {
 // session/load fails: the session starts a new conversation and the next
 // prompt opens with a summary of the journal, without crash-looping.
 func TestLoadFallback(t *testing.T) {
+	t.Parallel()
 	// nojournal: session/load fails and the journal file is gone too
 	// (JOB-14); the summary comes from the recall index.
 	for _, name := range []string{"noload", "loadfail", "nojournal"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			marker := name
 			if name == "nojournal" {
 				marker = "loadfail"
 			}
-			root, start := poolRootReal(t, "1m")
-			defer start()()
-			admin := dial(t, root.AdminSocket())
+			root := newConfig().fakePool("dev", "").root(t)
+			c := startPoolReal(t, root)
+			admin := c.Admin
 			first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
-			waitClosed(t, root, admin, first.ID)
+			waitTicketClosed(t, c, first.ID)
 			sessions := sessionTickets(t, admin)
 			require.Len(t, sessions, 1)
 			id := sessions[0].ID
@@ -305,7 +304,7 @@ func TestLoadFallback(t *testing.T) {
 				// indexed when the turn ends (afterTurn): wait for the
 				// record before deleting the file, or there is nothing to
 				// summarize from (#1024).
-				passEventually(t, root.Dir, func() bool {
+				c.PassEventually(func() bool {
 					var hits []store.RecallHit
 					err := admin.Call(t.Context(), rpc.MethodRecall, rpc.RecallParams{Query: "first-ticket-title", Kind: "journal"}, &hits)
 					return err == nil && slices.ContainsFunc(hits, func(h store.RecallHit) bool { return h.Ref == id })
@@ -313,10 +312,10 @@ func TestLoadFallback(t *testing.T) {
 				require.NoError(t, os.Remove(filepath.Join(sdir, host.JournalFile)))
 			}
 			require.NoError(t, admin.Call(t.Context(), rpc.MethodSessionRestart, rpc.SessionRestartParams{ID: id}, nil))
-			waitHostRespawn(t, root, sdir, pid)
+			waitRespawn(t, c, sdir, pid)
 
 			second := createTicket(t, admin, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"})
-			waitClosed(t, root, admin, second.ID)
+			waitTicketClosed(t, c, second.ID)
 
 			prompts := readPrompts(t, root)
 			idx := slices.IndexFunc(prompts, func(p string) bool { return strings.Contains(p, "second-ticket-title") })
@@ -346,19 +345,23 @@ func TestLoadFallback(t *testing.T) {
 // seeded with the journal summary, without a restart and keeping the
 // held ticket (JOB-65).
 func TestUnknownSessionFallback(t *testing.T) {
+	t.Parallel()
 	// The forget file's content picks the agent's error: empty is jcode's
 	// -32602, "towa" is -32002 with data.sessionId (JOB-214).
 	for name, forget := range map[string]string{"jcode": "", "towa": "towa"} {
-		t.Run(name, func(t *testing.T) { testUnknownSessionFallback(t, forget) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testUnknownSessionFallback(t, forget)
+		})
 	}
 }
 
 func testUnknownSessionFallback(t *testing.T, forget string) {
-	root, start := poolRoot(t, "1m")
-	defer start()()
-	admin := dial(t, root.AdminSocket())
+	root := newConfig().fakePool("dev", "").root(t)
+	c := startPool(t, root)
+	admin := c.Admin
 	first := createTicket(t, admin, rpc.CreateParams{Title: "first-ticket-title", Pool: "dev"})
-	waitClosed(t, root, admin, first.ID)
+	waitTicketClosed(t, c, first.ID)
 	sessions := sessionTickets(t, admin)
 	require.Len(t, sessions, 1)
 	id := sessions[0].ID
@@ -372,7 +375,7 @@ func testUnknownSessionFallback(t *testing.T, forget string) {
 
 	testutil.WriteText(t, filepath.Join(root.Dir, "forget"), forget)
 	second := createTicket(t, admin, rpc.CreateParams{Title: "second-ticket-title", Pool: "dev"})
-	waitClosed(t, root, admin, second.ID)
+	waitTicketClosed(t, c, second.ID)
 
 	got := ticketOf(t, admin, second.ID)
 	assert.Equal(t, domain.StatusClosed, got.Status)
@@ -398,14 +401,15 @@ func testUnknownSessionFallback(t *testing.T, forget string) {
 // TestQuarantine runs an agent that dies on every prompt: three crashed
 // sessions quarantine the ticket and pause the pool.
 func TestQuarantine(t *testing.T) {
+	t.Parallel()
 	// In-process hosts: the agent still crashes as a process (#467).
-	root, start := poolRootOpt(t, "1m", control.Options{RestartDelay: 10 * time.Millisecond})
+	root := newConfig().fakePool("dev", "").root(t)
 	writeMarker(t, root, "crash")
-	defer start()()
+	c := startPool(t, root, control.Options{RestartDelay: 10 * time.Millisecond})
+	admin := c.Admin
 
-	admin := dial(t, root.AdminSocket())
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	passEventually(t, root.Dir, func() bool { return slices.Contains(ticketOf(t, admin, task.ID).Labels, "quarantined") }, "ticket quarantined")
+	c.PassEventually(func() bool { return slices.Contains(ticketOf(t, admin, task.ID).Labels, "quarantined") }, "ticket quarantined")
 	got := ticketOf(t, admin, task.ID)
 	assert.Equal(t, domain.StatusOpen, got.Status)
 	assert.True(t, got.DeferUntil.After(time.Now().Add(50*time.Minute)), "deferred about an hour")
@@ -418,23 +422,24 @@ func TestQuarantine(t *testing.T) {
 
 	// The pool is paused: ready work starts no session.
 	createTicket(t, admin, rpc.CreateParams{Title: "u", Pool: "dev"})
-	pass(t, root.Dir, 3)
+	c.Pass(3)
 	assert.Len(t, sessionTickets(t, admin), 3, "pool paused")
 }
 
 // TestStuck runs an agent that never closes its ticket: after two unclosed
 // turns the session ends as stuck instead of claiming more work.
 func TestStuck(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
 	writeMarker(t, root, "noclose")
-	defer start()()
+	c := startPoolReal(t, root)
+	admin := c.Admin
 
-	admin := dial(t, root.AdminSocket())
 	for _, title := range []string{"a", "b", "c"} {
 		createTicket(t, admin, rpc.CreateParams{Title: title, Pool: "dev"})
 	}
 	var sessions []domain.Ticket
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		sessions = listTickets(t, admin, rpc.ListParams{Kind: domain.KindSession, Status: domain.StatusClosed})
 		return len(sessions) > 0
 	}, "stuck session closed")
@@ -444,7 +449,7 @@ func TestStuck(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(root.Dir, "prompts"))
 	assert.Contains(t, string(b), "Nothing will wake you")
 	var got rpc.ShowResult
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		got = getTicket(t, admin, sessions[0].ID)
 		return len(got.Comments) > 0
 	}, "stuck reason recorded")
@@ -458,13 +463,14 @@ func TestStuck(t *testing.T) {
 // crashed). The session cancels, then respawns its host, and the ticket
 // still closes without the session ending crashed.
 func TestAgentBusy(t *testing.T) {
-	root, start := poolRootReal(t, "1m")
+	t.Parallel()
+	root := newConfig().fakePool("dev", "").root(t)
 	testutil.WriteText(t, filepath.Join(root.Dir, "busy"), "5")
-	defer start()()
-	admin := dial(t, root.AdminSocket())
+	c := startPoolReal(t, root)
+	admin := c.Admin
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
-	waitClosed(t, root, admin, task.ID)
+	waitTicketClosed(t, c, task.ID)
 	assert.Equal(t, "done", ticketOf(t, admin, task.ID).Resolution)
 
 	sessions := sessionTickets(t, admin)
@@ -500,8 +506,12 @@ func (h backoffLog) WithGroup(g string) slog.Handler {
 // the retried turn closes the ticket. Run for jcode's text and for towa's
 // typed overload stop (JOB-215).
 func TestRateLimitBackoff(t *testing.T) {
+	t.Parallel()
 	for name, content := range map[string]string{"jcode": "3", "towa": "3 towa"} {
-		t.Run(name, func(t *testing.T) { testProviderBackoff(t, "ratelimit", content, 3) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testProviderBackoff(t, "ratelimit", content, 3)
+		})
 	}
 }
 
@@ -510,23 +520,27 @@ func TestRateLimitBackoff(t *testing.T) {
 // ticket stays claimed until the retried turn closes it. Run for jcode's
 // text and for towa's typed network stop (JOB-215).
 func TestProviderUnreachableBackoff(t *testing.T) {
+	t.Parallel()
 	for name, content := range map[string]string{"jcode": "4", "towa": "4 towa"} {
-		t.Run(name, func(t *testing.T) { testProviderBackoff(t, "netfail", content, 4) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testProviderBackoff(t, "netfail", content, 4)
+		})
 	}
 }
 
 func testProviderBackoff(t *testing.T, marker, failures string, want int32) {
 	t.Helper()
 	backoffs := new(atomic.Int32)
-	root, start := poolRootOpt(t, "1m", control.Options{Hosts: realHosts{}, Log: slog.New(backoffLog{testLog(t).Handler(), backoffs})})
+	root := newConfig().fakePool("dev", "").root(t)
 	testutil.WriteText(t, filepath.Join(root.Dir, marker), failures)
-	defer start()()
-	admin := dial(t, root.AdminSocket())
+	c := startPoolReal(t, root, control.Options{Log: slog.New(backoffLog{testLog(t).Handler(), backoffs})})
+	admin := c.Admin
 
 	task := createTicket(t, admin, rpc.CreateParams{Title: "t", Pool: "dev"})
 
 	hostPid := 0
-	passEventually(t, root.Dir, func() bool {
+	c.PassEventually(func() bool {
 		for _, s := range listSessions(t, admin, rpc.SessionListParams{}) {
 			// The retry may close the ticket between reading backoff and
 			// reading the claim; otherwise the claim must still be held.

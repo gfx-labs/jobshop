@@ -112,7 +112,7 @@ func TestRuleCommand(t *testing.T) {
 		Turn: turnTicket, Ticket: tk.ID, Repo: "gfx-labs/jobshop",
 	}, gotEv)
 
-	out := logs.b.String()
+	out := logs.String()
 	assert.Contains(t, out, `msg="prompt rule command failed" rule=fails`)
 	assert.Contains(t, out, `msg="prompt rule command timed out" rule=slow`)
 	assert.Contains(t, out, `msg="prompt rule command output truncated" rule=big`)
@@ -145,7 +145,7 @@ func TestRuleMemory(t *testing.T) {
 		assert.Contains(t, parts[0].Text, s)
 	}
 	assert.NotContains(t, parts[0].Text, strings.Repeat("x", 13))
-	assert.Contains(t, logs.b.String(), `msg="memory file over cap, truncated" rule=mem file=memory/pool/dev.md chars=58`)
+	assert.Contains(t, logs.String(), `msg="memory file over cap, truncated" rule=mem file=memory/pool/dev.md chars=58`)
 
 	plan := c.assemblePrompt(t.Context(), &cfg, promptTurn{pool: "plan", kind: turnMessage, system: true}, rpc.PromptPart{Source: "messages"})
 	assert.Contains(t, plan[0].Text, "GLOBAL-MEM")
