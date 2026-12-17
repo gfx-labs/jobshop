@@ -1,12 +1,14 @@
 package desk
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,6 +60,40 @@ func TestRPCActorIsProxyUser(t *testing.T) {
 	h.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, "desk:alice", ctl.actors[len(ctl.actors)-1])
+}
+
+func TestRPCListFiltersByRole(t *testing.T) {
+	ctl := &fakeCtl{results: map[string]any{
+		rpc.MethodDeskConfig: config.Desk{Access: &config.DeskAccess{
+			Users: map[string]string{"op@x": config.RoleOperator, "boss@x": config.RoleAdmin},
+		}},
+	}}
+	h := New(Config{UserHeader: "X-User", TrustedProxies: mustProxies(t, "192.0.2.1")}, ctl, nil).Handler()
+	listFor := func(user string) RPCList {
+		req := httptest.NewRequest(http.MethodGet, "/api/rpc", nil)
+		req.Host = "127.0.0.1:7480"
+		req.RemoteAddr = "192.0.2.1:5000"
+		req.Header.Set("X-User", user)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var list RPCList
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+		return list
+	}
+
+	viewer := listFor("viewer@x")
+	assert.Contains(t, viewer.Methods, rpc.MethodTicketList)
+	assert.Contains(t, viewer.Methods, rpc.MethodIngestWorkers)
+	assert.NotContains(t, viewer.Methods, rpc.MethodRunStart)
+	assert.NotContains(t, viewer.Methods, rpc.MethodReload)
+
+	op := listFor("op@x")
+	assert.Contains(t, op.Methods, rpc.MethodRunStart)
+	assert.NotContains(t, op.Methods, rpc.MethodReload)
+
+	boss := listFor("boss@x")
+	assert.Contains(t, boss.Methods, rpc.MethodReload)
 }
 
 func mustProxies(t *testing.T, v ...string) []netip.Prefix {

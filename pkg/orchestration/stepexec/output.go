@@ -109,6 +109,7 @@ func LoadTemplates(ctx context.Context, st store.Store, cfg *config.Config, sf d
 		t.Vars = map[string]any{}
 		maps.Copy(t.Vars, rf.Inputs)
 	}
+	t.Vars[config.RequestedByVar] = domain.RequesterOf(run.Meta)
 	steps, err := store.Children(ctx, st, sf.Run)
 	if err != nil {
 		return t, err

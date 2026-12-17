@@ -152,7 +152,11 @@ func (c *Controller) prepareRun(ctx context.Context, cfg *config.Config, sc scop
 
 // planRun checks placement, project scope, dependencies and intake.
 func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, p rpc.RunStartParams) (workflow.RunPlan, error) {
-	start := workflow.Start{Name: p.Workflow, RequestedProject: p.Project, Key: p.Key, Supplied: p.Vars, Inputs: p.Inputs, After: p.After}
+	requester, err := c.requester(ctx, sc, p.RequestedBy)
+	if err != nil {
+		return workflow.RunPlan{}, err
+	}
+	start := workflow.Start{Name: p.Workflow, RequestedProject: p.Project, Key: p.Key, Supplied: p.Vars, Inputs: p.Inputs, After: p.After, RequestedBy: requester}
 	plan, err := workflow.PlanRun(cfg, start, resolvePlacement, func(project string) error {
 		if !sc.admin && sc.project != project {
 			return forbidden("session is scoped to project %s", sc.project)
@@ -175,6 +179,41 @@ func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, 
 		return workflow.RunPlan{}, err
 	}
 	return plan, nil
+}
+
+// requester is who a run is for. A Desk user is its own requester and may
+// not start runs for someone else. A session passes on the requester of
+// the ticket it holds, so follow-up runs stay attributed. Other admin
+// callers (CLI, integrations) name one or none.
+func (c *Controller) requester(ctx context.Context, sc scope, asked string) (string, error) {
+	asked = strings.TrimSpace(asked)
+	if asked != "" {
+		if err := rpc.ValidActor(asked); err != nil {
+			return "", fmt.Errorf("requested_by: %w", err)
+		}
+	}
+	if u, ok := strings.CutPrefix(sc.actor, rpc.DeskActorPrefix); ok {
+		if asked != "" && asked != u {
+			return "", forbidden("%s cannot start a run for %s", sc.actor, asked)
+		}
+		return u, nil
+	}
+	if sc.session == "" {
+		return asked, nil
+	}
+	if asked != "" {
+		return "", forbidden("a session's runs take the requester of its ticket")
+	}
+	held, err := c.store.List(ctx, store.Filter{Holder: sc.session, Status: domain.StatusInProgress})
+	if err != nil {
+		return "", err
+	}
+	for _, t := range held {
+		if u := domain.RequesterOf(t.Meta); u != "" {
+			return u, nil
+		}
+	}
+	return "", nil
 }
 
 // buildRun allocates ticket IDs without committing the graph.
@@ -291,6 +330,9 @@ func (c *Controller) runList(ctx context.Context, sc scope, p rpc.RunListParams)
 		p.Project = sc.project
 	}
 	f := store.Filter{Kind: domain.KindRun, Project: p.Project, State: p.State, Workflow: p.Workflow, Key: p.Key, Order: store.OrderNewest, Limit: p.Limit}
+	if p.RequestedBy != "" {
+		f.Meta = []store.MetaMatch{{Pack: domain.MetaRequester, Key: "user", Value: p.RequestedBy}}
+	}
 	if p.State == runListOpen {
 		// Running and needs_human runs are the ones not yet closed.
 		f.State = ""
@@ -425,8 +467,8 @@ func (c *Controller) resumeSteps(ctx context.Context, sc scope, p rpc.RunResumeP
 	}
 	if p.Repin {
 		// It swaps the code and authority the run executes under.
-		if !sc.admin {
-			return nil, forbidden("run resume --repin needs the admin socket")
+		if !sc.isAdmin() {
+			return nil, forbidden("run resume --repin needs admin")
 		}
 		if t, f, err = c.repinRun(ctx, sc.actor, t, f); err != nil {
 			return nil, err

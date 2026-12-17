@@ -128,6 +128,7 @@ func TestWorkflowErrors(t *testing.T) {
 		{"on_request_changes not a need", "  w:\n    steps:\n      - {id: a, pool: dev, title: t, prompt: p}\n      - {id: b, pool: dev, title: t, prompt: p}\n      - {id: c, pool: dev, title: t, prompt: p, on_request_changes: a}\n", `step c: on_request_changes "a" must be a step this agent step needs directly`},
 		{"on_request_changes itself", "  w:\n    steps:\n      - {id: a, pool: dev, title: t, prompt: p, on_request_changes: a}\n", `step a: on_request_changes "a"`},
 		{"negative max_review_rounds", "  w:\n    steps:\n      - {id: a, pool: dev, title: t, prompt: p}\n      - {id: b, pool: dev, title: t, prompt: p, max_review_rounds: -1}\n", "max_review_rounds must be >= 0"},
+		{"reserved requested_by var", "  w:\n    vars: [requested_by]\n    steps:\n      - " + step + "\n", `var "requested_by" is reserved`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

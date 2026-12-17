@@ -139,6 +139,9 @@ type RunStartParams struct {
 	// Force skips the intake gate a workflow with a Linear issue var runs
 	// first (`linear eligible`, JOB-69).
 	Force bool `json:"force,omitempty" help:"Skip the intake gate: start a Linear issue's run even when linear eligible refuses it."`
+	// RequestedBy is the person the run is for. A Desk user is always
+	// its own requester; a session's run inherits its current ticket's.
+	RequestedBy string `json:"requested_by,omitempty" name:"requested-by" help:"Person the run is for (admin socket; Desk users and sessions get theirs automatically)."`
 }
 
 // RunCancelParams cancels a run. Reason, when set, is added as a comment on
@@ -207,6 +210,8 @@ type RunListParams struct {
 	Workflow string `json:"workflow,omitempty" help:"Only runs of this workflow (exact name)."`
 	Key      string `json:"key,omitempty" help:"Only runs with this key (exact), closed ones included."`
 	Limit    int    `json:"limit,omitempty" short:"n" help:"Max results (default 500)."`
+	// RequestedBy keeps runs started for this person (meta.requester.user).
+	RequestedBy string `json:"requested_by,omitempty" name:"requested-by" help:"Only runs started for this person."`
 }
 
 // RunResumeParams reopens a run's step (default: its first unfinished

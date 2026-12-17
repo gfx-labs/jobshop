@@ -216,7 +216,8 @@ WantedBy=multi-user.target
 
 Desk has no login of its own. To reach it from other machines, put an
 authenticating reverse proxy in front and add `--user-header <header>`
-and `--trusted-proxy <proxy address>`, so writes record the user.
+and `--trusted-proxy <proxy address>`, so writes record the user. Give
+users roles with `desk.access` ([running.md](running.md#desk-users-and-requesters)).
 
 ## Webhooks
 

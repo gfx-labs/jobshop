@@ -58,4 +58,8 @@ const (
 	MetaDesk       = "desk"       // Desk's attention chat, summary and context
 	MetaQuestion   = "question"   // a question ticket
 	MetaEscalation = "escalation" // an escalation ticket's chat
+	MetaRequester  = "requester"  // a run's and its steps' requester, {user}
 )
+
+// RequesterOf is the person a run or step was started for, "" if none.
+func RequesterOf(meta json.RawMessage) string { return MetaString(meta, MetaRequester, "user") }

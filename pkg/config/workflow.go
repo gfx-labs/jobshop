@@ -366,6 +366,9 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if !varName.MatchString(v) {
 			return fmt.Errorf("var %q is not a valid name", v)
 		}
+		if v == RequestedByVar || v == StepsVar {
+			return fmt.Errorf("var %q is reserved", v)
+		}
 	}
 	if w.Issue != "" && !slices.Contains(w.Vars, w.Issue) {
 		return fmt.Errorf("issue %q is not in vars", w.Issue)
@@ -517,7 +520,7 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		}
 		ancestors[s.ID] = anc
 		for _, f := range [][2]string{{"title", s.Title}, {"prompt", s.Prompt}} {
-			if _, err := w.checkVars(where+": "+f[0], f[1]); err != nil {
+			if _, err := w.checkVars(where+": "+f[0], f[1], RequestedByVar); err != nil {
 				return err
 			}
 		}
@@ -600,6 +603,11 @@ func (w *Workflow) FillStepTemplate(s string, vars map[string]any, steps map[str
 // StepsVar is the template var holding earlier steps' outputs.
 const StepsVar = "steps"
 
+// RequestedByVar is the template var holding the person a run is for, ""
+// when none (meta.requester.user). Step titles, prompts and commands may
+// use it; pools and resources may not.
+const RequestedByVar = "requested_by"
+
 // checkAutoStep checks a command or http step.
 func (c *Config) checkAutoStep(w *Workflow, s *Step) error {
 	var templates []string
@@ -645,7 +653,7 @@ func (c *Config) checkAutoStep(w *Workflow, s *Step) error {
 		return err
 	}
 	for _, t := range templates {
-		if _, err := w.checkVars("", t, StepsVar); err != nil {
+		if _, err := w.checkVars("", t, StepsVar, RequestedByVar); err != nil {
 			return err
 		}
 	}

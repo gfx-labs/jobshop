@@ -81,7 +81,7 @@ func (s *Server) proxyUser(r *http.Request) (user string, ok bool) {
 		return "", false
 	}
 	u := strings.TrimSpace(vals[0])
-	if rpc.ValidActor("desk:"+u) != nil || u == "" {
+	if rpc.ValidActor(rpc.DeskActorPrefix+u) != nil || u == "" {
 		return "", false
 	}
 	return u, true
@@ -329,7 +329,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				return
 			}
 			ctx := context.WithValue(r.Context(), userKey{}, u)
-			r = r.WithContext(rpc.WithActor(ctx, "desk:"+u))
+			r = r.WithContext(rpc.WithActor(ctx, rpc.DeskActorPrefix+u))
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && (r.Header.Get(CSRFHeader) == "" || !s.sameOrigin(r)) {
 			http.Error(w, "missing "+CSRFHeader+" header", http.StatusForbidden)
@@ -452,10 +452,20 @@ func writeJSONFile(path string, v any) error {
 // Whoami is GET /api/whoami.
 type Whoami struct {
 	User string `json:"user"`
+	// Role is the user's desk.access role; empty without a proxy user.
+	Role string `json:"role,omitempty"`
 }
 
 func (s *Server) whoami(r *http.Request) (any, error) {
-	return Whoami{User: userFrom(r.Context())}, nil
+	u := userFrom(r.Context())
+	if u == "" {
+		return Whoami{}, nil
+	}
+	w, err := rpc.Call[rpc.Whoami](r.Context(), s.ctl, rpc.MethodWhoami, struct{}{})
+	if err != nil {
+		return nil, err
+	}
+	return Whoami{User: u, Role: w.Role}, nil
 }
 
 // AttentionItem is one thing waiting on a human.

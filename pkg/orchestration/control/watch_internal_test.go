@@ -273,6 +273,10 @@ var passRoots = []string{
 // hooksFor only resolves the compiled hook runtime matching the pass cfg.
 var passLoads = map[string]bool{"tick": true, "hooksFor": true}
 
+// requestOnly build handlers that run later on a connection's goroutine,
+// beside the pass: a pass that opens a session socket only installs them.
+var requestOnly = map[string]bool{"handler": true}
+
 // liveReads are the Controller members that read the live config. Pass
 // code takes the pass's cfg instead, so a reload mid-pass cannot mix two
 // configs in one pass.
@@ -359,7 +363,7 @@ func TestPassReadsConfigOnce(t *testing.T) {
 			if _, ok := calls[m]; !ok {
 				continue
 			}
-			if _, ok := from[m]; ok {
+			if _, ok := from[m]; ok || requestOnly[m] {
 				continue
 			}
 			from[m] = n
