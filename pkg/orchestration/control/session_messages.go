@@ -59,7 +59,7 @@ func (c *Controller) passiveNoteEvents(ctx context.Context, id, pool string) []r
 			Type:     rpc.EventNote,
 			Time:     &at,
 			Text:     text,
-			Messages: []rpc.PromptMessage{{ID: m.ID, From: f.From, Text: text}},
+			Messages: []rpc.PromptMessage{{ID: m.ID, From: f.From, Text: text, Origin: f.Origin, Passive: true}},
 		})
 	}
 	return out
@@ -218,13 +218,13 @@ func buildMessagesPrompt(claimed []domain.Ticket, attachDir, sessionDir string) 
 			text += "\n" + m.Body
 		}
 		text += attached
-		elements = append(elements, conversation.MessageElement(f.From, m.ID, text))
+		elements = append(elements, conversation.MessageElementWithOrigin(f.From, m.ID, text, f.Origin))
 		// Desk shows the original text, never the envelope.
 		original := strings.TrimSpace(strings.Join([]string{m.Title, m.Body}, "\n") + attached)
 		if f.From == "controller" {
 			generated = append(generated, original)
 		} else {
-			presentation.Messages = append(presentation.Messages, rpc.PromptMessage{ID: m.ID, From: f.From, Text: original})
+			presentation.Messages = append(presentation.Messages, rpc.PromptMessage{ID: m.ID, From: f.From, Text: original, Origin: f.Origin, Passive: f.Passive})
 		}
 	}
 

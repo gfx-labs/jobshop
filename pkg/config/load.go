@@ -383,6 +383,9 @@ func (c *Config) checkAutomationReferences() error {
 	if err := c.checkResources(); err != nil {
 		return fmt.Errorf("%s: %w", FileName, err)
 	}
+	if err := c.checkRooms(); err != nil {
+		return err
+	}
 	return nil
 }
 

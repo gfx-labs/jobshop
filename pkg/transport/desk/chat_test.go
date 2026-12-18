@@ -109,6 +109,7 @@ func TestChatList(t *testing.T) {
 	assert.Equal(t, []string{
 		rpc.MethodSessionList + " {}",
 		rpc.MethodSessionList + ` {"since":3600000000000}`,
+		rpc.MethodRoomBindingList + " {}",
 		rpc.MethodWhoami + " {}",
 	}, ctl.calls, "closed chats are bounded by ChatHistory, never the full history")
 	assert.Equal(t, "operator", out.Pool)

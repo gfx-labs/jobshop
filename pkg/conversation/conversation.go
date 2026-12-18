@@ -64,6 +64,8 @@ const (
 	ActionArchive = "archive"
 	ActionResolve = "resolve"
 	ActionRestore = "restore"
+	ActionBind    = "bind"
+	ActionUnbind  = "unbind"
 )
 
 // Managed reports whether key is a managed chat's key.

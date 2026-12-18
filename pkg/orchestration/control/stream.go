@@ -11,6 +11,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	host "github.com/gfx-labs/acphost/pkg/acphost"
 
+	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/support/clock"
 	"github.com/gfx-labs/jobshop/pkg/support/redact"
@@ -56,6 +57,14 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 	// the session's env and the configured rules, built once per subscription.
 	red := c.redactor(sessionEnv(c.root.SessionDir(p.ID)))
 	send := func(ev rpc.SessionEvent) error {
+		if p.Gateway != "" {
+			b := c.resolveSubscriberBinding(ctx, p.ID, p.Gateway, p.Channel)
+			filtered, keep := conversation.FilterGatewayEvent(b, ev)
+			if !keep {
+				return nil
+			}
+			ev = filtered
+		}
 		ev.Session = p.ID
 		redactEvent(red, &ev)
 		return sc.peer.conn.SendNotification(ctx, rpc.NotifySessionEvent, ev)
@@ -72,6 +81,21 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 		return nil, err
 	}
 	return res, nil
+}
+
+// resolveSubscriberBinding loads the active RoomBinding for a gateway stream
+// subscriber so live direction, relay_humans, and echo suppression apply.
+func (c *Controller) resolveSubscriberBinding(ctx context.Context, sessionID, gateway, channel string) domain.RoomBinding {
+	if channel != "" {
+		if b, err := conversation.GetBinding(ctx, c.store, gateway, channel); err == nil && b.Session == sessionID {
+			return b
+		}
+		return domain.RoomBinding{Gateway: gateway, Channel: channel, Session: sessionID, Direction: domain.BindingBidirectional}
+	}
+	if list, err := conversation.ListBindings(ctx, c.store, sessionID, gateway, "", ""); err == nil && len(list) == 1 {
+		return list[0]
+	}
+	return domain.RoomBinding{Gateway: gateway, Session: sessionID, Direction: domain.BindingBidirectional}
 }
 
 // redactEvent masks secrets in the text fields of a session event.

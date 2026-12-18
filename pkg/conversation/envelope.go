@@ -43,7 +43,25 @@ func xmlBody(s string) string {
 
 // MessageElement is one <message> element.
 func MessageElement(from, id, text string) string {
-	return `<message from="` + xmlEscape(from) + `" id="` + xmlEscape(id) + `">` + xmlBody(text) + `</message>`
+	return MessageElementWithOrigin(from, id, text, nil)
+}
+
+// MessageElementWithOrigin renders one <message> element, adding gateway and
+// channel attributes when the message arrived from an external gateway.
+func MessageElementWithOrigin(from, id, text string, origin *domain.MessageOrigin) string {
+	attrs := ` from="` + xmlEscape(from) + `" id="` + xmlEscape(id) + `"`
+	if origin != nil {
+		if origin.Gateway != "" {
+			attrs += ` gateway="` + xmlEscape(origin.Gateway) + `"`
+		}
+		if origin.Channel != "" {
+			attrs += ` channel="` + xmlEscape(origin.Channel) + `"`
+		}
+		if origin.Author != "" {
+			attrs += ` author="` + xmlEscape(origin.Author) + `"`
+		}
+	}
+	return `<message` + attrs + `>` + xmlBody(text) + `</message>`
 }
 
 // Envelope wraps message elements in <messages>. With none (every

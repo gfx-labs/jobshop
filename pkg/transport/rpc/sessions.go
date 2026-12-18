@@ -264,6 +264,12 @@ type SessionSendParams struct {
 	NoReply bool `json:"no_reply,omitempty"`
 	// Reply forces waking the agent even in a reply_mode=mention room.
 	Reply bool `json:"reply,omitempty"`
+	// Gateway and Channel address a room via one of its gateway bindings.
+	Gateway string `json:"gateway,omitempty"`
+	Channel string `json:"channel,omitempty"`
+	// Origin records the originating external gateway/channel for loop
+	// prevention and cross-gateway attribution.
+	Origin *domain.MessageOrigin `json:"origin,omitempty"`
 }
 
 // SessionSendResult names the session and the message ticket.
@@ -281,6 +287,10 @@ type SessionSubscribeParams struct {
 	ID       string `json:"id"`
 	SinceSeq int64  `json:"since_seq,omitempty"`
 	Tail     int64  `json:"tail,omitempty"`
+	// Gateway and Channel identify a subscribing external gateway binding so
+	// the controller enforces its direction, relay_humans, and echo suppression.
+	Gateway string `json:"gateway,omitempty"`
+	Channel string `json:"channel,omitempty"`
 }
 
 // SessionSubscribeResult is sent when the stream ends.
@@ -335,9 +345,11 @@ type SessionEvent struct {
 
 // PromptMessage is original message content, before controller prompt assembly.
 type PromptMessage struct {
-	ID   string `json:"id"`
-	From string `json:"from"`
-	Text string `json:"text"`
+	ID      string                `json:"id"`
+	From    string                `json:"from"`
+	Text    string                `json:"text"`
+	Origin  *domain.MessageOrigin `json:"origin,omitempty"`
+	Passive bool                  `json:"passive,omitempty"`
 }
 
 // PromptPresentation describes a prompt without changing its model input.

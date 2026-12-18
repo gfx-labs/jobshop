@@ -169,8 +169,11 @@ func (h *connectHandler) SendChat(ctx context.Context, req *connect.Request[desk
 		Reply:       msg.Reply,
 		Context:     refCtx,
 		Attachments: fromProtoAttachments(msg.Attachments),
+		Origin:      fromProtoOrigin(msg.Origin),
 	}
 	switch {
+	case msg.Gateway != "" && msg.Channel != "" && msg.Session == "" && msg.Key == "":
+		p.Gateway, p.Channel = msg.Gateway, msg.Channel
 	case msg.Session != "" && msg.Key != "":
 		shown, err := rpc.Call[rpc.ShowResult](ctx, h.s.ctl, rpc.MethodTicketShow, rpc.IDParams{ID: msg.Session})
 		if err != nil {
@@ -235,6 +238,8 @@ func (h *connectHandler) ManageChat(ctx context.Context, req *connect.Request[de
 		RootSeq:       msg.RootSeq,
 		RootMessage:   msg.RootMessage,
 		Attachments:   fromProtoAttachments(msg.Attachments),
+		Binding:       fromProtoBindingInput(msg.Id, msg.Binding),
+		Bindings:      fromProtoBindingInputs(msg.Id, msg.Bindings),
 	}
 	if p.Pool == "" && p.Action != conversation.ActionThread && h.s.cfg.ChatPool != "" {
 		p.Pool = h.s.cfg.ChatPool
@@ -250,8 +255,15 @@ func (h *connectHandler) ManageChat(ctx context.Context, req *connect.Request[de
 		return nil, connectError(err)
 	}
 	raw, _ := json.Marshal(info)
+	pbSess := sessionInfoToProtoChat(info)
+	var bs []domain.RoomBinding
+	if info.ID != "" && h.s.ctl.Call(ctx, rpc.MethodRoomBindingList, rpc.RoomBindingListParams{Session: info.ID}, &bs) == nil {
+		for _, b := range bs {
+			pbSess.Bindings = append(pbSess.Bindings, toProtoRoomBinding(b))
+		}
+	}
 	return connect.NewResponse(&deskv1.ManageChatResponse{
-		Session:         sessionInfoToProtoChat(info),
+		Session:         pbSess,
 		SessionInfoJson: raw,
 	}), nil
 }
@@ -324,6 +336,8 @@ func (h *connectHandler) StreamSession(ctx context.Context, req *connect.Request
 		ID:       req.Msg.Id,
 		SinceSeq: req.Msg.SinceSeq,
 		Tail:     tail,
+		Gateway:  req.Msg.Gateway,
+		Channel:  req.Msg.Channel,
 	}, func(ev rpc.SessionEvent) {
 		if err := send(&deskv1.StreamSessionResponse{
 			Payload: &deskv1.StreamSessionResponse_Event{Event: toProtoSessionEvent(ev)},
@@ -835,6 +849,9 @@ func toProtoChatSession(cs ChatSession) *deskv1.ChatSession {
 	if !cs.Updated.IsZero() {
 		pb.UpdatedAt = timestamppb.New(cs.Updated)
 	}
+	for _, b := range cs.Bindings {
+		pb.Bindings = append(pb.Bindings, toProtoRoomBinding(b))
+	}
 	return pb
 }
 
@@ -911,7 +928,13 @@ func toProtoSessionEvent(ev rpc.SessionEvent) *deskv1.SessionEvent {
 		pb.Images = append(pb.Images, &deskv1.SessionImage{MimeType: img.MimeType, Data: img.Data})
 	}
 	for _, m := range ev.Messages {
-		pb.Messages = append(pb.Messages, &deskv1.PromptMessage{Id: m.ID, From: m.From, Text: m.Text})
+		pb.Messages = append(pb.Messages, &deskv1.PromptMessage{
+			Id:      m.ID,
+			From:    m.From,
+			Text:    m.Text,
+			Origin:  toProtoOrigin(m.Origin),
+			Passive: m.Passive,
+		})
 	}
 	if ev.Tool != nil {
 		pb.Tool = &deskv1.ToolSummary{

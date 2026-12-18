@@ -70,6 +70,20 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 		}
 		plan.ReplyMode = mode
 		plan.Prompt = strings.TrimSpace(p.Prompt)
+		for _, b := range p.Bindings {
+			rb := domain.RoomBinding{
+				Gateway:     b.Gateway,
+				Channel:     b.Channel,
+				Session:     "pending",
+				Label:       b.Label,
+				Direction:   b.Direction,
+				RelayHumans: b.RelayHumans,
+				Meta:        b.Meta,
+			}
+			if err := rb.Validate(); err != nil {
+				return plan, err
+			}
+		}
 		if p.Text != "" || len(p.Attachments) > 0 {
 			if err := ValidateAttachments(p.Attachments); err != nil {
 				return plan, err
@@ -98,6 +112,20 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 		}
 		plan.Parent = parent
 		plan.Name = ThreadTitle(p.Name, p.Text)
+		for _, b := range p.Bindings {
+			rb := domain.RoomBinding{
+				Gateway:     b.Gateway,
+				Channel:     b.Channel,
+				Session:     "pending",
+				Label:       b.Label,
+				Direction:   b.Direction,
+				RelayHumans: b.RelayHumans,
+				Meta:        b.Meta,
+			}
+			if err := rb.Validate(); err != nil {
+				return plan, err
+			}
+		}
 		return plan, nil
 	}
 	t, err := s.Get(ctx, p.ID)
@@ -124,6 +152,25 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 			return plan, fmt.Errorf("%w: room prompt must be at most %d bytes", domain.ErrInvalid, MaxText)
 		}
 		plan.Prompt = strings.TrimSpace(p.Prompt)
+		return plan, nil
+	case ActionBind:
+		if p.Binding == nil {
+			return plan, fmt.Errorf("%w: binding is required", domain.ErrInvalid)
+		}
+		rb := domain.RoomBinding{
+			Gateway:     p.Binding.Gateway,
+			Channel:     p.Binding.Channel,
+			Session:     t.ID,
+			Label:       p.Binding.Label,
+			Direction:   p.Binding.Direction,
+			RelayHumans: p.Binding.RelayHumans,
+			Meta:        p.Binding.Meta,
+		}
+		return plan, rb.Validate()
+	case ActionUnbind:
+		if p.Binding == nil || p.Binding.Gateway == "" || p.Binding.Channel == "" {
+			return plan, fmt.Errorf("%w: binding gateway and channel are required", domain.ErrInvalid)
+		}
 		return plan, nil
 	case ActionConvert:
 		return plan, CheckConvert(t, f)

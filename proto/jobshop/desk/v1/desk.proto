@@ -27,6 +27,18 @@ service DeskService {
   rpc StreamLive(StreamLiveRequest) returns (stream StreamLiveResponse);
   rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse);
 
+  // Multi-gateway room bindings, gateway registry, and DB-backed runtime state.
+  rpc ListRoomBindings(ListRoomBindingsRequest) returns (ListRoomBindingsResponse);
+  rpc BindRoom(BindRoomRequest) returns (BindRoomResponse);
+  rpc UnbindRoom(UnbindRoomRequest) returns (UnbindRoomResponse);
+  rpc ListGateways(ListGatewaysRequest) returns (ListGatewaysResponse);
+  rpc UpsertGateway(UpsertGatewayRequest) returns (UpsertGatewayResponse);
+  rpc DeleteGateway(DeleteGatewayRequest) returns (DeleteGatewayResponse);
+  rpc GetGatewayState(GetGatewayStateRequest) returns (GetGatewayStateResponse);
+  rpc SetGatewayState(SetGatewayStateRequest) returns (SetGatewayStateResponse);
+  rpc ListGatewayStates(ListGatewayStatesRequest) returns (ListGatewayStatesResponse);
+  rpc DeleteGatewayState(DeleteGatewayStateRequest) returns (DeleteGatewayStateResponse);
+
   // Attention queue, work views, push subscriptions, and admin RPC bridge.
   rpc ListAttention(ListAttentionRequest) returns (ListAttentionResponse);
   rpc OpenAttentionChat(OpenAttentionChatRequest) returns (OpenAttentionChatResponse);
@@ -97,6 +109,7 @@ message ChatSession {
   string root_message = 13;
   int32 thread_count = 14;
   google.protobuf.Timestamp updated_at = 15;
+  repeated RoomBinding bindings = 16;
 }
 
 message ListChatsResponse {
@@ -120,6 +133,9 @@ message SendChatRequest {
   bool reply = 6;
   repeated string refs = 7;
   repeated Attachment attachments = 8;
+  string gateway = 9;
+  string channel = 10;
+  MessageOrigin origin = 11;
 }
 
 message SendChatResponse {
@@ -152,6 +168,8 @@ message ManageChatRequest {
   string root_message = 12;
   repeated string refs = 13;
   repeated Attachment attachments = 14;
+  RoomBindingInput binding = 15;
+  repeated RoomBindingInput bindings = 16;
 }
 
 message ManageChatResponse {
@@ -163,6 +181,8 @@ message PromptMessage {
   string id = 1;
   string from = 2;
   string text = 3;
+  MessageOrigin origin = 4;
+  bool passive = 5;
 }
 
 message SessionImage {
@@ -229,6 +249,8 @@ message StreamSessionRequest {
   string id = 1;
   int64 since_seq = 2;
   int64 tail = 3;
+  string gateway = 4;
+  string channel = 5;
 }
 
 message StreamSessionEnd {
@@ -416,4 +438,169 @@ message CallAdminMethodRequest {
 
 message CallAdminMethodResponse {
   bytes result_json = 1;
+}
+
+message MessageOrigin {
+  string gateway = 1;
+  string channel = 2;
+  string message_id = 3;
+  string author = 4;
+  string author_id = 5;
+}
+
+message RoomBinding {
+  string gateway = 1;
+  string channel = 2;
+  string session = 3;
+  string label = 4;
+  string direction = 5;
+  bool relay_humans = 6;
+  string source = 7;
+  map<string, string> meta = 8;
+  string created_by = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message RoomBindingInput {
+  string gateway = 1;
+  string channel = 2;
+  string label = 3;
+  string direction = 4;
+  optional bool relay_humans = 5;
+  map<string, string> meta = 6;
+}
+
+message ListRoomBindingsRequest {
+  string session = 1;
+  string gateway = 2;
+  string channel = 3;
+}
+
+message ListRoomBindingsResponse {
+  repeated RoomBinding bindings = 1;
+}
+
+message BindRoomRequest {
+  string session = 1;
+  string gateway = 2;
+  string channel = 3;
+  string label = 4;
+  string direction = 5;
+  optional bool relay_humans = 6;
+  map<string, string> meta = 7;
+}
+
+message BindRoomResponse {
+  RoomBinding binding = 1;
+}
+
+message UnbindRoomRequest {
+  string gateway = 1;
+  string channel = 2;
+  string session = 3;
+}
+
+message UnbindRoomResponse {
+  bool removed = 1;
+}
+
+message GatewayRecord {
+  string name = 1;
+  string kind = 2;
+  string label = 3;
+  bool enabled = 4;
+  bytes config_json = 5;
+  string status = 6;
+  string error = 7;
+  string source = 8;
+  google.protobuf.Timestamp last_seen_at = 9;
+  string updated_by = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message ListGatewaysRequest {
+  string kind = 1;
+}
+
+message ListGatewaysResponse {
+  repeated GatewayRecord gateways = 1;
+}
+
+message UpsertGatewayRequest {
+  string name = 1;
+  string kind = 2;
+  string label = 3;
+  optional bool enabled = 4;
+  bytes config_json = 5;
+  string status = 6;
+  string error = 7;
+  bool seen = 8;
+}
+
+message UpsertGatewayResponse {
+  GatewayRecord gateway = 1;
+}
+
+message DeleteGatewayRequest {
+  string name = 1;
+}
+
+message DeleteGatewayResponse {
+  bool removed = 1;
+}
+
+message GatewayState {
+  string gateway = 1;
+  string scope = 2;
+  string session = 3;
+  string channel = 4;
+  int64 last_seq = 5;
+  string cursor = 6;
+  bytes data_json = 7;
+  int64 revision = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message GetGatewayStateRequest {
+  string gateway = 1;
+  string scope = 2;
+}
+
+message GetGatewayStateResponse {
+  GatewayState state = 1;
+}
+
+message SetGatewayStateRequest {
+  string gateway = 1;
+  string scope = 2;
+  string session = 3;
+  string channel = 4;
+  int64 last_seq = 5;
+  string cursor = 6;
+  bytes data_json = 7;
+  int64 if_revision = 8;
+}
+
+message SetGatewayStateResponse {
+  GatewayState state = 1;
+}
+
+message ListGatewayStatesRequest {
+  string gateway = 1;
+  string session = 2;
+  string channel = 3;
+}
+
+message ListGatewayStatesResponse {
+  repeated GatewayState states = 1;
+}
+
+message DeleteGatewayStateRequest {
+  string gateway = 1;
+  string scope = 2;
+}
+
+message DeleteGatewayStateResponse {
+  bool removed = 1;
 }

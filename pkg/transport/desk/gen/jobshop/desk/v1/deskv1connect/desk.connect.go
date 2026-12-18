@@ -63,6 +63,34 @@ const (
 	// DeskServiceStreamEventsProcedure is the fully-qualified name of the DeskService's StreamEvents
 	// RPC.
 	DeskServiceStreamEventsProcedure = "/jobshop.desk.v1.DeskService/StreamEvents"
+	// DeskServiceListRoomBindingsProcedure is the fully-qualified name of the DeskService's
+	// ListRoomBindings RPC.
+	DeskServiceListRoomBindingsProcedure = "/jobshop.desk.v1.DeskService/ListRoomBindings"
+	// DeskServiceBindRoomProcedure is the fully-qualified name of the DeskService's BindRoom RPC.
+	DeskServiceBindRoomProcedure = "/jobshop.desk.v1.DeskService/BindRoom"
+	// DeskServiceUnbindRoomProcedure is the fully-qualified name of the DeskService's UnbindRoom RPC.
+	DeskServiceUnbindRoomProcedure = "/jobshop.desk.v1.DeskService/UnbindRoom"
+	// DeskServiceListGatewaysProcedure is the fully-qualified name of the DeskService's ListGateways
+	// RPC.
+	DeskServiceListGatewaysProcedure = "/jobshop.desk.v1.DeskService/ListGateways"
+	// DeskServiceUpsertGatewayProcedure is the fully-qualified name of the DeskService's UpsertGateway
+	// RPC.
+	DeskServiceUpsertGatewayProcedure = "/jobshop.desk.v1.DeskService/UpsertGateway"
+	// DeskServiceDeleteGatewayProcedure is the fully-qualified name of the DeskService's DeleteGateway
+	// RPC.
+	DeskServiceDeleteGatewayProcedure = "/jobshop.desk.v1.DeskService/DeleteGateway"
+	// DeskServiceGetGatewayStateProcedure is the fully-qualified name of the DeskService's
+	// GetGatewayState RPC.
+	DeskServiceGetGatewayStateProcedure = "/jobshop.desk.v1.DeskService/GetGatewayState"
+	// DeskServiceSetGatewayStateProcedure is the fully-qualified name of the DeskService's
+	// SetGatewayState RPC.
+	DeskServiceSetGatewayStateProcedure = "/jobshop.desk.v1.DeskService/SetGatewayState"
+	// DeskServiceListGatewayStatesProcedure is the fully-qualified name of the DeskService's
+	// ListGatewayStates RPC.
+	DeskServiceListGatewayStatesProcedure = "/jobshop.desk.v1.DeskService/ListGatewayStates"
+	// DeskServiceDeleteGatewayStateProcedure is the fully-qualified name of the DeskService's
+	// DeleteGatewayState RPC.
+	DeskServiceDeleteGatewayStateProcedure = "/jobshop.desk.v1.DeskService/DeleteGatewayState"
 	// DeskServiceListAttentionProcedure is the fully-qualified name of the DeskService's ListAttention
 	// RPC.
 	DeskServiceListAttentionProcedure = "/jobshop.desk.v1.DeskService/ListAttention"
@@ -115,6 +143,17 @@ type DeskServiceClient interface {
 	StreamSession(context.Context, *connect.Request[v1.StreamSessionRequest]) (*connect.ServerStreamForClient[v1.StreamSessionResponse], error)
 	StreamLive(context.Context, *connect.Request[v1.StreamLiveRequest]) (*connect.ServerStreamForClient[v1.StreamLiveResponse], error)
 	StreamEvents(context.Context, *connect.Request[v1.StreamEventsRequest]) (*connect.ServerStreamForClient[v1.StreamEventsResponse], error)
+	// Multi-gateway room bindings, gateway registry, and DB-backed runtime state.
+	ListRoomBindings(context.Context, *connect.Request[v1.ListRoomBindingsRequest]) (*connect.Response[v1.ListRoomBindingsResponse], error)
+	BindRoom(context.Context, *connect.Request[v1.BindRoomRequest]) (*connect.Response[v1.BindRoomResponse], error)
+	UnbindRoom(context.Context, *connect.Request[v1.UnbindRoomRequest]) (*connect.Response[v1.UnbindRoomResponse], error)
+	ListGateways(context.Context, *connect.Request[v1.ListGatewaysRequest]) (*connect.Response[v1.ListGatewaysResponse], error)
+	UpsertGateway(context.Context, *connect.Request[v1.UpsertGatewayRequest]) (*connect.Response[v1.UpsertGatewayResponse], error)
+	DeleteGateway(context.Context, *connect.Request[v1.DeleteGatewayRequest]) (*connect.Response[v1.DeleteGatewayResponse], error)
+	GetGatewayState(context.Context, *connect.Request[v1.GetGatewayStateRequest]) (*connect.Response[v1.GetGatewayStateResponse], error)
+	SetGatewayState(context.Context, *connect.Request[v1.SetGatewayStateRequest]) (*connect.Response[v1.SetGatewayStateResponse], error)
+	ListGatewayStates(context.Context, *connect.Request[v1.ListGatewayStatesRequest]) (*connect.Response[v1.ListGatewayStatesResponse], error)
+	DeleteGatewayState(context.Context, *connect.Request[v1.DeleteGatewayStateRequest]) (*connect.Response[v1.DeleteGatewayStateResponse], error)
 	// Attention queue, work views, push subscriptions, and admin RPC bridge.
 	ListAttention(context.Context, *connect.Request[v1.ListAttentionRequest]) (*connect.Response[v1.ListAttentionResponse], error)
 	OpenAttentionChat(context.Context, *connect.Request[v1.OpenAttentionChatRequest]) (*connect.Response[v1.OpenAttentionChatResponse], error)
@@ -219,6 +258,66 @@ func NewDeskServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(deskServiceMethods.ByName("StreamEvents")),
 			connect.WithClientOptions(opts...),
 		),
+		listRoomBindings: connect.NewClient[v1.ListRoomBindingsRequest, v1.ListRoomBindingsResponse](
+			httpClient,
+			baseURL+DeskServiceListRoomBindingsProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("ListRoomBindings")),
+			connect.WithClientOptions(opts...),
+		),
+		bindRoom: connect.NewClient[v1.BindRoomRequest, v1.BindRoomResponse](
+			httpClient,
+			baseURL+DeskServiceBindRoomProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("BindRoom")),
+			connect.WithClientOptions(opts...),
+		),
+		unbindRoom: connect.NewClient[v1.UnbindRoomRequest, v1.UnbindRoomResponse](
+			httpClient,
+			baseURL+DeskServiceUnbindRoomProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("UnbindRoom")),
+			connect.WithClientOptions(opts...),
+		),
+		listGateways: connect.NewClient[v1.ListGatewaysRequest, v1.ListGatewaysResponse](
+			httpClient,
+			baseURL+DeskServiceListGatewaysProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("ListGateways")),
+			connect.WithClientOptions(opts...),
+		),
+		upsertGateway: connect.NewClient[v1.UpsertGatewayRequest, v1.UpsertGatewayResponse](
+			httpClient,
+			baseURL+DeskServiceUpsertGatewayProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("UpsertGateway")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteGateway: connect.NewClient[v1.DeleteGatewayRequest, v1.DeleteGatewayResponse](
+			httpClient,
+			baseURL+DeskServiceDeleteGatewayProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("DeleteGateway")),
+			connect.WithClientOptions(opts...),
+		),
+		getGatewayState: connect.NewClient[v1.GetGatewayStateRequest, v1.GetGatewayStateResponse](
+			httpClient,
+			baseURL+DeskServiceGetGatewayStateProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("GetGatewayState")),
+			connect.WithClientOptions(opts...),
+		),
+		setGatewayState: connect.NewClient[v1.SetGatewayStateRequest, v1.SetGatewayStateResponse](
+			httpClient,
+			baseURL+DeskServiceSetGatewayStateProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("SetGatewayState")),
+			connect.WithClientOptions(opts...),
+		),
+		listGatewayStates: connect.NewClient[v1.ListGatewayStatesRequest, v1.ListGatewayStatesResponse](
+			httpClient,
+			baseURL+DeskServiceListGatewayStatesProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("ListGatewayStates")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteGatewayState: connect.NewClient[v1.DeleteGatewayStateRequest, v1.DeleteGatewayStateResponse](
+			httpClient,
+			baseURL+DeskServiceDeleteGatewayStateProcedure,
+			connect.WithSchema(deskServiceMethods.ByName("DeleteGatewayState")),
+			connect.WithClientOptions(opts...),
+		),
 		listAttention: connect.NewClient[v1.ListAttentionRequest, v1.ListAttentionResponse](
 			httpClient,
 			baseURL+DeskServiceListAttentionProcedure,
@@ -296,31 +395,41 @@ func NewDeskServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 
 // deskServiceClient implements DeskServiceClient.
 type deskServiceClient struct {
-	getWhoami         *connect.Client[v1.GetWhoamiRequest, v1.GetWhoamiResponse]
-	listEmbeds        *connect.Client[v1.ListEmbedsRequest, v1.ListEmbedsResponse]
-	getFocus          *connect.Client[v1.GetFocusRequest, v1.GetFocusResponse]
-	setFocus          *connect.Client[v1.SetFocusRequest, v1.SetFocusResponse]
-	listChats         *connect.Client[v1.ListChatsRequest, v1.ListChatsResponse]
-	sendChat          *connect.Client[v1.SendChatRequest, v1.SendChatResponse]
-	cancelChat        *connect.Client[v1.CancelChatRequest, v1.CancelChatResponse]
-	manageChat        *connect.Client[v1.ManageChatRequest, v1.ManageChatResponse]
-	listSessionEvents *connect.Client[v1.ListSessionEventsRequest, v1.ListSessionEventsResponse]
-	getSessionJournal *connect.Client[v1.GetSessionJournalRequest, v1.GetSessionJournalResponse]
-	streamSession     *connect.Client[v1.StreamSessionRequest, v1.StreamSessionResponse]
-	streamLive        *connect.Client[v1.StreamLiveRequest, v1.StreamLiveResponse]
-	streamEvents      *connect.Client[v1.StreamEventsRequest, v1.StreamEventsResponse]
-	listAttention     *connect.Client[v1.ListAttentionRequest, v1.ListAttentionResponse]
-	openAttentionChat *connect.Client[v1.OpenAttentionChatRequest, v1.OpenAttentionChatResponse]
-	answerAttention   *connect.Client[v1.AnswerAttentionRequest, v1.AnswerAttentionResponse]
-	getOverview       *connect.Client[v1.GetOverviewRequest, v1.GetOverviewResponse]
-	getTrace          *connect.Client[v1.GetTraceRequest, v1.GetTraceResponse]
-	getSystem         *connect.Client[v1.GetSystemRequest, v1.GetSystemResponse]
-	getImprovements   *connect.Client[v1.GetImprovementsRequest, v1.GetImprovementsResponse]
-	getPushKey        *connect.Client[v1.GetPushKeyRequest, v1.GetPushKeyResponse]
-	subscribePush     *connect.Client[v1.SubscribePushRequest, v1.SubscribePushResponse]
-	unsubscribePush   *connect.Client[v1.UnsubscribePushRequest, v1.UnsubscribePushResponse]
-	listAdminMethods  *connect.Client[v1.ListAdminMethodsRequest, v1.ListAdminMethodsResponse]
-	callAdminMethod   *connect.Client[v1.CallAdminMethodRequest, v1.CallAdminMethodResponse]
+	getWhoami          *connect.Client[v1.GetWhoamiRequest, v1.GetWhoamiResponse]
+	listEmbeds         *connect.Client[v1.ListEmbedsRequest, v1.ListEmbedsResponse]
+	getFocus           *connect.Client[v1.GetFocusRequest, v1.GetFocusResponse]
+	setFocus           *connect.Client[v1.SetFocusRequest, v1.SetFocusResponse]
+	listChats          *connect.Client[v1.ListChatsRequest, v1.ListChatsResponse]
+	sendChat           *connect.Client[v1.SendChatRequest, v1.SendChatResponse]
+	cancelChat         *connect.Client[v1.CancelChatRequest, v1.CancelChatResponse]
+	manageChat         *connect.Client[v1.ManageChatRequest, v1.ManageChatResponse]
+	listSessionEvents  *connect.Client[v1.ListSessionEventsRequest, v1.ListSessionEventsResponse]
+	getSessionJournal  *connect.Client[v1.GetSessionJournalRequest, v1.GetSessionJournalResponse]
+	streamSession      *connect.Client[v1.StreamSessionRequest, v1.StreamSessionResponse]
+	streamLive         *connect.Client[v1.StreamLiveRequest, v1.StreamLiveResponse]
+	streamEvents       *connect.Client[v1.StreamEventsRequest, v1.StreamEventsResponse]
+	listRoomBindings   *connect.Client[v1.ListRoomBindingsRequest, v1.ListRoomBindingsResponse]
+	bindRoom           *connect.Client[v1.BindRoomRequest, v1.BindRoomResponse]
+	unbindRoom         *connect.Client[v1.UnbindRoomRequest, v1.UnbindRoomResponse]
+	listGateways       *connect.Client[v1.ListGatewaysRequest, v1.ListGatewaysResponse]
+	upsertGateway      *connect.Client[v1.UpsertGatewayRequest, v1.UpsertGatewayResponse]
+	deleteGateway      *connect.Client[v1.DeleteGatewayRequest, v1.DeleteGatewayResponse]
+	getGatewayState    *connect.Client[v1.GetGatewayStateRequest, v1.GetGatewayStateResponse]
+	setGatewayState    *connect.Client[v1.SetGatewayStateRequest, v1.SetGatewayStateResponse]
+	listGatewayStates  *connect.Client[v1.ListGatewayStatesRequest, v1.ListGatewayStatesResponse]
+	deleteGatewayState *connect.Client[v1.DeleteGatewayStateRequest, v1.DeleteGatewayStateResponse]
+	listAttention      *connect.Client[v1.ListAttentionRequest, v1.ListAttentionResponse]
+	openAttentionChat  *connect.Client[v1.OpenAttentionChatRequest, v1.OpenAttentionChatResponse]
+	answerAttention    *connect.Client[v1.AnswerAttentionRequest, v1.AnswerAttentionResponse]
+	getOverview        *connect.Client[v1.GetOverviewRequest, v1.GetOverviewResponse]
+	getTrace           *connect.Client[v1.GetTraceRequest, v1.GetTraceResponse]
+	getSystem          *connect.Client[v1.GetSystemRequest, v1.GetSystemResponse]
+	getImprovements    *connect.Client[v1.GetImprovementsRequest, v1.GetImprovementsResponse]
+	getPushKey         *connect.Client[v1.GetPushKeyRequest, v1.GetPushKeyResponse]
+	subscribePush      *connect.Client[v1.SubscribePushRequest, v1.SubscribePushResponse]
+	unsubscribePush    *connect.Client[v1.UnsubscribePushRequest, v1.UnsubscribePushResponse]
+	listAdminMethods   *connect.Client[v1.ListAdminMethodsRequest, v1.ListAdminMethodsResponse]
+	callAdminMethod    *connect.Client[v1.CallAdminMethodRequest, v1.CallAdminMethodResponse]
 }
 
 // GetWhoami calls jobshop.desk.v1.DeskService.GetWhoami.
@@ -386,6 +495,56 @@ func (c *deskServiceClient) StreamLive(ctx context.Context, req *connect.Request
 // StreamEvents calls jobshop.desk.v1.DeskService.StreamEvents.
 func (c *deskServiceClient) StreamEvents(ctx context.Context, req *connect.Request[v1.StreamEventsRequest]) (*connect.ServerStreamForClient[v1.StreamEventsResponse], error) {
 	return c.streamEvents.CallServerStream(ctx, req)
+}
+
+// ListRoomBindings calls jobshop.desk.v1.DeskService.ListRoomBindings.
+func (c *deskServiceClient) ListRoomBindings(ctx context.Context, req *connect.Request[v1.ListRoomBindingsRequest]) (*connect.Response[v1.ListRoomBindingsResponse], error) {
+	return c.listRoomBindings.CallUnary(ctx, req)
+}
+
+// BindRoom calls jobshop.desk.v1.DeskService.BindRoom.
+func (c *deskServiceClient) BindRoom(ctx context.Context, req *connect.Request[v1.BindRoomRequest]) (*connect.Response[v1.BindRoomResponse], error) {
+	return c.bindRoom.CallUnary(ctx, req)
+}
+
+// UnbindRoom calls jobshop.desk.v1.DeskService.UnbindRoom.
+func (c *deskServiceClient) UnbindRoom(ctx context.Context, req *connect.Request[v1.UnbindRoomRequest]) (*connect.Response[v1.UnbindRoomResponse], error) {
+	return c.unbindRoom.CallUnary(ctx, req)
+}
+
+// ListGateways calls jobshop.desk.v1.DeskService.ListGateways.
+func (c *deskServiceClient) ListGateways(ctx context.Context, req *connect.Request[v1.ListGatewaysRequest]) (*connect.Response[v1.ListGatewaysResponse], error) {
+	return c.listGateways.CallUnary(ctx, req)
+}
+
+// UpsertGateway calls jobshop.desk.v1.DeskService.UpsertGateway.
+func (c *deskServiceClient) UpsertGateway(ctx context.Context, req *connect.Request[v1.UpsertGatewayRequest]) (*connect.Response[v1.UpsertGatewayResponse], error) {
+	return c.upsertGateway.CallUnary(ctx, req)
+}
+
+// DeleteGateway calls jobshop.desk.v1.DeskService.DeleteGateway.
+func (c *deskServiceClient) DeleteGateway(ctx context.Context, req *connect.Request[v1.DeleteGatewayRequest]) (*connect.Response[v1.DeleteGatewayResponse], error) {
+	return c.deleteGateway.CallUnary(ctx, req)
+}
+
+// GetGatewayState calls jobshop.desk.v1.DeskService.GetGatewayState.
+func (c *deskServiceClient) GetGatewayState(ctx context.Context, req *connect.Request[v1.GetGatewayStateRequest]) (*connect.Response[v1.GetGatewayStateResponse], error) {
+	return c.getGatewayState.CallUnary(ctx, req)
+}
+
+// SetGatewayState calls jobshop.desk.v1.DeskService.SetGatewayState.
+func (c *deskServiceClient) SetGatewayState(ctx context.Context, req *connect.Request[v1.SetGatewayStateRequest]) (*connect.Response[v1.SetGatewayStateResponse], error) {
+	return c.setGatewayState.CallUnary(ctx, req)
+}
+
+// ListGatewayStates calls jobshop.desk.v1.DeskService.ListGatewayStates.
+func (c *deskServiceClient) ListGatewayStates(ctx context.Context, req *connect.Request[v1.ListGatewayStatesRequest]) (*connect.Response[v1.ListGatewayStatesResponse], error) {
+	return c.listGatewayStates.CallUnary(ctx, req)
+}
+
+// DeleteGatewayState calls jobshop.desk.v1.DeskService.DeleteGatewayState.
+func (c *deskServiceClient) DeleteGatewayState(ctx context.Context, req *connect.Request[v1.DeleteGatewayStateRequest]) (*connect.Response[v1.DeleteGatewayStateResponse], error) {
+	return c.deleteGatewayState.CallUnary(ctx, req)
 }
 
 // ListAttention calls jobshop.desk.v1.DeskService.ListAttention.
@@ -466,6 +625,17 @@ type DeskServiceHandler interface {
 	StreamSession(context.Context, *connect.Request[v1.StreamSessionRequest], *connect.ServerStream[v1.StreamSessionResponse]) error
 	StreamLive(context.Context, *connect.Request[v1.StreamLiveRequest], *connect.ServerStream[v1.StreamLiveResponse]) error
 	StreamEvents(context.Context, *connect.Request[v1.StreamEventsRequest], *connect.ServerStream[v1.StreamEventsResponse]) error
+	// Multi-gateway room bindings, gateway registry, and DB-backed runtime state.
+	ListRoomBindings(context.Context, *connect.Request[v1.ListRoomBindingsRequest]) (*connect.Response[v1.ListRoomBindingsResponse], error)
+	BindRoom(context.Context, *connect.Request[v1.BindRoomRequest]) (*connect.Response[v1.BindRoomResponse], error)
+	UnbindRoom(context.Context, *connect.Request[v1.UnbindRoomRequest]) (*connect.Response[v1.UnbindRoomResponse], error)
+	ListGateways(context.Context, *connect.Request[v1.ListGatewaysRequest]) (*connect.Response[v1.ListGatewaysResponse], error)
+	UpsertGateway(context.Context, *connect.Request[v1.UpsertGatewayRequest]) (*connect.Response[v1.UpsertGatewayResponse], error)
+	DeleteGateway(context.Context, *connect.Request[v1.DeleteGatewayRequest]) (*connect.Response[v1.DeleteGatewayResponse], error)
+	GetGatewayState(context.Context, *connect.Request[v1.GetGatewayStateRequest]) (*connect.Response[v1.GetGatewayStateResponse], error)
+	SetGatewayState(context.Context, *connect.Request[v1.SetGatewayStateRequest]) (*connect.Response[v1.SetGatewayStateResponse], error)
+	ListGatewayStates(context.Context, *connect.Request[v1.ListGatewayStatesRequest]) (*connect.Response[v1.ListGatewayStatesResponse], error)
+	DeleteGatewayState(context.Context, *connect.Request[v1.DeleteGatewayStateRequest]) (*connect.Response[v1.DeleteGatewayStateResponse], error)
 	// Attention queue, work views, push subscriptions, and admin RPC bridge.
 	ListAttention(context.Context, *connect.Request[v1.ListAttentionRequest]) (*connect.Response[v1.ListAttentionResponse], error)
 	OpenAttentionChat(context.Context, *connect.Request[v1.OpenAttentionChatRequest]) (*connect.Response[v1.OpenAttentionChatResponse], error)
@@ -564,6 +734,66 @@ func NewDeskServiceHandler(svc DeskServiceHandler, opts ...connect.HandlerOption
 		DeskServiceStreamEventsProcedure,
 		svc.StreamEvents,
 		connect.WithSchema(deskServiceMethods.ByName("StreamEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceListRoomBindingsHandler := connect.NewUnaryHandler(
+		DeskServiceListRoomBindingsProcedure,
+		svc.ListRoomBindings,
+		connect.WithSchema(deskServiceMethods.ByName("ListRoomBindings")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceBindRoomHandler := connect.NewUnaryHandler(
+		DeskServiceBindRoomProcedure,
+		svc.BindRoom,
+		connect.WithSchema(deskServiceMethods.ByName("BindRoom")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceUnbindRoomHandler := connect.NewUnaryHandler(
+		DeskServiceUnbindRoomProcedure,
+		svc.UnbindRoom,
+		connect.WithSchema(deskServiceMethods.ByName("UnbindRoom")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceListGatewaysHandler := connect.NewUnaryHandler(
+		DeskServiceListGatewaysProcedure,
+		svc.ListGateways,
+		connect.WithSchema(deskServiceMethods.ByName("ListGateways")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceUpsertGatewayHandler := connect.NewUnaryHandler(
+		DeskServiceUpsertGatewayProcedure,
+		svc.UpsertGateway,
+		connect.WithSchema(deskServiceMethods.ByName("UpsertGateway")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceDeleteGatewayHandler := connect.NewUnaryHandler(
+		DeskServiceDeleteGatewayProcedure,
+		svc.DeleteGateway,
+		connect.WithSchema(deskServiceMethods.ByName("DeleteGateway")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceGetGatewayStateHandler := connect.NewUnaryHandler(
+		DeskServiceGetGatewayStateProcedure,
+		svc.GetGatewayState,
+		connect.WithSchema(deskServiceMethods.ByName("GetGatewayState")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceSetGatewayStateHandler := connect.NewUnaryHandler(
+		DeskServiceSetGatewayStateProcedure,
+		svc.SetGatewayState,
+		connect.WithSchema(deskServiceMethods.ByName("SetGatewayState")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceListGatewayStatesHandler := connect.NewUnaryHandler(
+		DeskServiceListGatewayStatesProcedure,
+		svc.ListGatewayStates,
+		connect.WithSchema(deskServiceMethods.ByName("ListGatewayStates")),
+		connect.WithHandlerOptions(opts...),
+	)
+	deskServiceDeleteGatewayStateHandler := connect.NewUnaryHandler(
+		DeskServiceDeleteGatewayStateProcedure,
+		svc.DeleteGatewayState,
+		connect.WithSchema(deskServiceMethods.ByName("DeleteGatewayState")),
 		connect.WithHandlerOptions(opts...),
 	)
 	deskServiceListAttentionHandler := connect.NewUnaryHandler(
@@ -666,6 +896,26 @@ func NewDeskServiceHandler(svc DeskServiceHandler, opts ...connect.HandlerOption
 			deskServiceStreamLiveHandler.ServeHTTP(w, r)
 		case DeskServiceStreamEventsProcedure:
 			deskServiceStreamEventsHandler.ServeHTTP(w, r)
+		case DeskServiceListRoomBindingsProcedure:
+			deskServiceListRoomBindingsHandler.ServeHTTP(w, r)
+		case DeskServiceBindRoomProcedure:
+			deskServiceBindRoomHandler.ServeHTTP(w, r)
+		case DeskServiceUnbindRoomProcedure:
+			deskServiceUnbindRoomHandler.ServeHTTP(w, r)
+		case DeskServiceListGatewaysProcedure:
+			deskServiceListGatewaysHandler.ServeHTTP(w, r)
+		case DeskServiceUpsertGatewayProcedure:
+			deskServiceUpsertGatewayHandler.ServeHTTP(w, r)
+		case DeskServiceDeleteGatewayProcedure:
+			deskServiceDeleteGatewayHandler.ServeHTTP(w, r)
+		case DeskServiceGetGatewayStateProcedure:
+			deskServiceGetGatewayStateHandler.ServeHTTP(w, r)
+		case DeskServiceSetGatewayStateProcedure:
+			deskServiceSetGatewayStateHandler.ServeHTTP(w, r)
+		case DeskServiceListGatewayStatesProcedure:
+			deskServiceListGatewayStatesHandler.ServeHTTP(w, r)
+		case DeskServiceDeleteGatewayStateProcedure:
+			deskServiceDeleteGatewayStateHandler.ServeHTTP(w, r)
 		case DeskServiceListAttentionProcedure:
 			deskServiceListAttentionHandler.ServeHTTP(w, r)
 		case DeskServiceOpenAttentionChatProcedure:
@@ -749,6 +999,46 @@ func (UnimplementedDeskServiceHandler) StreamLive(context.Context, *connect.Requ
 
 func (UnimplementedDeskServiceHandler) StreamEvents(context.Context, *connect.Request[v1.StreamEventsRequest], *connect.ServerStream[v1.StreamEventsResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.StreamEvents is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) ListRoomBindings(context.Context, *connect.Request[v1.ListRoomBindingsRequest]) (*connect.Response[v1.ListRoomBindingsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.ListRoomBindings is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) BindRoom(context.Context, *connect.Request[v1.BindRoomRequest]) (*connect.Response[v1.BindRoomResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.BindRoom is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) UnbindRoom(context.Context, *connect.Request[v1.UnbindRoomRequest]) (*connect.Response[v1.UnbindRoomResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.UnbindRoom is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) ListGateways(context.Context, *connect.Request[v1.ListGatewaysRequest]) (*connect.Response[v1.ListGatewaysResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.ListGateways is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) UpsertGateway(context.Context, *connect.Request[v1.UpsertGatewayRequest]) (*connect.Response[v1.UpsertGatewayResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.UpsertGateway is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) DeleteGateway(context.Context, *connect.Request[v1.DeleteGatewayRequest]) (*connect.Response[v1.DeleteGatewayResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.DeleteGateway is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) GetGatewayState(context.Context, *connect.Request[v1.GetGatewayStateRequest]) (*connect.Response[v1.GetGatewayStateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.GetGatewayState is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) SetGatewayState(context.Context, *connect.Request[v1.SetGatewayStateRequest]) (*connect.Response[v1.SetGatewayStateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.SetGatewayState is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) ListGatewayStates(context.Context, *connect.Request[v1.ListGatewayStatesRequest]) (*connect.Response[v1.ListGatewayStatesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.ListGatewayStates is not implemented"))
+}
+
+func (UnimplementedDeskServiceHandler) DeleteGatewayState(context.Context, *connect.Request[v1.DeleteGatewayStateRequest]) (*connect.Response[v1.DeleteGatewayStateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("jobshop.desk.v1.DeskService.DeleteGatewayState is not implemented"))
 }
 
 func (UnimplementedDeskServiceHandler) ListAttention(context.Context, *connect.Request[v1.ListAttentionRequest]) (*connect.Response[v1.ListAttentionResponse], error) {

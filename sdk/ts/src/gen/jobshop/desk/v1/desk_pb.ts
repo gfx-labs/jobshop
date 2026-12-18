@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file jobshop/desk/v1/desk.proto.
  */
 export const file_jobshop_desk_v1_desk: GenFile = /*@__PURE__*/
-  fileDesc("Chpqb2JzaG9wL2Rlc2svdjEvZGVzay5wcm90bxIPam9ic2hvcC5kZXNrLnYxIhIKEEdldFdob2FtaVJlcXVlc3QieAoRR2V0V2hvYW1pUmVzcG9uc2USDAoEdXNlchgBIAEoCRIMCgRyb2xlGAIgASgJEhAKCHByb2plY3RzGAMgAygJEgwKBHRhZ3MYBCADKAkSEgoKY2hhdF9wb29scxgFIAMoCRITCgthcGlfdmVyc2lvbhgGIAEoCSITChFMaXN0RW1iZWRzUmVxdWVzdCJPCgVFbWJlZBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRILCgN1cmwYAyABKAkSDwoHc2FuZGJveBgEIAEoCRINCgVhbGxvdxgFIAEoCSI8ChJMaXN0RW1iZWRzUmVzcG9uc2USJgoGZW1iZWRzGAEgAygLMhYuam9ic2hvcC5kZXNrLnYxLkVtYmVkIhEKD0dldEZvY3VzUmVxdWVzdCJCChBHZXRGb2N1c1Jlc3BvbnNlEi4KCmxhc3RfZm9jdXMYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhEKD1NldEZvY3VzUmVxdWVzdCJCChBTZXRGb2N1c1Jlc3BvbnNlEi4KCmxhc3RfZm9jdXMYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhIKEExpc3RDaGF0c1JlcXVlc3QiqAIKC0NoYXRTZXNzaW9uEgoKAmlkGAEgASgJEgsKA2tleRgCIAEoCRIMCgRwb29sGAMgASgJEg0KBXRpdGxlGAQgASgJEg0KBWFsaXZlGAUgASgIEg0KBXN0YXRlGAYgASgJEg0KBW5hbWVkGAcgASgIEgwKBHJvb20YCCABKAgSEgoKcmVwbHlfbW9kZRgJIAEoCRIOCgZwcm9tcHQYCiABKAkSFgoOcGFyZW50X3Nlc3Npb24YCyABKAkSEAoIcm9vdF9zZXEYDCABKAMSFAoMcm9vdF9tZXNzYWdlGA0gASgJEhQKDHRocmVhZF9jb3VudBgOIAEoBRIuCgp1cGRhdGVkX2F0GA8gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJoChFMaXN0Q2hhdHNSZXNwb25zZRIUCgxkZWZhdWx0X3Bvb2wYASABKAkSDQoFcG9vbHMYAiADKAkSLgoIc2Vzc2lvbnMYAyADKAsyHC5qb2JzaG9wLmRlc2sudjEuQ2hhdFNlc3Npb24iOwoKQXR0YWNobWVudBIMCgRuYW1lGAEgASgJEhEKCW1pbWVfdHlwZRgCIAEoCRIMCgRkYXRhGAMgASgMIrEBCg9TZW5kQ2hhdFJlcXVlc3QSDwoHc2Vzc2lvbhgBIAEoCRILCgNrZXkYAiABKAkSDAoEdGV4dBgDIAEoCRIRCglpbnRlcnJ1cHQYBCABKAgSEAoIbm9fcmVwbHkYBSABKAgSDQoFcmVwbHkYBiABKAgSDAoEcmVmcxgHIAMoCRIwCgthdHRhY2htZW50cxgIIAMoCzIbLmpvYnNob3AuZGVzay52MS5BdHRhY2htZW50IkgKEFNlbmRDaGF0UmVzcG9uc2USDwoHc2Vzc2lvbhgBIAEoCRISCgptZXNzYWdlX2lkGAIgASgJEg8KB3N0YXJ0ZWQYAyABKAgiJAoRQ2FuY2VsQ2hhdFJlcXVlc3QSDwoHc2Vzc2lvbhgBIAEoCSIzChJDYW5jZWxDaGF0UmVzcG9uc2USCgoCaWQYASABKAkSEQoJY2FuY2VsbGVkGAIgASgIIpsCChFNYW5hZ2VDaGF0UmVxdWVzdBIOCgZhY3Rpb24YASABKAkSCgoCaWQYAiABKAkSDAoEcG9vbBgDIAEoCRILCgNrZXkYBCABKAkSDAoEbmFtZRgFIAEoCRIMCgR0ZXh0GAYgASgJEg8KB2NvbnRleHQYByABKAkSDgoGcHJvbXB0GAggASgJEhIKCnJlcGx5X21vZGUYCSABKAkSFgoOcGFyZW50X3Nlc3Npb24YCiABKAkSEAoIcm9vdF9zZXEYCyABKAMSFAoMcm9vdF9tZXNzYWdlGAwgASgJEgwKBHJlZnMYDSADKAkSMAoLYXR0YWNobWVudHMYDiADKAsyGy5qb2JzaG9wLmRlc2sudjEuQXR0YWNobWVudCJeChJNYW5hZ2VDaGF0UmVzcG9uc2USLQoHc2Vzc2lvbhgBIAEoCzIcLmpvYnNob3AuZGVzay52MS5DaGF0U2Vzc2lvbhIZChFzZXNzaW9uX2luZm9fanNvbhgCIAEoDCI3Cg1Qcm9tcHRNZXNzYWdlEgoKAmlkGAEgASgJEgwKBGZyb20YAiABKAkSDAoEdGV4dBgDIAEoCSIvCgxTZXNzaW9uSW1hZ2USEQoJbWltZV90eXBlGAEgASgJEgwKBGRhdGEYAiABKAkidwoLVG9vbFN1bW1hcnkSCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkSDgoGc3RhdHVzGAMgASgJEg0KBWlucHV0GAQgASgJEg4KBm91dHB1dBgFIAEoCRIOCgZ0YXJnZXQYBiABKAkSDgoGaW50ZW50GAcgASgJIiMKBVVzYWdlEgwKBHVzZWQYASABKAUSDAoEc2l6ZRgCIAEoBSKiAwoMU2Vzc2lvbkV2ZW50Eg8KB3Nlc3Npb24YASABKAkSCwoDc2VxGAIgASgDEg0KBWZpcnN0GAMgASgDEigKBHRpbWUYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBHR5cGUYBSABKAkSDAoEdGV4dBgGIAEoCRItCgZpbWFnZXMYByADKAsyHS5qb2JzaG9wLmRlc2sudjEuU2Vzc2lvbkltYWdlEg8KB2NvbnRleHQYCCABKAkSMAoIbWVzc2FnZXMYCSADKAsyHi5qb2JzaG9wLmRlc2sudjEuUHJvbXB0TWVzc2FnZRISCgpyYXdfcHJvbXB0GAogASgJEioKBHRvb2wYCyABKAsyHC5qb2JzaG9wLmRlc2sudjEuVG9vbFN1bW1hcnkSEwoLc3RvcF9yZWFzb24YDCABKAkSDQoFZXJyb3IYDSABKAkSDgoGc3RhdHVzGA4gASgJEhIKCnJlc29sdXRpb24YDyABKAkSJQoFdXNhZ2UYECABKAsyFi5qb2JzaG9wLmRlc2sudjEuVXNhZ2UiRQoYTGlzdFNlc3Npb25FdmVudHNSZXF1ZXN0EgoKAmlkGAEgASgJEg4KBmJlZm9yZRgCIAEoAxINCgVsaW1pdBgDIAEoBSJZChlMaXN0U2Vzc2lvbkV2ZW50c1Jlc3BvbnNlEi0KBmV2ZW50cxgBIAMoCzIdLmpvYnNob3AuZGVzay52MS5TZXNzaW9uRXZlbnQSDQoFZmlyc3QYAiABKAMiSAoYR2V0U2Vzc2lvbkpvdXJuYWxSZXF1ZXN0EgoKAmlkGAEgASgJEhEKCXNpbmNlX3NlcRgCIAEoAxINCgVsaW1pdBgDIAEoBSIxChlHZXRTZXNzaW9uSm91cm5hbFJlc3BvbnNlEhQKDGpvdXJuYWxfanNvbhgBIAEoDCJDChRTdHJlYW1TZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCRIRCglzaW5jZV9zZXEYAiABKAMSDAoEdGFpbBgDIAEoAyJDChBTdHJlYW1TZXNzaW9uRW5kEgsKA3NlcRgBIAEoAxIOCgZjbG9zZWQYAiABKAgSEgoKcmVzb2x1dGlvbhgDIAEoCSKqAQoVU3RyZWFtU2Vzc2lvblJlc3BvbnNlEi4KBWV2ZW50GAEgASgLMh0uam9ic2hvcC5kZXNrLnYxLlNlc3Npb25FdmVudEgAEjAKA2VuZBgCIAEoCzIhLmpvYnNob3AuZGVzay52MS5TdHJlYW1TZXNzaW9uRW5kSAASDwoFZXJyb3IYAyABKAlIABITCglrZWVwYWxpdmUYBCABKAhIAEIJCgdwYXlsb2FkIlUKDlF1ZXN0aW9uT3B0aW9uEgoKAmlkGAEgASgFEg0KBXRpdGxlGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhMKC3JlY29tbWVuZGVkGAQgASgIIvsBCg1BdHRlbnRpb25JdGVtEgwKBGtpbmQYASABKAkSCgoCaWQYAiABKAkSDQoFdGl0bGUYAyABKAkSCwoDd2h5GAQgASgJEgwKBHJlcG8YBSABKAkSDQoFb3duZXIYBiABKAkSKQoFc2luY2UYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgsKA3JlZhgIIAEoCRILCgN1cmwYCSABKAkSDwoHc3VtbWFyeRgKIAEoCRIPCgdjb250ZXh0GAsgASgJEjAKB29wdGlvbnMYDCADKAsyHy5qb2JzaG9wLmRlc2sudjEuUXVlc3Rpb25PcHRpb24iFgoUTGlzdEF0dGVudGlvblJlcXVlc3QiRgoVTGlzdEF0dGVudGlvblJlc3BvbnNlEi0KBWl0ZW1zGAEgAygLMh4uam9ic2hvcC5kZXNrLnYxLkF0dGVudGlvbkl0ZW0iUAoYT3BlbkF0dGVudGlvbkNoYXRSZXF1ZXN0EgwKBGtpbmQYASABKAkSCgoCaWQYAiABKAkSDQoFdGl0bGUYAyABKAkSCwoDd2h5GAQgASgJInIKGU9wZW5BdHRlbnRpb25DaGF0UmVzcG9uc2USDAoEa2luZBgBIAEoCRIKCgJpZBgCIAEoCRILCgNrZXkYAyABKAkSDwoHc2Vzc2lvbhgEIAEoCRIMCgRwb29sGAUgASgJEg8KB3N0YXJ0ZWQYBiABKAgiaAoWQW5zd2VyQXR0ZW50aW9uUmVxdWVzdBIWCg5leHBlY3RlZF90aXRsZRgBIAEoCRIMCgRraW5kGAIgASgJEgoKAmlkGAMgASgJEg4KBm9wdGlvbhgEIAEoBRIMCgRub3RlGAUgASgJInAKF0Fuc3dlckF0dGVudGlvblJlc3BvbnNlEgwKBGtpbmQYASABKAkSCgoCaWQYAiABKAkSCwoDa2V5GAMgASgJEg8KB3Nlc3Npb24YBCABKAkSDAoEcG9vbBgFIAEoCRIPCgdzdGFydGVkGAYgASgIIlgKEVN0cmVhbUxpdmVSZXF1ZXN0EhEKCXRyYWNlX3JlZhgBIAEoCRIPCgdpbnNwZWN0GAIgASgJEhAKCHRpbWVsaW5lGAMgASgIEg0KBWF1ZGl0GAQgASgJIqcDChJTdHJlYW1MaXZlUmVzcG9uc2USMwoFY2hhdHMYASABKAsyIi5qb2JzaG9wLmRlc2sudjEuTGlzdENoYXRzUmVzcG9uc2VIABI7CglhdHRlbnRpb24YAiABKAsyJi5qb2JzaG9wLmRlc2sudjEuTGlzdEF0dGVudGlvblJlc3BvbnNlSAASFwoNb3ZlcnZpZXdfanNvbhgDIAEoDEgAEhUKC3N5c3RlbV9qc29uGAQgASgMSAASGwoRaW1wcm92ZW1lbnRzX2pzb24YBSABKAxIABI1CgZlbWJlZHMYBiABKAsyIy5qb2JzaG9wLmRlc2sudjEuTGlzdEVtYmVkc1Jlc3BvbnNlSAASFAoKdHJhY2VfanNvbhgHIAEoDEgAEhkKD2F1dG9tYXRpb25fanNvbhgIIAEoDEgAEhkKD2Rlc2tfZXZlbnRfanNvbhgJIAEoDEgAEh4KFHNjaGVkdWxlcl9ldmVudF9qc29uGAogASgMSAASDwoFZXJyb3IYCyABKAlIABITCglrZWVwYWxpdmUYDCABKAhIAEIJCgdwYXlsb2FkIkcKE1N0cmVhbUV2ZW50c1JlcXVlc3QSEQoJc2luY2Vfc2VxGAEgASgDEg0KBWtpbmRzGAIgAygJEg4KBmxhYmVscxgDIAMoCSJaChRTdHJlYW1FdmVudHNSZXNwb25zZRIUCgpldmVudF9qc29uGAEgASgMSAASEAoGbGFnZ2VkGAIgASgISAASDwoFZXJyb3IYAyABKAlIAEIJCgdwYXlsb2FkIhQKEkdldE92ZXJ2aWV3UmVxdWVzdCIsChNHZXRPdmVydmlld1Jlc3BvbnNlEhUKDW92ZXJ2aWV3X2pzb24YASABKAwiQQoPR2V0VHJhY2VSZXF1ZXN0EgsKA3JlZhgBIAEoCRIPCgdpbnNwZWN0GAIgASgJEhAKCHRpbWVsaW5lGAMgASgIIiYKEEdldFRyYWNlUmVzcG9uc2USEgoKdHJhY2VfanNvbhgBIAEoDCISChBHZXRTeXN0ZW1SZXF1ZXN0IigKEUdldFN5c3RlbVJlc3BvbnNlEhMKC3N5c3RlbV9qc29uGAEgASgMIhgKFkdldEltcHJvdmVtZW50c1JlcXVlc3QiNAoXR2V0SW1wcm92ZW1lbnRzUmVzcG9uc2USGQoRaW1wcm92ZW1lbnRzX2pzb24YASABKAwiEwoRR2V0UHVzaEtleVJlcXVlc3QiMgoSR2V0UHVzaEtleVJlc3BvbnNlEg8KB2VuYWJsZWQYASABKAgSCwoDa2V5GAIgASgJIigKCFB1c2hLZXlzEg4KBnAyNTZkaBgBIAEoCRIMCgRhdXRoGAIgASgJIlEKFFN1YnNjcmliZVB1c2hSZXF1ZXN0EhAKCGVuZHBvaW50GAEgASgJEicKBGtleXMYAiABKAsyGS5qb2JzaG9wLmRlc2sudjEuUHVzaEtleXMiIwoVU3Vic2NyaWJlUHVzaFJlc3BvbnNlEgoKAm9rGAEgASgIIioKFlVuc3Vic2NyaWJlUHVzaFJlcXVlc3QSEAoIZW5kcG9pbnQYASABKAkiJQoXVW5zdWJzY3JpYmVQdXNoUmVzcG9uc2USCgoCb2sYASABKAgiGQoXTGlzdEFkbWluTWV0aG9kc1JlcXVlc3QiQQoYTGlzdEFkbWluTWV0aG9kc1Jlc3BvbnNlEg8KB21ldGhvZHMYASADKAkSFAoMc2NoZW1hc19qc29uGAIgASgMIj0KFkNhbGxBZG1pbk1ldGhvZFJlcXVlc3QSDgoGbWV0aG9kGAEgASgJEhMKC3BhcmFtc19qc29uGAIgASgMIi4KF0NhbGxBZG1pbk1ldGhvZFJlc3BvbnNlEhMKC3Jlc3VsdF9qc29uGAEgASgMMqISCgtEZXNrU2VydmljZRJSCglHZXRXaG9hbWkSIS5qb2JzaG9wLmRlc2sudjEuR2V0V2hvYW1pUmVxdWVzdBoiLmpvYnNob3AuZGVzay52MS5HZXRXaG9hbWlSZXNwb25zZRJVCgpMaXN0RW1iZWRzEiIuam9ic2hvcC5kZXNrLnYxLkxpc3RFbWJlZHNSZXF1ZXN0GiMuam9ic2hvcC5kZXNrLnYxLkxpc3RFbWJlZHNSZXNwb25zZRJPCghHZXRGb2N1cxIgLmpvYnNob3AuZGVzay52MS5HZXRGb2N1c1JlcXVlc3QaIS5qb2JzaG9wLmRlc2sudjEuR2V0Rm9jdXNSZXNwb25zZRJPCghTZXRGb2N1cxIgLmpvYnNob3AuZGVzay52MS5TZXRGb2N1c1JlcXVlc3QaIS5qb2JzaG9wLmRlc2sudjEuU2V0Rm9jdXNSZXNwb25zZRJSCglMaXN0Q2hhdHMSIS5qb2JzaG9wLmRlc2sudjEuTGlzdENoYXRzUmVxdWVzdBoiLmpvYnNob3AuZGVzay52MS5MaXN0Q2hhdHNSZXNwb25zZRJPCghTZW5kQ2hhdBIgLmpvYnNob3AuZGVzay52MS5TZW5kQ2hhdFJlcXVlc3QaIS5qb2JzaG9wLmRlc2sudjEuU2VuZENoYXRSZXNwb25zZRJVCgpDYW5jZWxDaGF0EiIuam9ic2hvcC5kZXNrLnYxLkNhbmNlbENoYXRSZXF1ZXN0GiMuam9ic2hvcC5kZXNrLnYxLkNhbmNlbENoYXRSZXNwb25zZRJVCgpNYW5hZ2VDaGF0EiIuam9ic2hvcC5kZXNrLnYxLk1hbmFnZUNoYXRSZXF1ZXN0GiMuam9ic2hvcC5kZXNrLnYxLk1hbmFnZUNoYXRSZXNwb25zZRJqChFMaXN0U2Vzc2lvbkV2ZW50cxIpLmpvYnNob3AuZGVzay52MS5MaXN0U2Vzc2lvbkV2ZW50c1JlcXVlc3QaKi5qb2JzaG9wLmRlc2sudjEuTGlzdFNlc3Npb25FdmVudHNSZXNwb25zZRJqChFHZXRTZXNzaW9uSm91cm5hbBIpLmpvYnNob3AuZGVzay52MS5HZXRTZXNzaW9uSm91cm5hbFJlcXVlc3QaKi5qb2JzaG9wLmRlc2sudjEuR2V0U2Vzc2lvbkpvdXJuYWxSZXNwb25zZRJgCg1TdHJlYW1TZXNzaW9uEiUuam9ic2hvcC5kZXNrLnYxLlN0cmVhbVNlc3Npb25SZXF1ZXN0GiYuam9ic2hvcC5kZXNrLnYxLlN0cmVhbVNlc3Npb25SZXNwb25zZTABElcKClN0cmVhbUxpdmUSIi5qb2JzaG9wLmRlc2sudjEuU3RyZWFtTGl2ZVJlcXVlc3QaIy5qb2JzaG9wLmRlc2sudjEuU3RyZWFtTGl2ZVJlc3BvbnNlMAESXQoMU3RyZWFtRXZlbnRzEiQuam9ic2hvcC5kZXNrLnYxLlN0cmVhbUV2ZW50c1JlcXVlc3QaJS5qb2JzaG9wLmRlc2sudjEuU3RyZWFtRXZlbnRzUmVzcG9uc2UwARJeCg1MaXN0QXR0ZW50aW9uEiUuam9ic2hvcC5kZXNrLnYxLkxpc3RBdHRlbnRpb25SZXF1ZXN0GiYuam9ic2hvcC5kZXNrLnYxLkxpc3RBdHRlbnRpb25SZXNwb25zZRJqChFPcGVuQXR0ZW50aW9uQ2hhdBIpLmpvYnNob3AuZGVzay52MS5PcGVuQXR0ZW50aW9uQ2hhdFJlcXVlc3QaKi5qb2JzaG9wLmRlc2sudjEuT3BlbkF0dGVudGlvbkNoYXRSZXNwb25zZRJkCg9BbnN3ZXJBdHRlbnRpb24SJy5qb2JzaG9wLmRlc2sudjEuQW5zd2VyQXR0ZW50aW9uUmVxdWVzdBooLmpvYnNob3AuZGVzay52MS5BbnN3ZXJBdHRlbnRpb25SZXNwb25zZRJYCgtHZXRPdmVydmlldxIjLmpvYnNob3AuZGVzay52MS5HZXRPdmVydmlld1JlcXVlc3QaJC5qb2JzaG9wLmRlc2sudjEuR2V0T3ZlcnZpZXdSZXNwb25zZRJPCghHZXRUcmFjZRIgLmpvYnNob3AuZGVzay52MS5HZXRUcmFjZVJlcXVlc3QaIS5qb2JzaG9wLmRlc2sudjEuR2V0VHJhY2VSZXNwb25zZRJSCglHZXRTeXN0ZW0SIS5qb2JzaG9wLmRlc2sudjEuR2V0U3lzdGVtUmVxdWVzdBoiLmpvYnNob3AuZGVzay52MS5HZXRTeXN0ZW1SZXNwb25zZRJkCg9HZXRJbXByb3ZlbWVudHMSJy5qb2JzaG9wLmRlc2sudjEuR2V0SW1wcm92ZW1lbnRzUmVxdWVzdBooLmpvYnNob3AuZGVzay52MS5HZXRJbXByb3ZlbWVudHNSZXNwb25zZRJVCgpHZXRQdXNoS2V5EiIuam9ic2hvcC5kZXNrLnYxLkdldFB1c2hLZXlSZXF1ZXN0GiMuam9ic2hvcC5kZXNrLnYxLkdldFB1c2hLZXlSZXNwb25zZRJeCg1TdWJzY3JpYmVQdXNoEiUuam9ic2hvcC5kZXNrLnYxLlN1YnNjcmliZVB1c2hSZXF1ZXN0GiYuam9ic2hvcC5kZXNrLnYxLlN1YnNjcmliZVB1c2hSZXNwb25zZRJkCg9VbnN1YnNjcmliZVB1c2gSJy5qb2JzaG9wLmRlc2sudjEuVW5zdWJzY3JpYmVQdXNoUmVxdWVzdBooLmpvYnNob3AuZGVzay52MS5VbnN1YnNjcmliZVB1c2hSZXNwb25zZRJnChBMaXN0QWRtaW5NZXRob2RzEiguam9ic2hvcC5kZXNrLnYxLkxpc3RBZG1pbk1ldGhvZHNSZXF1ZXN0Gikuam9ic2hvcC5kZXNrLnYxLkxpc3RBZG1pbk1ldGhvZHNSZXNwb25zZRJkCg9DYWxsQWRtaW5NZXRob2QSJy5qb2JzaG9wLmRlc2sudjEuQ2FsbEFkbWluTWV0aG9kUmVxdWVzdBooLmpvYnNob3AuZGVzay52MS5DYWxsQWRtaW5NZXRob2RSZXNwb25zZULJAQoTY29tLmpvYnNob3AuZGVzay52MUIJRGVza1Byb3RvUAFaSWdpdGh1Yi5jb20vZ2Z4LWxhYnMvam9ic2hvcC9wa2cvdHJhbnNwb3J0L2Rlc2svZ2VuL2pvYnNob3AvZGVzay92MTtkZXNrdjGiAgNKRFiqAg9Kb2JzaG9wLkRlc2suVjHKAg9Kb2JzaG9wXERlc2tcVjHiAhtKb2JzaG9wXERlc2tcVjFcR1BCTWV0YWRhdGHqAhFKb2JzaG9wOjpEZXNrOjpWMWIGcHJvdG8z", [file_google_protobuf_timestamp]);
+  fileDesc("Chpqb2JzaG9wL2Rlc2svdjEvZGVzay5wcm90bxIPam9ic2hvcC5kZXNrLnYxIhIKEEdldFdob2FtaVJlcXVlc3QieAoRR2V0V2hvYW1pUmVzcG9uc2USDAoEdXNlchgBIAEoCRIMCgRyb2xlGAIgASgJEhAKCHByb2plY3RzGAMgAygJEgwKBHRhZ3MYBCADKAkSEgoKY2hhdF9wb29scxgFIAMoCRITCgthcGlfdmVyc2lvbhgGIAEoCSITChFMaXN0RW1iZWRzUmVxdWVzdCJPCgVFbWJlZBIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRILCgN1cmwYAyABKAkSDwoHc2FuZGJveBgEIAEoCRINCgVhbGxvdxgFIAEoCSI8ChJMaXN0RW1iZWRzUmVzcG9uc2USJgoGZW1iZWRzGAEgAygLMhYuam9ic2hvcC5kZXNrLnYxLkVtYmVkIhEKD0dldEZvY3VzUmVxdWVzdCJCChBHZXRGb2N1c1Jlc3BvbnNlEi4KCmxhc3RfZm9jdXMYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhEKD1NldEZvY3VzUmVxdWVzdCJCChBTZXRGb2N1c1Jlc3BvbnNlEi4KCmxhc3RfZm9jdXMYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIhIKEExpc3RDaGF0c1JlcXVlc3Qi2AIKC0NoYXRTZXNzaW9uEgoKAmlkGAEgASgJEgsKA2tleRgCIAEoCRIMCgRwb29sGAMgASgJEg0KBXRpdGxlGAQgASgJEg0KBWFsaXZlGAUgASgIEg0KBXN0YXRlGAYgASgJEg0KBW5hbWVkGAcgASgIEgwKBHJvb20YCCABKAgSEgoKcmVwbHlfbW9kZRgJIAEoCRIOCgZwcm9tcHQYCiABKAkSFgoOcGFyZW50X3Nlc3Npb24YCyABKAkSEAoIcm9vdF9zZXEYDCABKAMSFAoMcm9vdF9tZXNzYWdlGA0gASgJEhQKDHRocmVhZF9jb3VudBgOIAEoBRIuCgp1cGRhdGVkX2F0GA8gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIuCghiaW5kaW5ncxgQIAMoCzIcLmpvYnNob3AuZGVzay52MS5Sb29tQmluZGluZyJoChFMaXN0Q2hhdHNSZXNwb25zZRIUCgxkZWZhdWx0X3Bvb2wYASABKAkSDQoFcG9vbHMYAiADKAkSLgoIc2Vzc2lvbnMYAyADKAsyHC5qb2JzaG9wLmRlc2sudjEuQ2hhdFNlc3Npb24iOwoKQXR0YWNobWVudBIMCgRuYW1lGAEgASgJEhEKCW1pbWVfdHlwZRgCIAEoCRIMCgRkYXRhGAMgASgMIoMCCg9TZW5kQ2hhdFJlcXVlc3QSDwoHc2Vzc2lvbhgBIAEoCRILCgNrZXkYAiABKAkSDAoEdGV4dBgDIAEoCRIRCglpbnRlcnJ1cHQYBCABKAgSEAoIbm9fcmVwbHkYBSABKAgSDQoFcmVwbHkYBiABKAgSDAoEcmVmcxgHIAMoCRIwCgthdHRhY2htZW50cxgIIAMoCzIbLmpvYnNob3AuZGVzay52MS5BdHRhY2htZW50Eg8KB2dhdGV3YXkYCSABKAkSDwoHY2hhbm5lbBgKIAEoCRIuCgZvcmlnaW4YCyABKAsyHi5qb2JzaG9wLmRlc2sudjEuTWVzc2FnZU9yaWdpbiJIChBTZW5kQ2hhdFJlc3BvbnNlEg8KB3Nlc3Npb24YASABKAkSEgoKbWVzc2FnZV9pZBgCIAEoCRIPCgdzdGFydGVkGAMgASgIIiQKEUNhbmNlbENoYXRSZXF1ZXN0Eg8KB3Nlc3Npb24YASABKAkiMwoSQ2FuY2VsQ2hhdFJlc3BvbnNlEgoKAmlkGAEgASgJEhEKCWNhbmNlbGxlZBgCIAEoCCKEAwoRTWFuYWdlQ2hhdFJlcXVlc3QSDgoGYWN0aW9uGAEgASgJEgoKAmlkGAIgASgJEgwKBHBvb2wYAyABKAkSCwoDa2V5GAQgASgJEgwKBG5hbWUYBSABKAkSDAoEdGV4dBgGIAEoCRIPCgdjb250ZXh0GAcgASgJEg4KBnByb21wdBgIIAEoCRISCgpyZXBseV9tb2RlGAkgASgJEhYKDnBhcmVudF9zZXNzaW9uGAogASgJEhAKCHJvb3Rfc2VxGAsgASgDEhQKDHJvb3RfbWVzc2FnZRgMIAEoCRIMCgRyZWZzGA0gAygJEjAKC2F0dGFjaG1lbnRzGA4gAygLMhsuam9ic2hvcC5kZXNrLnYxLkF0dGFjaG1lbnQSMgoHYmluZGluZxgPIAEoCzIhLmpvYnNob3AuZGVzay52MS5Sb29tQmluZGluZ0lucHV0EjMKCGJpbmRpbmdzGBAgAygLMiEuam9ic2hvcC5kZXNrLnYxLlJvb21CaW5kaW5nSW5wdXQiXgoSTWFuYWdlQ2hhdFJlc3BvbnNlEi0KB3Nlc3Npb24YASABKAsyHC5qb2JzaG9wLmRlc2sudjEuQ2hhdFNlc3Npb24SGQoRc2Vzc2lvbl9pbmZvX2pzb24YAiABKAwieAoNUHJvbXB0TWVzc2FnZRIKCgJpZBgBIAEoCRIMCgRmcm9tGAIgASgJEgwKBHRleHQYAyABKAkSLgoGb3JpZ2luGAQgASgLMh4uam9ic2hvcC5kZXNrLnYxLk1lc3NhZ2VPcmlnaW4SDwoHcGFzc2l2ZRgFIAEoCCIvCgxTZXNzaW9uSW1hZ2USEQoJbWltZV90eXBlGAEgASgJEgwKBGRhdGEYAiABKAkidwoLVG9vbFN1bW1hcnkSCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkSDgoGc3RhdHVzGAMgASgJEg0KBWlucHV0GAQgASgJEg4KBm91dHB1dBgFIAEoCRIOCgZ0YXJnZXQYBiABKAkSDgoGaW50ZW50GAcgASgJIiMKBVVzYWdlEgwKBHVzZWQYASABKAUSDAoEc2l6ZRgCIAEoBSKiAwoMU2Vzc2lvbkV2ZW50Eg8KB3Nlc3Npb24YASABKAkSCwoDc2VxGAIgASgDEg0KBWZpcnN0GAMgASgDEigKBHRpbWUYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBHR5cGUYBSABKAkSDAoEdGV4dBgGIAEoCRItCgZpbWFnZXMYByADKAsyHS5qb2JzaG9wLmRlc2sudjEuU2Vzc2lvbkltYWdlEg8KB2NvbnRleHQYCCABKAkSMAoIbWVzc2FnZXMYCSADKAsyHi5qb2JzaG9wLmRlc2sudjEuUHJvbXB0TWVzc2FnZRISCgpyYXdfcHJvbXB0GAogASgJEioKBHRvb2wYCyABKAsyHC5qb2JzaG9wLmRlc2sudjEuVG9vbFN1bW1hcnkSEwoLc3RvcF9yZWFzb24YDCABKAkSDQoFZXJyb3IYDSABKAkSDgoGc3RhdHVzGA4gASgJEhIKCnJlc29sdXRpb24YDyABKAkSJQoFdXNhZ2UYECABKAsyFi5qb2JzaG9wLmRlc2sudjEuVXNhZ2UiRQoYTGlzdFNlc3Npb25FdmVudHNSZXF1ZXN0EgoKAmlkGAEgASgJEg4KBmJlZm9yZRgCIAEoAxINCgVsaW1pdBgDIAEoBSJZChlMaXN0U2Vzc2lvbkV2ZW50c1Jlc3BvbnNlEi0KBmV2ZW50cxgBIAMoCzIdLmpvYnNob3AuZGVzay52MS5TZXNzaW9uRXZlbnQSDQoFZmlyc3QYAiABKAMiSAoYR2V0U2Vzc2lvbkpvdXJuYWxSZXF1ZXN0EgoKAmlkGAEgASgJEhEKCXNpbmNlX3NlcRgCIAEoAxINCgVsaW1pdBgDIAEoBSIxChlHZXRTZXNzaW9uSm91cm5hbFJlc3BvbnNlEhQKDGpvdXJuYWxfanNvbhgBIAEoDCJlChRTdHJlYW1TZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCRIRCglzaW5jZV9zZXEYAiABKAMSDAoEdGFpbBgDIAEoAxIPCgdnYXRld2F5GAQgASgJEg8KB2NoYW5uZWwYBSABKAkiQwoQU3RyZWFtU2Vzc2lvbkVuZBILCgNzZXEYASABKAMSDgoGY2xvc2VkGAIgASgIEhIKCnJlc29sdXRpb24YAyABKAkiqgEKFVN0cmVhbVNlc3Npb25SZXNwb25zZRIuCgVldmVudBgBIAEoCzIdLmpvYnNob3AuZGVzay52MS5TZXNzaW9uRXZlbnRIABIwCgNlbmQYAiABKAsyIS5qb2JzaG9wLmRlc2sudjEuU3RyZWFtU2Vzc2lvbkVuZEgAEg8KBWVycm9yGAMgASgJSAASEwoJa2VlcGFsaXZlGAQgASgISABCCQoHcGF5bG9hZCJVCg5RdWVzdGlvbk9wdGlvbhIKCgJpZBgBIAEoBRINCgV0aXRsZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCRITCgtyZWNvbW1lbmRlZBgEIAEoCCL7AQoNQXR0ZW50aW9uSXRlbRIMCgRraW5kGAEgASgJEgoKAmlkGAIgASgJEg0KBXRpdGxlGAMgASgJEgsKA3doeRgEIAEoCRIMCgRyZXBvGAUgASgJEg0KBW93bmVyGAYgASgJEikKBXNpbmNlGAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBILCgNyZWYYCCABKAkSCwoDdXJsGAkgASgJEg8KB3N1bW1hcnkYCiABKAkSDwoHY29udGV4dBgLIAEoCRIwCgdvcHRpb25zGAwgAygLMh8uam9ic2hvcC5kZXNrLnYxLlF1ZXN0aW9uT3B0aW9uIhYKFExpc3RBdHRlbnRpb25SZXF1ZXN0IkYKFUxpc3RBdHRlbnRpb25SZXNwb25zZRItCgVpdGVtcxgBIAMoCzIeLmpvYnNob3AuZGVzay52MS5BdHRlbnRpb25JdGVtIlAKGE9wZW5BdHRlbnRpb25DaGF0UmVxdWVzdBIMCgRraW5kGAEgASgJEgoKAmlkGAIgASgJEg0KBXRpdGxlGAMgASgJEgsKA3doeRgEIAEoCSJyChlPcGVuQXR0ZW50aW9uQ2hhdFJlc3BvbnNlEgwKBGtpbmQYASABKAkSCgoCaWQYAiABKAkSCwoDa2V5GAMgASgJEg8KB3Nlc3Npb24YBCABKAkSDAoEcG9vbBgFIAEoCRIPCgdzdGFydGVkGAYgASgIImgKFkFuc3dlckF0dGVudGlvblJlcXVlc3QSFgoOZXhwZWN0ZWRfdGl0bGUYASABKAkSDAoEa2luZBgCIAEoCRIKCgJpZBgDIAEoCRIOCgZvcHRpb24YBCABKAUSDAoEbm90ZRgFIAEoCSJwChdBbnN3ZXJBdHRlbnRpb25SZXNwb25zZRIMCgRraW5kGAEgASgJEgoKAmlkGAIgASgJEgsKA2tleRgDIAEoCRIPCgdzZXNzaW9uGAQgASgJEgwKBHBvb2wYBSABKAkSDwoHc3RhcnRlZBgGIAEoCCJYChFTdHJlYW1MaXZlUmVxdWVzdBIRCgl0cmFjZV9yZWYYASABKAkSDwoHaW5zcGVjdBgCIAEoCRIQCgh0aW1lbGluZRgDIAEoCBINCgVhdWRpdBgEIAEoCSKnAwoSU3RyZWFtTGl2ZVJlc3BvbnNlEjMKBWNoYXRzGAEgASgLMiIuam9ic2hvcC5kZXNrLnYxLkxpc3RDaGF0c1Jlc3BvbnNlSAASOwoJYXR0ZW50aW9uGAIgASgLMiYuam9ic2hvcC5kZXNrLnYxLkxpc3RBdHRlbnRpb25SZXNwb25zZUgAEhcKDW92ZXJ2aWV3X2pzb24YAyABKAxIABIVCgtzeXN0ZW1fanNvbhgEIAEoDEgAEhsKEWltcHJvdmVtZW50c19qc29uGAUgASgMSAASNQoGZW1iZWRzGAYgASgLMiMuam9ic2hvcC5kZXNrLnYxLkxpc3RFbWJlZHNSZXNwb25zZUgAEhQKCnRyYWNlX2pzb24YByABKAxIABIZCg9hdXRvbWF0aW9uX2pzb24YCCABKAxIABIZCg9kZXNrX2V2ZW50X2pzb24YCSABKAxIABIeChRzY2hlZHVsZXJfZXZlbnRfanNvbhgKIAEoDEgAEg8KBWVycm9yGAsgASgJSAASEwoJa2VlcGFsaXZlGAwgASgISABCCQoHcGF5bG9hZCJHChNTdHJlYW1FdmVudHNSZXF1ZXN0EhEKCXNpbmNlX3NlcRgBIAEoAxINCgVraW5kcxgCIAMoCRIOCgZsYWJlbHMYAyADKAkiWgoUU3RyZWFtRXZlbnRzUmVzcG9uc2USFAoKZXZlbnRfanNvbhgBIAEoDEgAEhAKBmxhZ2dlZBgCIAEoCEgAEg8KBWVycm9yGAMgASgJSABCCQoHcGF5bG9hZCIUChJHZXRPdmVydmlld1JlcXVlc3QiLAoTR2V0T3ZlcnZpZXdSZXNwb25zZRIVCg1vdmVydmlld19qc29uGAEgASgMIkEKD0dldFRyYWNlUmVxdWVzdBILCgNyZWYYASABKAkSDwoHaW5zcGVjdBgCIAEoCRIQCgh0aW1lbGluZRgDIAEoCCImChBHZXRUcmFjZVJlc3BvbnNlEhIKCnRyYWNlX2pzb24YASABKAwiEgoQR2V0U3lzdGVtUmVxdWVzdCIoChFHZXRTeXN0ZW1SZXNwb25zZRITCgtzeXN0ZW1fanNvbhgBIAEoDCIYChZHZXRJbXByb3ZlbWVudHNSZXF1ZXN0IjQKF0dldEltcHJvdmVtZW50c1Jlc3BvbnNlEhkKEWltcHJvdmVtZW50c19qc29uGAEgASgMIhMKEUdldFB1c2hLZXlSZXF1ZXN0IjIKEkdldFB1c2hLZXlSZXNwb25zZRIPCgdlbmFibGVkGAEgASgIEgsKA2tleRgCIAEoCSIoCghQdXNoS2V5cxIOCgZwMjU2ZGgYASABKAkSDAoEYXV0aBgCIAEoCSJRChRTdWJzY3JpYmVQdXNoUmVxdWVzdBIQCghlbmRwb2ludBgBIAEoCRInCgRrZXlzGAIgASgLMhkuam9ic2hvcC5kZXNrLnYxLlB1c2hLZXlzIiMKFVN1YnNjcmliZVB1c2hSZXNwb25zZRIKCgJvaxgBIAEoCCIqChZVbnN1YnNjcmliZVB1c2hSZXF1ZXN0EhAKCGVuZHBvaW50GAEgASgJIiUKF1Vuc3Vic2NyaWJlUHVzaFJlc3BvbnNlEgoKAm9rGAEgASgIIhkKF0xpc3RBZG1pbk1ldGhvZHNSZXF1ZXN0IkEKGExpc3RBZG1pbk1ldGhvZHNSZXNwb25zZRIPCgdtZXRob2RzGAEgAygJEhQKDHNjaGVtYXNfanNvbhgCIAEoDCI9ChZDYWxsQWRtaW5NZXRob2RSZXF1ZXN0Eg4KBm1ldGhvZBgBIAEoCRITCgtwYXJhbXNfanNvbhgCIAEoDCIuChdDYWxsQWRtaW5NZXRob2RSZXNwb25zZRITCgtyZXN1bHRfanNvbhgBIAEoDCJoCg1NZXNzYWdlT3JpZ2luEg8KB2dhdGV3YXkYASABKAkSDwoHY2hhbm5lbBgCIAEoCRISCgptZXNzYWdlX2lkGAMgASgJEg4KBmF1dGhvchgEIAEoCRIRCglhdXRob3JfaWQYBSABKAki3wIKC1Jvb21CaW5kaW5nEg8KB2dhdGV3YXkYASABKAkSDwoHY2hhbm5lbBgCIAEoCRIPCgdzZXNzaW9uGAMgASgJEg0KBWxhYmVsGAQgASgJEhEKCWRpcmVjdGlvbhgFIAEoCRIUCgxyZWxheV9odW1hbnMYBiABKAgSDgoGc291cmNlGAcgASgJEjQKBG1ldGEYCCADKAsyJi5qb2JzaG9wLmRlc2sudjEuUm9vbUJpbmRpbmcuTWV0YUVudHJ5EhIKCmNyZWF0ZWRfYnkYCSABKAkSLgoKY3JlYXRlZF9hdBgKIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKdXBkYXRlZF9hdBgLIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAaKwoJTWV0YUVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEi6gEKEFJvb21CaW5kaW5nSW5wdXQSDwoHZ2F0ZXdheRgBIAEoCRIPCgdjaGFubmVsGAIgASgJEg0KBWxhYmVsGAMgASgJEhEKCWRpcmVjdGlvbhgEIAEoCRIZCgxyZWxheV9odW1hbnMYBSABKAhIAIgBARI5CgRtZXRhGAYgAygLMisuam9ic2hvcC5kZXNrLnYxLlJvb21CaW5kaW5nSW5wdXQuTWV0YUVudHJ5GisKCU1ldGFFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQg8KDV9yZWxheV9odW1hbnMiTAoXTGlzdFJvb21CaW5kaW5nc1JlcXVlc3QSDwoHc2Vzc2lvbhgBIAEoCRIPCgdnYXRld2F5GAIgASgJEg8KB2NoYW5uZWwYAyABKAkiSgoYTGlzdFJvb21CaW5kaW5nc1Jlc3BvbnNlEi4KCGJpbmRpbmdzGAEgAygLMhwuam9ic2hvcC5kZXNrLnYxLlJvb21CaW5kaW5nIvkBCg9CaW5kUm9vbVJlcXVlc3QSDwoHc2Vzc2lvbhgBIAEoCRIPCgdnYXRld2F5GAIgASgJEg8KB2NoYW5uZWwYAyABKAkSDQoFbGFiZWwYBCABKAkSEQoJZGlyZWN0aW9uGAUgASgJEhkKDHJlbGF5X2h1bWFucxgGIAEoCEgAiAEBEjgKBG1ldGEYByADKAsyKi5qb2JzaG9wLmRlc2sudjEuQmluZFJvb21SZXF1ZXN0Lk1ldGFFbnRyeRorCglNZXRhRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIPCg1fcmVsYXlfaHVtYW5zIkEKEEJpbmRSb29tUmVzcG9uc2USLQoHYmluZGluZxgBIAEoCzIcLmpvYnNob3AuZGVzay52MS5Sb29tQmluZGluZyJGChFVbmJpbmRSb29tUmVxdWVzdBIPCgdnYXRld2F5GAEgASgJEg8KB2NoYW5uZWwYAiABKAkSDwoHc2Vzc2lvbhgDIAEoCSIlChJVbmJpbmRSb29tUmVzcG9uc2USDwoHcmVtb3ZlZBgBIAEoCCKFAgoNR2F0ZXdheVJlY29yZBIMCgRuYW1lGAEgASgJEgwKBGtpbmQYAiABKAkSDQoFbGFiZWwYAyABKAkSDwoHZW5hYmxlZBgEIAEoCBITCgtjb25maWdfanNvbhgFIAEoDBIOCgZzdGF0dXMYBiABKAkSDQoFZXJyb3IYByABKAkSDgoGc291cmNlGAggASgJEjAKDGxhc3Rfc2Vlbl9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEgoKdXBkYXRlZF9ieRgKIAEoCRIuCgp1cGRhdGVkX2F0GAsgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCIjChNMaXN0R2F0ZXdheXNSZXF1ZXN0EgwKBGtpbmQYASABKAkiSAoUTGlzdEdhdGV3YXlzUmVzcG9uc2USMAoIZ2F0ZXdheXMYASADKAsyHi5qb2JzaG9wLmRlc2sudjEuR2F0ZXdheVJlY29yZCKlAQoUVXBzZXJ0R2F0ZXdheVJlcXVlc3QSDAoEbmFtZRgBIAEoCRIMCgRraW5kGAIgASgJEg0KBWxhYmVsGAMgASgJEhQKB2VuYWJsZWQYBCABKAhIAIgBARITCgtjb25maWdfanNvbhgFIAEoDBIOCgZzdGF0dXMYBiABKAkSDQoFZXJyb3IYByABKAkSDAoEc2VlbhgIIAEoCEIKCghfZW5hYmxlZCJIChVVcHNlcnRHYXRld2F5UmVzcG9uc2USLwoHZ2F0ZXdheRgBIAEoCzIeLmpvYnNob3AuZGVzay52MS5HYXRld2F5UmVjb3JkIiQKFERlbGV0ZUdhdGV3YXlSZXF1ZXN0EgwKBG5hbWUYASABKAkiKAoVRGVsZXRlR2F0ZXdheVJlc3BvbnNlEg8KB3JlbW92ZWQYASABKAgixwEKDEdhdGV3YXlTdGF0ZRIPCgdnYXRld2F5GAEgASgJEg0KBXNjb3BlGAIgASgJEg8KB3Nlc3Npb24YAyABKAkSDwoHY2hhbm5lbBgEIAEoCRIQCghsYXN0X3NlcRgFIAEoAxIOCgZjdXJzb3IYBiABKAkSEQoJZGF0YV9qc29uGAcgASgMEhAKCHJldmlzaW9uGAggASgDEi4KCnVwZGF0ZWRfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIjgKFkdldEdhdGV3YXlTdGF0ZVJlcXVlc3QSDwoHZ2F0ZXdheRgBIAEoCRINCgVzY29wZRgCIAEoCSJHChdHZXRHYXRld2F5U3RhdGVSZXNwb25zZRIsCgVzdGF0ZRgBIAEoCzIdLmpvYnNob3AuZGVzay52MS5HYXRld2F5U3RhdGUipAEKFlNldEdhdGV3YXlTdGF0ZVJlcXVlc3QSDwoHZ2F0ZXdheRgBIAEoCRINCgVzY29wZRgCIAEoCRIPCgdzZXNzaW9uGAMgASgJEg8KB2NoYW5uZWwYBCABKAkSEAoIbGFzdF9zZXEYBSABKAMSDgoGY3Vyc29yGAYgASgJEhEKCWRhdGFfanNvbhgHIAEoDBITCgtpZl9yZXZpc2lvbhgIIAEoAyJHChdTZXRHYXRld2F5U3RhdGVSZXNwb25zZRIsCgVzdGF0ZRgBIAEoCzIdLmpvYnNob3AuZGVzay52MS5HYXRld2F5U3RhdGUiTQoYTGlzdEdhdGV3YXlTdGF0ZXNSZXF1ZXN0Eg8KB2dhdGV3YXkYASABKAkSDwoHc2Vzc2lvbhgCIAEoCRIPCgdjaGFubmVsGAMgASgJIkoKGUxpc3RHYXRld2F5U3RhdGVzUmVzcG9uc2USLQoGc3RhdGVzGAEgAygLMh0uam9ic2hvcC5kZXNrLnYxLkdhdGV3YXlTdGF0ZSI7ChlEZWxldGVHYXRld2F5U3RhdGVSZXF1ZXN0Eg8KB2dhdGV3YXkYASABKAkSDQoFc2NvcGUYAiABKAkiLQoaRGVsZXRlR2F0ZXdheVN0YXRlUmVzcG9uc2USDwoHcmVtb3ZlZBgBIAEoCDL3GQoLRGVza1NlcnZpY2USUgoJR2V0V2hvYW1pEiEuam9ic2hvcC5kZXNrLnYxLkdldFdob2FtaVJlcXVlc3QaIi5qb2JzaG9wLmRlc2sudjEuR2V0V2hvYW1pUmVzcG9uc2USVQoKTGlzdEVtYmVkcxIiLmpvYnNob3AuZGVzay52MS5MaXN0RW1iZWRzUmVxdWVzdBojLmpvYnNob3AuZGVzay52MS5MaXN0RW1iZWRzUmVzcG9uc2USTwoIR2V0Rm9jdXMSIC5qb2JzaG9wLmRlc2sudjEuR2V0Rm9jdXNSZXF1ZXN0GiEuam9ic2hvcC5kZXNrLnYxLkdldEZvY3VzUmVzcG9uc2USTwoIU2V0Rm9jdXMSIC5qb2JzaG9wLmRlc2sudjEuU2V0Rm9jdXNSZXF1ZXN0GiEuam9ic2hvcC5kZXNrLnYxLlNldEZvY3VzUmVzcG9uc2USUgoJTGlzdENoYXRzEiEuam9ic2hvcC5kZXNrLnYxLkxpc3RDaGF0c1JlcXVlc3QaIi5qb2JzaG9wLmRlc2sudjEuTGlzdENoYXRzUmVzcG9uc2USTwoIU2VuZENoYXQSIC5qb2JzaG9wLmRlc2sudjEuU2VuZENoYXRSZXF1ZXN0GiEuam9ic2hvcC5kZXNrLnYxLlNlbmRDaGF0UmVzcG9uc2USVQoKQ2FuY2VsQ2hhdBIiLmpvYnNob3AuZGVzay52MS5DYW5jZWxDaGF0UmVxdWVzdBojLmpvYnNob3AuZGVzay52MS5DYW5jZWxDaGF0UmVzcG9uc2USVQoKTWFuYWdlQ2hhdBIiLmpvYnNob3AuZGVzay52MS5NYW5hZ2VDaGF0UmVxdWVzdBojLmpvYnNob3AuZGVzay52MS5NYW5hZ2VDaGF0UmVzcG9uc2USagoRTGlzdFNlc3Npb25FdmVudHMSKS5qb2JzaG9wLmRlc2sudjEuTGlzdFNlc3Npb25FdmVudHNSZXF1ZXN0Giouam9ic2hvcC5kZXNrLnYxLkxpc3RTZXNzaW9uRXZlbnRzUmVzcG9uc2USagoRR2V0U2Vzc2lvbkpvdXJuYWwSKS5qb2JzaG9wLmRlc2sudjEuR2V0U2Vzc2lvbkpvdXJuYWxSZXF1ZXN0Giouam9ic2hvcC5kZXNrLnYxLkdldFNlc3Npb25Kb3VybmFsUmVzcG9uc2USYAoNU3RyZWFtU2Vzc2lvbhIlLmpvYnNob3AuZGVzay52MS5TdHJlYW1TZXNzaW9uUmVxdWVzdBomLmpvYnNob3AuZGVzay52MS5TdHJlYW1TZXNzaW9uUmVzcG9uc2UwARJXCgpTdHJlYW1MaXZlEiIuam9ic2hvcC5kZXNrLnYxLlN0cmVhbUxpdmVSZXF1ZXN0GiMuam9ic2hvcC5kZXNrLnYxLlN0cmVhbUxpdmVSZXNwb25zZTABEl0KDFN0cmVhbUV2ZW50cxIkLmpvYnNob3AuZGVzay52MS5TdHJlYW1FdmVudHNSZXF1ZXN0GiUuam9ic2hvcC5kZXNrLnYxLlN0cmVhbUV2ZW50c1Jlc3BvbnNlMAESZwoQTGlzdFJvb21CaW5kaW5ncxIoLmpvYnNob3AuZGVzay52MS5MaXN0Um9vbUJpbmRpbmdzUmVxdWVzdBopLmpvYnNob3AuZGVzay52MS5MaXN0Um9vbUJpbmRpbmdzUmVzcG9uc2USTwoIQmluZFJvb20SIC5qb2JzaG9wLmRlc2sudjEuQmluZFJvb21SZXF1ZXN0GiEuam9ic2hvcC5kZXNrLnYxLkJpbmRSb29tUmVzcG9uc2USVQoKVW5iaW5kUm9vbRIiLmpvYnNob3AuZGVzay52MS5VbmJpbmRSb29tUmVxdWVzdBojLmpvYnNob3AuZGVzay52MS5VbmJpbmRSb29tUmVzcG9uc2USWwoMTGlzdEdhdGV3YXlzEiQuam9ic2hvcC5kZXNrLnYxLkxpc3RHYXRld2F5c1JlcXVlc3QaJS5qb2JzaG9wLmRlc2sudjEuTGlzdEdhdGV3YXlzUmVzcG9uc2USXgoNVXBzZXJ0R2F0ZXdheRIlLmpvYnNob3AuZGVzay52MS5VcHNlcnRHYXRld2F5UmVxdWVzdBomLmpvYnNob3AuZGVzay52MS5VcHNlcnRHYXRld2F5UmVzcG9uc2USXgoNRGVsZXRlR2F0ZXdheRIlLmpvYnNob3AuZGVzay52MS5EZWxldGVHYXRld2F5UmVxdWVzdBomLmpvYnNob3AuZGVzay52MS5EZWxldGVHYXRld2F5UmVzcG9uc2USZAoPR2V0R2F0ZXdheVN0YXRlEicuam9ic2hvcC5kZXNrLnYxLkdldEdhdGV3YXlTdGF0ZVJlcXVlc3QaKC5qb2JzaG9wLmRlc2sudjEuR2V0R2F0ZXdheVN0YXRlUmVzcG9uc2USZAoPU2V0R2F0ZXdheVN0YXRlEicuam9ic2hvcC5kZXNrLnYxLlNldEdhdGV3YXlTdGF0ZVJlcXVlc3QaKC5qb2JzaG9wLmRlc2sudjEuU2V0R2F0ZXdheVN0YXRlUmVzcG9uc2USagoRTGlzdEdhdGV3YXlTdGF0ZXMSKS5qb2JzaG9wLmRlc2sudjEuTGlzdEdhdGV3YXlTdGF0ZXNSZXF1ZXN0Giouam9ic2hvcC5kZXNrLnYxLkxpc3RHYXRld2F5U3RhdGVzUmVzcG9uc2USbQoSRGVsZXRlR2F0ZXdheVN0YXRlEiouam9ic2hvcC5kZXNrLnYxLkRlbGV0ZUdhdGV3YXlTdGF0ZVJlcXVlc3QaKy5qb2JzaG9wLmRlc2sudjEuRGVsZXRlR2F0ZXdheVN0YXRlUmVzcG9uc2USXgoNTGlzdEF0dGVudGlvbhIlLmpvYnNob3AuZGVzay52MS5MaXN0QXR0ZW50aW9uUmVxdWVzdBomLmpvYnNob3AuZGVzay52MS5MaXN0QXR0ZW50aW9uUmVzcG9uc2USagoRT3BlbkF0dGVudGlvbkNoYXQSKS5qb2JzaG9wLmRlc2sudjEuT3BlbkF0dGVudGlvbkNoYXRSZXF1ZXN0Giouam9ic2hvcC5kZXNrLnYxLk9wZW5BdHRlbnRpb25DaGF0UmVzcG9uc2USZAoPQW5zd2VyQXR0ZW50aW9uEicuam9ic2hvcC5kZXNrLnYxLkFuc3dlckF0dGVudGlvblJlcXVlc3QaKC5qb2JzaG9wLmRlc2sudjEuQW5zd2VyQXR0ZW50aW9uUmVzcG9uc2USWAoLR2V0T3ZlcnZpZXcSIy5qb2JzaG9wLmRlc2sudjEuR2V0T3ZlcnZpZXdSZXF1ZXN0GiQuam9ic2hvcC5kZXNrLnYxLkdldE92ZXJ2aWV3UmVzcG9uc2USTwoIR2V0VHJhY2USIC5qb2JzaG9wLmRlc2sudjEuR2V0VHJhY2VSZXF1ZXN0GiEuam9ic2hvcC5kZXNrLnYxLkdldFRyYWNlUmVzcG9uc2USUgoJR2V0U3lzdGVtEiEuam9ic2hvcC5kZXNrLnYxLkdldFN5c3RlbVJlcXVlc3QaIi5qb2JzaG9wLmRlc2sudjEuR2V0U3lzdGVtUmVzcG9uc2USZAoPR2V0SW1wcm92ZW1lbnRzEicuam9ic2hvcC5kZXNrLnYxLkdldEltcHJvdmVtZW50c1JlcXVlc3QaKC5qb2JzaG9wLmRlc2sudjEuR2V0SW1wcm92ZW1lbnRzUmVzcG9uc2USVQoKR2V0UHVzaEtleRIiLmpvYnNob3AuZGVzay52MS5HZXRQdXNoS2V5UmVxdWVzdBojLmpvYnNob3AuZGVzay52MS5HZXRQdXNoS2V5UmVzcG9uc2USXgoNU3Vic2NyaWJlUHVzaBIlLmpvYnNob3AuZGVzay52MS5TdWJzY3JpYmVQdXNoUmVxdWVzdBomLmpvYnNob3AuZGVzay52MS5TdWJzY3JpYmVQdXNoUmVzcG9uc2USZAoPVW5zdWJzY3JpYmVQdXNoEicuam9ic2hvcC5kZXNrLnYxLlVuc3Vic2NyaWJlUHVzaFJlcXVlc3QaKC5qb2JzaG9wLmRlc2sudjEuVW5zdWJzY3JpYmVQdXNoUmVzcG9uc2USZwoQTGlzdEFkbWluTWV0aG9kcxIoLmpvYnNob3AuZGVzay52MS5MaXN0QWRtaW5NZXRob2RzUmVxdWVzdBopLmpvYnNob3AuZGVzay52MS5MaXN0QWRtaW5NZXRob2RzUmVzcG9uc2USZAoPQ2FsbEFkbWluTWV0aG9kEicuam9ic2hvcC5kZXNrLnYxLkNhbGxBZG1pbk1ldGhvZFJlcXVlc3QaKC5qb2JzaG9wLmRlc2sudjEuQ2FsbEFkbWluTWV0aG9kUmVzcG9uc2VCyQEKE2NvbS5qb2JzaG9wLmRlc2sudjFCCURlc2tQcm90b1ABWklnaXRodWIuY29tL2dmeC1sYWJzL2pvYnNob3AvcGtnL3RyYW5zcG9ydC9kZXNrL2dlbi9qb2JzaG9wL2Rlc2svdjE7ZGVza3YxogIDSkRYqgIPSm9ic2hvcC5EZXNrLlYxygIPSm9ic2hvcFxEZXNrXFYx4gIbSm9ic2hvcFxEZXNrXFYxXEdQQk1ldGFkYXRh6gIRSm9ic2hvcDo6RGVzazo6VjFiBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * @generated from message jobshop.desk.v1.GetWhoamiRequest
@@ -287,6 +287,11 @@ export type ChatSession = Message<"jobshop.desk.v1.ChatSession"> & {
    * @generated from field: google.protobuf.Timestamp updated_at = 15;
    */
   updatedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: repeated jobshop.desk.v1.RoomBinding bindings = 16;
+   */
+  bindings: RoomBinding[];
 };
 
 /**
@@ -393,6 +398,21 @@ export type SendChatRequest = Message<"jobshop.desk.v1.SendChatRequest"> & {
    * @generated from field: repeated jobshop.desk.v1.Attachment attachments = 8;
    */
   attachments: Attachment[];
+
+  /**
+   * @generated from field: string gateway = 9;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 10;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: jobshop.desk.v1.MessageOrigin origin = 11;
+   */
+  origin?: MessageOrigin | undefined;
 };
 
 /**
@@ -541,6 +561,16 @@ export type ManageChatRequest = Message<"jobshop.desk.v1.ManageChatRequest"> & {
    * @generated from field: repeated jobshop.desk.v1.Attachment attachments = 14;
    */
   attachments: Attachment[];
+
+  /**
+   * @generated from field: jobshop.desk.v1.RoomBindingInput binding = 15;
+   */
+  binding?: RoomBindingInput | undefined;
+
+  /**
+   * @generated from field: repeated jobshop.desk.v1.RoomBindingInput bindings = 16;
+   */
+  bindings: RoomBindingInput[];
 };
 
 /**
@@ -590,6 +620,16 @@ export type PromptMessage = Message<"jobshop.desk.v1.PromptMessage"> & {
    * @generated from field: string text = 3;
    */
   text: string;
+
+  /**
+   * @generated from field: jobshop.desk.v1.MessageOrigin origin = 4;
+   */
+  origin?: MessageOrigin | undefined;
+
+  /**
+   * @generated from field: bool passive = 5;
+   */
+  passive: boolean;
 };
 
 /**
@@ -893,6 +933,16 @@ export type StreamSessionRequest = Message<"jobshop.desk.v1.StreamSessionRequest
    * @generated from field: int64 tail = 3;
    */
   tail: bigint;
+
+  /**
+   * @generated from field: string gateway = 4;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 5;
+   */
+  channel: string;
 };
 
 /**
@@ -1779,6 +1829,756 @@ export const CallAdminMethodResponseSchema: GenMessage<CallAdminMethodResponse> 
   messageDesc(file_jobshop_desk_v1_desk, 61);
 
 /**
+ * @generated from message jobshop.desk.v1.MessageOrigin
+ */
+export type MessageOrigin = Message<"jobshop.desk.v1.MessageOrigin"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 2;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: string message_id = 3;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string author = 4;
+   */
+  author: string;
+
+  /**
+   * @generated from field: string author_id = 5;
+   */
+  authorId: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.MessageOrigin.
+ * Use `create(MessageOriginSchema)` to create a new message.
+ */
+export const MessageOriginSchema: GenMessage<MessageOrigin> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 62);
+
+/**
+ * @generated from message jobshop.desk.v1.RoomBinding
+ */
+export type RoomBinding = Message<"jobshop.desk.v1.RoomBinding"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 2;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: string session = 3;
+   */
+  session: string;
+
+  /**
+   * @generated from field: string label = 4;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string direction = 5;
+   */
+  direction: string;
+
+  /**
+   * @generated from field: bool relay_humans = 6;
+   */
+  relayHumans: boolean;
+
+  /**
+   * @generated from field: string source = 7;
+   */
+  source: string;
+
+  /**
+   * @generated from field: map<string, string> meta = 8;
+   */
+  meta: { [key: string]: string };
+
+  /**
+   * @generated from field: string created_by = 9;
+   */
+  createdBy: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 10;
+   */
+  createdAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 11;
+   */
+  updatedAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.RoomBinding.
+ * Use `create(RoomBindingSchema)` to create a new message.
+ */
+export const RoomBindingSchema: GenMessage<RoomBinding> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 63);
+
+/**
+ * @generated from message jobshop.desk.v1.RoomBindingInput
+ */
+export type RoomBindingInput = Message<"jobshop.desk.v1.RoomBindingInput"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 2;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: string label = 3;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string direction = 4;
+   */
+  direction: string;
+
+  /**
+   * @generated from field: optional bool relay_humans = 5;
+   */
+  relayHumans?: boolean | undefined;
+
+  /**
+   * @generated from field: map<string, string> meta = 6;
+   */
+  meta: { [key: string]: string };
+};
+
+/**
+ * Describes the message jobshop.desk.v1.RoomBindingInput.
+ * Use `create(RoomBindingInputSchema)` to create a new message.
+ */
+export const RoomBindingInputSchema: GenMessage<RoomBindingInput> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 64);
+
+/**
+ * @generated from message jobshop.desk.v1.ListRoomBindingsRequest
+ */
+export type ListRoomBindingsRequest = Message<"jobshop.desk.v1.ListRoomBindingsRequest"> & {
+  /**
+   * @generated from field: string session = 1;
+   */
+  session: string;
+
+  /**
+   * @generated from field: string gateway = 2;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 3;
+   */
+  channel: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.ListRoomBindingsRequest.
+ * Use `create(ListRoomBindingsRequestSchema)` to create a new message.
+ */
+export const ListRoomBindingsRequestSchema: GenMessage<ListRoomBindingsRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 65);
+
+/**
+ * @generated from message jobshop.desk.v1.ListRoomBindingsResponse
+ */
+export type ListRoomBindingsResponse = Message<"jobshop.desk.v1.ListRoomBindingsResponse"> & {
+  /**
+   * @generated from field: repeated jobshop.desk.v1.RoomBinding bindings = 1;
+   */
+  bindings: RoomBinding[];
+};
+
+/**
+ * Describes the message jobshop.desk.v1.ListRoomBindingsResponse.
+ * Use `create(ListRoomBindingsResponseSchema)` to create a new message.
+ */
+export const ListRoomBindingsResponseSchema: GenMessage<ListRoomBindingsResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 66);
+
+/**
+ * @generated from message jobshop.desk.v1.BindRoomRequest
+ */
+export type BindRoomRequest = Message<"jobshop.desk.v1.BindRoomRequest"> & {
+  /**
+   * @generated from field: string session = 1;
+   */
+  session: string;
+
+  /**
+   * @generated from field: string gateway = 2;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 3;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: string label = 4;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string direction = 5;
+   */
+  direction: string;
+
+  /**
+   * @generated from field: optional bool relay_humans = 6;
+   */
+  relayHumans?: boolean | undefined;
+
+  /**
+   * @generated from field: map<string, string> meta = 7;
+   */
+  meta: { [key: string]: string };
+};
+
+/**
+ * Describes the message jobshop.desk.v1.BindRoomRequest.
+ * Use `create(BindRoomRequestSchema)` to create a new message.
+ */
+export const BindRoomRequestSchema: GenMessage<BindRoomRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 67);
+
+/**
+ * @generated from message jobshop.desk.v1.BindRoomResponse
+ */
+export type BindRoomResponse = Message<"jobshop.desk.v1.BindRoomResponse"> & {
+  /**
+   * @generated from field: jobshop.desk.v1.RoomBinding binding = 1;
+   */
+  binding?: RoomBinding | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.BindRoomResponse.
+ * Use `create(BindRoomResponseSchema)` to create a new message.
+ */
+export const BindRoomResponseSchema: GenMessage<BindRoomResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 68);
+
+/**
+ * @generated from message jobshop.desk.v1.UnbindRoomRequest
+ */
+export type UnbindRoomRequest = Message<"jobshop.desk.v1.UnbindRoomRequest"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string channel = 2;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: string session = 3;
+   */
+  session: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.UnbindRoomRequest.
+ * Use `create(UnbindRoomRequestSchema)` to create a new message.
+ */
+export const UnbindRoomRequestSchema: GenMessage<UnbindRoomRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 69);
+
+/**
+ * @generated from message jobshop.desk.v1.UnbindRoomResponse
+ */
+export type UnbindRoomResponse = Message<"jobshop.desk.v1.UnbindRoomResponse"> & {
+  /**
+   * @generated from field: bool removed = 1;
+   */
+  removed: boolean;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.UnbindRoomResponse.
+ * Use `create(UnbindRoomResponseSchema)` to create a new message.
+ */
+export const UnbindRoomResponseSchema: GenMessage<UnbindRoomResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 70);
+
+/**
+ * @generated from message jobshop.desk.v1.GatewayRecord
+ */
+export type GatewayRecord = Message<"jobshop.desk.v1.GatewayRecord"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string label = 3;
+   */
+  label: string;
+
+  /**
+   * @generated from field: bool enabled = 4;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: bytes config_json = 5;
+   */
+  configJson: Uint8Array;
+
+  /**
+   * @generated from field: string status = 6;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string error = 7;
+   */
+  error: string;
+
+  /**
+   * @generated from field: string source = 8;
+   */
+  source: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp last_seen_at = 9;
+   */
+  lastSeenAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string updated_by = 10;
+   */
+  updatedBy: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 11;
+   */
+  updatedAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.GatewayRecord.
+ * Use `create(GatewayRecordSchema)` to create a new message.
+ */
+export const GatewayRecordSchema: GenMessage<GatewayRecord> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 71);
+
+/**
+ * @generated from message jobshop.desk.v1.ListGatewaysRequest
+ */
+export type ListGatewaysRequest = Message<"jobshop.desk.v1.ListGatewaysRequest"> & {
+  /**
+   * @generated from field: string kind = 1;
+   */
+  kind: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.ListGatewaysRequest.
+ * Use `create(ListGatewaysRequestSchema)` to create a new message.
+ */
+export const ListGatewaysRequestSchema: GenMessage<ListGatewaysRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 72);
+
+/**
+ * @generated from message jobshop.desk.v1.ListGatewaysResponse
+ */
+export type ListGatewaysResponse = Message<"jobshop.desk.v1.ListGatewaysResponse"> & {
+  /**
+   * @generated from field: repeated jobshop.desk.v1.GatewayRecord gateways = 1;
+   */
+  gateways: GatewayRecord[];
+};
+
+/**
+ * Describes the message jobshop.desk.v1.ListGatewaysResponse.
+ * Use `create(ListGatewaysResponseSchema)` to create a new message.
+ */
+export const ListGatewaysResponseSchema: GenMessage<ListGatewaysResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 73);
+
+/**
+ * @generated from message jobshop.desk.v1.UpsertGatewayRequest
+ */
+export type UpsertGatewayRequest = Message<"jobshop.desk.v1.UpsertGatewayRequest"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string label = 3;
+   */
+  label: string;
+
+  /**
+   * @generated from field: optional bool enabled = 4;
+   */
+  enabled?: boolean | undefined;
+
+  /**
+   * @generated from field: bytes config_json = 5;
+   */
+  configJson: Uint8Array;
+
+  /**
+   * @generated from field: string status = 6;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string error = 7;
+   */
+  error: string;
+
+  /**
+   * @generated from field: bool seen = 8;
+   */
+  seen: boolean;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.UpsertGatewayRequest.
+ * Use `create(UpsertGatewayRequestSchema)` to create a new message.
+ */
+export const UpsertGatewayRequestSchema: GenMessage<UpsertGatewayRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 74);
+
+/**
+ * @generated from message jobshop.desk.v1.UpsertGatewayResponse
+ */
+export type UpsertGatewayResponse = Message<"jobshop.desk.v1.UpsertGatewayResponse"> & {
+  /**
+   * @generated from field: jobshop.desk.v1.GatewayRecord gateway = 1;
+   */
+  gateway?: GatewayRecord | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.UpsertGatewayResponse.
+ * Use `create(UpsertGatewayResponseSchema)` to create a new message.
+ */
+export const UpsertGatewayResponseSchema: GenMessage<UpsertGatewayResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 75);
+
+/**
+ * @generated from message jobshop.desk.v1.DeleteGatewayRequest
+ */
+export type DeleteGatewayRequest = Message<"jobshop.desk.v1.DeleteGatewayRequest"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.DeleteGatewayRequest.
+ * Use `create(DeleteGatewayRequestSchema)` to create a new message.
+ */
+export const DeleteGatewayRequestSchema: GenMessage<DeleteGatewayRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 76);
+
+/**
+ * @generated from message jobshop.desk.v1.DeleteGatewayResponse
+ */
+export type DeleteGatewayResponse = Message<"jobshop.desk.v1.DeleteGatewayResponse"> & {
+  /**
+   * @generated from field: bool removed = 1;
+   */
+  removed: boolean;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.DeleteGatewayResponse.
+ * Use `create(DeleteGatewayResponseSchema)` to create a new message.
+ */
+export const DeleteGatewayResponseSchema: GenMessage<DeleteGatewayResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 77);
+
+/**
+ * @generated from message jobshop.desk.v1.GatewayState
+ */
+export type GatewayState = Message<"jobshop.desk.v1.GatewayState"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string scope = 2;
+   */
+  scope: string;
+
+  /**
+   * @generated from field: string session = 3;
+   */
+  session: string;
+
+  /**
+   * @generated from field: string channel = 4;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: int64 last_seq = 5;
+   */
+  lastSeq: bigint;
+
+  /**
+   * @generated from field: string cursor = 6;
+   */
+  cursor: string;
+
+  /**
+   * @generated from field: bytes data_json = 7;
+   */
+  dataJson: Uint8Array;
+
+  /**
+   * @generated from field: int64 revision = 8;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 9;
+   */
+  updatedAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.GatewayState.
+ * Use `create(GatewayStateSchema)` to create a new message.
+ */
+export const GatewayStateSchema: GenMessage<GatewayState> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 78);
+
+/**
+ * @generated from message jobshop.desk.v1.GetGatewayStateRequest
+ */
+export type GetGatewayStateRequest = Message<"jobshop.desk.v1.GetGatewayStateRequest"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string scope = 2;
+   */
+  scope: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.GetGatewayStateRequest.
+ * Use `create(GetGatewayStateRequestSchema)` to create a new message.
+ */
+export const GetGatewayStateRequestSchema: GenMessage<GetGatewayStateRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 79);
+
+/**
+ * @generated from message jobshop.desk.v1.GetGatewayStateResponse
+ */
+export type GetGatewayStateResponse = Message<"jobshop.desk.v1.GetGatewayStateResponse"> & {
+  /**
+   * @generated from field: jobshop.desk.v1.GatewayState state = 1;
+   */
+  state?: GatewayState | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.GetGatewayStateResponse.
+ * Use `create(GetGatewayStateResponseSchema)` to create a new message.
+ */
+export const GetGatewayStateResponseSchema: GenMessage<GetGatewayStateResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 80);
+
+/**
+ * @generated from message jobshop.desk.v1.SetGatewayStateRequest
+ */
+export type SetGatewayStateRequest = Message<"jobshop.desk.v1.SetGatewayStateRequest"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string scope = 2;
+   */
+  scope: string;
+
+  /**
+   * @generated from field: string session = 3;
+   */
+  session: string;
+
+  /**
+   * @generated from field: string channel = 4;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: int64 last_seq = 5;
+   */
+  lastSeq: bigint;
+
+  /**
+   * @generated from field: string cursor = 6;
+   */
+  cursor: string;
+
+  /**
+   * @generated from field: bytes data_json = 7;
+   */
+  dataJson: Uint8Array;
+
+  /**
+   * @generated from field: int64 if_revision = 8;
+   */
+  ifRevision: bigint;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.SetGatewayStateRequest.
+ * Use `create(SetGatewayStateRequestSchema)` to create a new message.
+ */
+export const SetGatewayStateRequestSchema: GenMessage<SetGatewayStateRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 81);
+
+/**
+ * @generated from message jobshop.desk.v1.SetGatewayStateResponse
+ */
+export type SetGatewayStateResponse = Message<"jobshop.desk.v1.SetGatewayStateResponse"> & {
+  /**
+   * @generated from field: jobshop.desk.v1.GatewayState state = 1;
+   */
+  state?: GatewayState | undefined;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.SetGatewayStateResponse.
+ * Use `create(SetGatewayStateResponseSchema)` to create a new message.
+ */
+export const SetGatewayStateResponseSchema: GenMessage<SetGatewayStateResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 82);
+
+/**
+ * @generated from message jobshop.desk.v1.ListGatewayStatesRequest
+ */
+export type ListGatewayStatesRequest = Message<"jobshop.desk.v1.ListGatewayStatesRequest"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string session = 2;
+   */
+  session: string;
+
+  /**
+   * @generated from field: string channel = 3;
+   */
+  channel: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.ListGatewayStatesRequest.
+ * Use `create(ListGatewayStatesRequestSchema)` to create a new message.
+ */
+export const ListGatewayStatesRequestSchema: GenMessage<ListGatewayStatesRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 83);
+
+/**
+ * @generated from message jobshop.desk.v1.ListGatewayStatesResponse
+ */
+export type ListGatewayStatesResponse = Message<"jobshop.desk.v1.ListGatewayStatesResponse"> & {
+  /**
+   * @generated from field: repeated jobshop.desk.v1.GatewayState states = 1;
+   */
+  states: GatewayState[];
+};
+
+/**
+ * Describes the message jobshop.desk.v1.ListGatewayStatesResponse.
+ * Use `create(ListGatewayStatesResponseSchema)` to create a new message.
+ */
+export const ListGatewayStatesResponseSchema: GenMessage<ListGatewayStatesResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 84);
+
+/**
+ * @generated from message jobshop.desk.v1.DeleteGatewayStateRequest
+ */
+export type DeleteGatewayStateRequest = Message<"jobshop.desk.v1.DeleteGatewayStateRequest"> & {
+  /**
+   * @generated from field: string gateway = 1;
+   */
+  gateway: string;
+
+  /**
+   * @generated from field: string scope = 2;
+   */
+  scope: string;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.DeleteGatewayStateRequest.
+ * Use `create(DeleteGatewayStateRequestSchema)` to create a new message.
+ */
+export const DeleteGatewayStateRequestSchema: GenMessage<DeleteGatewayStateRequest> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 85);
+
+/**
+ * @generated from message jobshop.desk.v1.DeleteGatewayStateResponse
+ */
+export type DeleteGatewayStateResponse = Message<"jobshop.desk.v1.DeleteGatewayStateResponse"> & {
+  /**
+   * @generated from field: bool removed = 1;
+   */
+  removed: boolean;
+};
+
+/**
+ * Describes the message jobshop.desk.v1.DeleteGatewayStateResponse.
+ * Use `create(DeleteGatewayStateResponseSchema)` to create a new message.
+ */
+export const DeleteGatewayStateResponseSchema: GenMessage<DeleteGatewayStateResponse> = /*@__PURE__*/
+  messageDesc(file_jobshop_desk_v1_desk, 86);
+
+/**
  * DeskService is the versioned ConnectRPC API for Jobshop Desk UIs and external
  * channel gateways. All unary and server-streaming RPCs work natively over
  * HTTP/1.1 or HTTP/2 via the Connect protocol (binary protobuf or JSON).
@@ -1895,6 +2695,88 @@ export const DeskService: GenService<{
     methodKind: "server_streaming";
     input: typeof StreamEventsRequestSchema;
     output: typeof StreamEventsResponseSchema;
+  },
+  /**
+   * Multi-gateway room bindings, gateway registry, and DB-backed runtime state.
+   *
+   * @generated from rpc jobshop.desk.v1.DeskService.ListRoomBindings
+   */
+  listRoomBindings: {
+    methodKind: "unary";
+    input: typeof ListRoomBindingsRequestSchema;
+    output: typeof ListRoomBindingsResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.BindRoom
+   */
+  bindRoom: {
+    methodKind: "unary";
+    input: typeof BindRoomRequestSchema;
+    output: typeof BindRoomResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.UnbindRoom
+   */
+  unbindRoom: {
+    methodKind: "unary";
+    input: typeof UnbindRoomRequestSchema;
+    output: typeof UnbindRoomResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.ListGateways
+   */
+  listGateways: {
+    methodKind: "unary";
+    input: typeof ListGatewaysRequestSchema;
+    output: typeof ListGatewaysResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.UpsertGateway
+   */
+  upsertGateway: {
+    methodKind: "unary";
+    input: typeof UpsertGatewayRequestSchema;
+    output: typeof UpsertGatewayResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.DeleteGateway
+   */
+  deleteGateway: {
+    methodKind: "unary";
+    input: typeof DeleteGatewayRequestSchema;
+    output: typeof DeleteGatewayResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.GetGatewayState
+   */
+  getGatewayState: {
+    methodKind: "unary";
+    input: typeof GetGatewayStateRequestSchema;
+    output: typeof GetGatewayStateResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.SetGatewayState
+   */
+  setGatewayState: {
+    methodKind: "unary";
+    input: typeof SetGatewayStateRequestSchema;
+    output: typeof SetGatewayStateResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.ListGatewayStates
+   */
+  listGatewayStates: {
+    methodKind: "unary";
+    input: typeof ListGatewayStatesRequestSchema;
+    output: typeof ListGatewayStatesResponseSchema;
+  },
+  /**
+   * @generated from rpc jobshop.desk.v1.DeskService.DeleteGatewayState
+   */
+  deleteGatewayState: {
+    methodKind: "unary";
+    input: typeof DeleteGatewayStateRequestSchema;
+    output: typeof DeleteGatewayStateResponseSchema;
   },
   /**
    * Attention queue, work views, push subscriptions, and admin RPC bridge.

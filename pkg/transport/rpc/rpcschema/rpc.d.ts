@@ -32,6 +32,13 @@ export interface RpcMethods {
   "edge.add": { params: EdgeParams; result: Record<string, never> };
   "edge.remove": { params: EdgeParams; result: Record<string, never> };
   "events.subscribe": { params: EventsSubscribeParams; result: EventsSubscribeResult };
+  "gateway.delete": { params: GatewayDeleteParams; result: DeleteResult };
+  "gateway.list": { params: GatewayListParams; result: GatewayRecord[] };
+  "gateway.put": { params: GatewayPutParams; result: GatewayRecord };
+  "gateway.state.delete": { params: GatewayStateGetParams; result: DeleteResult };
+  "gateway.state.get": { params: GatewayStateGetParams; result: GatewayState };
+  "gateway.state.list": { params: GatewayStateListParams; result: GatewayState[] };
+  "gateway.state.set": { params: GatewayStateSetParams; result: GatewayState };
   "guard": { params: GuardParams; result: GuardResult };
   "handoff": { params: HandoffParams; result: Ticket };
   "heartbeat": { params: IDParams; result: Claim };
@@ -72,6 +79,9 @@ export interface RpcMethods {
   "resource.list": { params: Record<string, never>; result: ResourceListResult };
   "resource.remove": { params: SlotParams; result: Slot };
   "resource.unhealthy": { params: SlotParams; result: SlotResult };
+  "room.binding.delete": { params: RoomBindingDeleteParams; result: DeleteResult };
+  "room.binding.list": { params: RoomBindingListParams; result: RoomBinding[] };
+  "room.binding.put": { params: RoomBindingPutParams; result: RoomBinding };
   "run.cancel": { params: RunCancelParams; result: RunResult };
   "run.list": { params: RunListParams; result: Ticket[] };
   "run.resume": { params: RunResumeParams; result: RunResult };
@@ -357,6 +367,8 @@ export interface ChatManageParams {
   parent_session?: string;
   root_seq?: number;
   root_message?: string;
+  binding?: RoomBindingPutParams;
+  bindings?: RoomBindingPutParams[];
 }
 
 export interface Claim {
@@ -442,6 +454,10 @@ export interface DecisionResolveParams {
 export interface DecisionResolveResult {
   ticket: Ticket;
   undeferred?: string[];
+}
+
+export interface DeleteResult {
+  removed: boolean;
 }
 
 export interface Desk {
@@ -539,6 +555,73 @@ export interface EventsSubscribeParams {
 export interface EventsSubscribeResult {
   seq: number;
   lagged?: boolean;
+}
+
+export interface GatewayDeleteParams {
+  name: string;
+}
+
+export interface GatewayListParams {
+  kind?: string;
+}
+
+export interface GatewayPutParams {
+  name: string;
+  kind: string;
+  label?: string;
+  enabled?: boolean;
+  config?: unknown;
+  status?: string;
+  error?: string;
+  seen?: boolean;
+}
+
+export interface GatewayRecord {
+  name: string;
+  kind: string;
+  label?: string;
+  enabled: boolean;
+  config?: unknown;
+  status?: string;
+  error?: string;
+  source?: string;
+  last_seen_at?: string;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface GatewayState {
+  gateway: string;
+  scope: string;
+  session?: string;
+  channel?: string;
+  last_seq?: number;
+  cursor?: string;
+  data?: unknown;
+  revision?: number;
+  updated_at?: string;
+}
+
+export interface GatewayStateGetParams {
+  gateway: string;
+  scope: string;
+}
+
+export interface GatewayStateListParams {
+  gateway?: string;
+  session?: string;
+  channel?: string;
+}
+
+export interface GatewayStateSetParams {
+  gateway: string;
+  scope: string;
+  session?: string;
+  channel?: string;
+  last_seq?: number;
+  cursor?: string;
+  data?: unknown;
+  if_revision?: number;
 }
 
 export interface GraphExternal {
@@ -968,6 +1051,14 @@ export interface MergedEntry {
   source: string;
 }
 
+export interface MessageOrigin {
+  gateway: string;
+  channel: string;
+  message_id?: string;
+  author?: string;
+  author_id?: string;
+}
+
 export interface Mount {
   src: string;
   dst?: string;
@@ -1068,6 +1159,8 @@ export interface PromptMessage {
   id: string;
   from: string;
   text: string;
+  origin?: MessageOrigin;
+  passive?: boolean;
 }
 
 export interface PromptPart {
@@ -1168,6 +1261,42 @@ export interface ResourceWait {
   ahead: number;
   held: number;
   capacity: number;
+}
+
+export interface RoomBinding {
+  gateway: string;
+  channel: string;
+  session: string;
+  label?: string;
+  direction?: string;
+  relay_humans?: boolean;
+  source?: string;
+  meta?: Record<string, string>;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RoomBindingDeleteParams {
+  gateway: string;
+  channel: string;
+  session?: string;
+}
+
+export interface RoomBindingListParams {
+  session?: string;
+  gateway?: string;
+  channel?: string;
+}
+
+export interface RoomBindingPutParams {
+  session: string;
+  gateway: string;
+  channel: string;
+  label?: string;
+  direction?: string;
+  relay_humans?: boolean;
+  meta?: Record<string, string>;
 }
 
 export interface RunCancelParams {
@@ -1448,6 +1577,9 @@ export interface SessionSendParams {
   attach?: boolean;
   no_reply?: boolean;
   reply?: boolean;
+  gateway?: string;
+  channel?: string;
+  origin?: MessageOrigin;
 }
 
 export interface SessionSendResult {
@@ -1460,6 +1592,8 @@ export interface SessionSubscribeParams {
   id: string;
   since_seq?: number;
   tail?: number;
+  gateway?: string;
+  channel?: string;
 }
 
 export interface SessionSubscribeResult {

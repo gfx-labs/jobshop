@@ -25,6 +25,7 @@ var viewerMethods = []string{
 	MethodMemoryShow, MethodReportIncidents, MethodArtifactList, MethodArtifactShow, MethodResourceList,
 	MethodWaitList, MethodStatusSummary, MethodSystemStatus, MethodLinearTeams, MethodLinearIntake,
 	MethodIdentityList, MethodIngestWorkers,
+	MethodRoomBindingList, MethodGatewayList, MethodGatewayStateGet, MethodGatewayStateList,
 }
 
 // operatorMethods add the day-to-day writes: tickets, runs, answers and
@@ -38,6 +39,8 @@ var operatorMethods = []string{
 	MethodChatManage, MethodDeskCommand, MethodSessionNew, MethodSessionSend, MethodSessionCancel,
 	MethodSessionRename, MethodSessionClose, MethodSessionRestart, MethodWaitAdd, MethodWaitClear,
 	MethodArtifactAck, MethodLearnAdd, MethodLearnUpdate,
+	MethodRoomBindingPut, MethodRoomBindingDelete,
+	MethodGatewayPut, MethodGatewayDelete, MethodGatewayStateSet, MethodGatewayStateDelete,
 }
 
 // projectLimitMethods are what a user limited by desk.access.projects may
@@ -58,6 +61,7 @@ var projectLimitMethods = []string{
 	MethodChatManage, MethodDeskCommand, MethodSessionNew, MethodSessionSend, MethodSessionCancel,
 	MethodSessionRename, MethodSessionClose, MethodSessionRestart, MethodWaitAdd, MethodWaitClear,
 	MethodArtifactAck,
+	MethodRoomBindingList, MethodRoomBindingPut, MethodRoomBindingDelete,
 }
 
 // ProjectLimitAllows reports whether a project-limited Desk user may call

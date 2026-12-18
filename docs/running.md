@@ -203,6 +203,17 @@ waking the room's agent). Regular chats and rooms are tied to a chosen
 both the room and its forked threads) alongside `pools`, `senders`,
 `roles`, and `tags`.
 
+Rooms can be bound to multiple external gateways at once (Discord, Slack,
+Teams, Matrix, etc.) through `BindRoom`/`UnbindRoom`/`ListRoomBindings` on
+`jobshop.desk.v1.DeskService`, `jobshop room bind|unbind|bindings`, or
+optional declarative `rooms:` entries in `jobshop.yaml`. Bindings
+(`room_bindings`), registered gateways (`gateways`), and durable cursor/map
+state (`gateway_state`) are stored in the ticket store (Postgres or SQLite).
+Each binding configures `direction` (`bidirectional`, `inbound`, `outbound`)
+and `relay_humans` (default `true`); `StreamSession` with `gateway`/`channel`
+enforces echo suppression and relay rules server-side while worker `--no-reply`
+notes and agent replies fan out to all outbound bindings.
+
 A run records the person it is for as `meta.requester.user` on the run
 and its steps:
 

@@ -30,8 +30,14 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 		return nil, err
 	}
 	var sess domain.Ticket
+	var origin *domain.MessageOrigin
+	if p.Origin != nil {
+		cp := *p.Origin
+		origin = &cp
+	}
 	pool := p.Pool
-	if p.ID != "" {
+	switch {
+	case p.ID != "":
 		if sess, err = c.openSessionTicket(ctx, p.ID); err != nil {
 			return nil, err
 		}
@@ -39,8 +45,54 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 			return nil, sc.notIn(sess.Project)
 		}
 		pool = sess.Pool
-	} else if err := c.checkPool(sc, pool); err != nil {
-		return nil, err
+		if origin != nil {
+			if b, berr := conversation.GetBinding(ctx, c.store, origin.Gateway, origin.Channel); berr == nil && b.Session == sess.ID && !b.AllowsInbound() {
+				return nil, fmt.Errorf("%w: binding %s is outbound-only and does not accept inbound messages", domain.ErrInvalid, b.Key())
+			}
+		}
+	case p.Gateway != "" && p.Channel != "":
+		b, berr := conversation.GetBinding(ctx, c.store, p.Gateway, p.Channel)
+		if berr != nil {
+			return nil, berr
+		}
+		if !b.AllowsInbound() {
+			return nil, fmt.Errorf("%w: binding %s is outbound-only and does not accept inbound messages", domain.ErrInvalid, b.Key())
+		}
+		if sess, err = c.openSessionTicket(ctx, b.Session); err != nil {
+			return nil, err
+		}
+		if !sc.sees(sess.Project) {
+			return nil, sc.notIn(sess.Project)
+		}
+		pool = sess.Pool
+		if origin == nil {
+			origin = &domain.MessageOrigin{Gateway: b.Gateway, Channel: b.Channel}
+		} else {
+			if origin.Gateway == "" {
+				origin.Gateway = b.Gateway
+			}
+			if origin.Channel == "" {
+				origin.Channel = b.Channel
+			}
+		}
+	default:
+		if b, ok, berr := conversation.GetBindingByKey(ctx, c.store, p.Key); berr == nil && ok {
+			if !b.AllowsInbound() {
+				return nil, fmt.Errorf("%w: binding %s is outbound-only and does not accept inbound messages", domain.ErrInvalid, b.Key())
+			}
+			if sess, err = c.openSessionTicket(ctx, b.Session); err != nil {
+				return nil, err
+			}
+			if !sc.sees(sess.Project) {
+				return nil, sc.notIn(sess.Project)
+			}
+			pool = sess.Pool
+			if origin == nil {
+				origin = &domain.MessageOrigin{Gateway: b.Gateway, Channel: b.Channel}
+			}
+		} else if err := c.checkPool(sc, pool); err != nil {
+			return nil, err
+		}
 	}
 	// Check before keyedSession, so a refused send starts no session.
 	if p.Interrupt {
@@ -54,7 +106,7 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 		}
 	}
 	var started bool
-	if p.ID == "" {
+	if sess.ID == "" {
 		if sess, started, err = c.keyedSession(ctx, c.config(), sc, pool, p.Key); err != nil {
 			return nil, err
 		}
@@ -79,7 +131,7 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 		return nil, err
 	}
 	m, err := c.queueMessage(ctx, sess, id, p.Text, domain.MessageFields{
-		From: sc.actor, Interrupt: p.Interrupt && !passive, Context: p.Context, Attachments: attachments, Passive: passive,
+		From: sc.actor, Interrupt: p.Interrupt && !passive, Context: p.Context, Attachments: attachments, Passive: passive, Origin: origin,
 	})
 	if err != nil {
 		if len(attachments) > 0 {
@@ -256,6 +308,25 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 				return nil, err
 			}
 		}
+		for _, bp := range p.Bindings {
+			rb := domain.RoomBinding{
+				Gateway:     strings.TrimSpace(bp.Gateway),
+				Channel:     strings.TrimSpace(bp.Channel),
+				Session:     sess.ID,
+				Label:       strings.TrimSpace(bp.Label),
+				Direction:   strings.TrimSpace(bp.Direction),
+				RelayHumans: bp.RelayHumans,
+				Source:      domain.BindingSourceDynamic,
+				Meta:        bp.Meta,
+				CreatedBy:   sc.actor,
+			}
+			if _, err := conversation.UpsertBinding(ctx, c.store, rb, c.now(), false); err != nil {
+				return nil, err
+			}
+		}
+		if len(p.Bindings) > 0 {
+			c.publishGatewayChange(sess.ID)
+		}
 		return c.sessionInfo(ctx, sess.ID)
 	case conversation.ActionThread:
 		key := fmt.Sprintf("%s%s:%d:%s", conversation.ThreadPrefix, plan.Parent.ID, p.RootSeq, strings.ToLower(rand.Text()[:8]))
@@ -278,7 +349,53 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 		}); err != nil {
 			return nil, err
 		}
+		for _, bp := range p.Bindings {
+			rb := domain.RoomBinding{
+				Gateway:     strings.TrimSpace(bp.Gateway),
+				Channel:     strings.TrimSpace(bp.Channel),
+				Session:     sess.ID,
+				Label:       strings.TrimSpace(bp.Label),
+				Direction:   strings.TrimSpace(bp.Direction),
+				RelayHumans: bp.RelayHumans,
+				Source:      domain.BindingSourceDynamic,
+				Meta:        bp.Meta,
+				CreatedBy:   sc.actor,
+			}
+			if _, err := conversation.UpsertBinding(ctx, c.store, rb, c.now(), false); err != nil {
+				return nil, err
+			}
+		}
+		if len(p.Bindings) > 0 {
+			c.publishGatewayChange(sess.ID)
+		}
 		return c.sessionInfo(ctx, sess.ID)
+	case conversation.ActionBind:
+		rb := domain.RoomBinding{
+			Gateway:     strings.TrimSpace(p.Binding.Gateway),
+			Channel:     strings.TrimSpace(p.Binding.Channel),
+			Session:     t.ID,
+			Label:       strings.TrimSpace(p.Binding.Label),
+			Direction:   strings.TrimSpace(p.Binding.Direction),
+			RelayHumans: p.Binding.RelayHumans,
+			Source:      domain.BindingSourceDynamic,
+			Meta:        p.Binding.Meta,
+			CreatedBy:   sc.actor,
+		}
+		saved, err := conversation.UpsertBinding(ctx, c.store, rb, c.now(), false)
+		if err != nil {
+			return nil, err
+		}
+		_ = c.store.Record(ctx, sc.actor, t.ID, "room_bind", saved)
+		c.publishGatewayChange(t.ID)
+	case conversation.ActionUnbind:
+		removed, err := conversation.DeleteBinding(ctx, c.store, strings.TrimSpace(p.Binding.Gateway), strings.TrimSpace(p.Binding.Channel), t.ID)
+		if err != nil {
+			return nil, err
+		}
+		if removed {
+			_ = c.store.Record(ctx, sc.actor, t.ID, "room_unbind", map[string]string{"gateway": p.Binding.Gateway, "channel": p.Binding.Channel})
+			c.publishGatewayChange(t.ID)
+		}
 	case conversation.ActionMode:
 		if err := c.updateSessionFields(ctx, t.ID, func(f *domain.SessionFields) { f.ReplyMode = plan.ReplyMode }); err != nil {
 			return nil, err
@@ -310,6 +427,9 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 		at := c.now()
 		if err := c.updateSessionFields(ctx, t.ID, func(f *domain.SessionFields) { f.Archived = &at }); err != nil {
 			return nil, err
+		}
+		if n, _ := conversation.DeleteSessionBindings(ctx, c.store, t.ID); n > 0 {
+			c.publishGatewayChange(t.ID)
 		}
 	case conversation.ActionRestore:
 		if plan.Reopen == nil {
@@ -408,6 +528,12 @@ func (c *Controller) resolveOpenSession(ctx context.Context, to string) (t domai
 			if sf, err := domain.DecodeFields[domain.SessionFields](sess); err == nil && sf.Room && strings.EqualFold(sf.DisplayName, roomName) {
 				return sess, sf, true, true
 			}
+		}
+	}
+	if b, ok, err := conversation.GetBindingByKey(ctx, c.store, to); err == nil && ok {
+		if sess, err := c.store.Get(ctx, b.Session); err == nil && sess.Kind == domain.KindSession && sess.Status != domain.StatusClosed {
+			sf, _ := domain.DecodeFields[domain.SessionFields](sess)
+			return sess, sf, false, true
 		}
 	}
 	return domain.Ticket{}, domain.SessionFields{}, false, false

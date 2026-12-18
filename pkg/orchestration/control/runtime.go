@@ -295,6 +295,7 @@ func (c *Controller) serve() error {
 		}
 	}
 	c.reapOrphans(c.ctx, open)
+	c.reconcileRooms(c.ctx, startCfg)
 	// After adoption, before the first pass spawns anything (#728).
 	c.preflightPools(c.ctx)
 	c.log.Info("controller serving", "root", c.root.Dir, "sessions", len(open))

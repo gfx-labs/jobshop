@@ -130,6 +130,7 @@ func (c *Controller) applyReload(ctx context.Context, by string, files []string,
 			}
 			// New weights and cap take effect now; hosts moved on first use.
 			c.cgroups.Tune(cfg.Limits)
+			c.reconcileRooms(ctx, cfg)
 			msg := "config reloaded"
 			if by != "" {
 				msg += " (" + by + ")"
