@@ -260,6 +260,9 @@ func (c *Controller) serve() error {
 	if c.opt.Pass == nil {
 		c.wg.Go(func() { pumpHousekeeping(c.ctx, c.opt.Clock, c.housekeeping) })
 	}
+	// Reconcile declarative rooms and config bindings before accepting admin RPCs
+	// so gateways and Desk see them immediately on connect.
+	c.reconcileRooms(c.ctx, c.config())
 	c.start(admin, scope{admin: true, actor: "admin"})
 	if err = c.serveMetrics(); err == nil {
 		err = c.linearSvc().Serve()
@@ -295,7 +298,6 @@ func (c *Controller) serve() error {
 		}
 	}
 	c.reapOrphans(c.ctx, open)
-	c.reconcileRooms(c.ctx, startCfg)
 	// After adoption, before the first pass spawns anything (#728).
 	c.preflightPools(c.ctx)
 	c.log.Info("controller serving", "root", c.root.Dir, "sessions", len(open))
