@@ -62,7 +62,37 @@ rooms:
 		assert.Equal(t, domain.BindingSourceConfig, b.Source)
 	}
 
-	// 2. Dynamically bind a 4th gateway (teams) to the same room via RPC.
+	// 2. Only admins may configure rooms, room bindings, gateways, or gateway state.
+	//    Non-admin operators (bob@x) are denied, while still able to list bindings and chat.
+	bobCtx := rpc.WithActor(ctx, "desk:bob@x")
+	require.ErrorIs(t, admin.Call(bobCtx, rpc.MethodRoomBindingPut, rpc.RoomBindingPutParams{
+		Session: roomID, Gateway: "teams", Channel: "T444",
+	}, nil), rpc.ErrForbidden)
+	require.ErrorIs(t, admin.Call(bobCtx, rpc.MethodRoomBindingDelete, rpc.RoomBindingDeleteParams{
+		Gateway: "discord", Channel: "111", Session: roomID,
+	}, nil), rpc.ErrForbidden)
+	require.ErrorIs(t, admin.Call(bobCtx, rpc.MethodGatewayPut, rpc.GatewayPutParams{
+		Name: "teams", Kind: "teams",
+	}, nil), rpc.ErrForbidden)
+	require.ErrorIs(t, admin.Call(bobCtx, rpc.MethodGatewayStateSet, rpc.GatewayStateSetParams{
+		Gateway: "discord", Scope: "channel:111", LastSeq: 1,
+	}, nil), rpc.ErrForbidden)
+	for _, action := range []rpc.ChatManageParams{
+		{Action: "room", Pool: "chat", Name: "Blocked Room"},
+		{Action: "mode", ID: roomID, ReplyMode: "always"},
+		{Action: "prompt", ID: roomID, Prompt: "nope"},
+		{Action: "rename", ID: roomID, Name: "Renamed"},
+		{Action: "archive", ID: roomID},
+		{Action: "bind", ID: roomID, Binding: &rpc.RoomBindingPutParams{Gateway: "teams", Channel: "T444"}},
+		{Action: "unbind", ID: roomID, Binding: &rpc.RoomBindingPutParams{Gateway: "discord", Channel: "111"}},
+	} {
+		require.ErrorIs(t, admin.Call(bobCtx, rpc.MethodChatManage, action, nil), rpc.ErrForbidden, "operator must not run room action %s", action.Action)
+	}
+	var bobBindings []domain.RoomBinding
+	require.NoError(t, admin.Call(bobCtx, rpc.MethodRoomBindingList, rpc.RoomBindingListParams{Session: roomID}, &bobBindings))
+	assert.Len(t, bobBindings, 3, "operators can still read room bindings")
+
+	// Admin (alice@x) dynamically binds a 4th gateway (teams) to the same room via RPC.
 	var teamsBinding domain.RoomBinding
 	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodRoomBindingPut, rpc.RoomBindingPutParams{
 		Session: roomID, Gateway: "teams", Channel: "T444", Label: "Ops Teams",

@@ -263,6 +263,17 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 	if t.ID != "" && !sc.sees(t.Project) {
 		return nil, sc.notIn(t.Project)
 	}
+	targetIsRoom := false
+	if t.ID != "" {
+		if tf, err := domain.DecodeFields[domain.SessionFields](t); err == nil {
+			targetIsRoom = tf.Room
+		}
+	}
+	if isRoomConfigAction(p.Action, targetIsRoom) {
+		if err := requireFullAdmin(sc, "room configuration ("+p.Action+")"); err != nil {
+			return nil, err
+		}
+	}
 	switch p.Action {
 	case conversation.ActionNew:
 		sess, _, err := c.keyedSession(ctx, cfg, sc, p.Pool, conversation.DeskPrefix+strings.ToLower(rand.Text()[:12]))

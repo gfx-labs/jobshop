@@ -206,7 +206,11 @@ both the room and its forked threads) alongside `pools`, `senders`,
 Rooms can be bound to multiple external gateways at once (Discord, Slack,
 Teams, Matrix, etc.) through `BindRoom`/`UnbindRoom`/`ListRoomBindings` on
 `jobshop.desk.v1.DeskService`, `jobshop room bind|unbind|bindings`, or
-optional declarative `rooms:` entries in `jobshop.yaml`. Bindings
+optional declarative `rooms:` entries in `jobshop.yaml`. Creating or
+configuring rooms (reply mode, prompt, rename, archive/restore), managing
+gateway bindings, and gateway registry/state operations require the `admin`
+role; operators can still view room bindings, post messages, start regular
+chats, and fork threads. Bindings
 (`room_bindings`), registered gateways (`gateways`), and durable cursor/map
 state (`gateway_state`) are stored in the ticket store (Postgres or SQLite).
 Each binding configures `direction` (`bidirectional`, `inbound`, `outbound`)
