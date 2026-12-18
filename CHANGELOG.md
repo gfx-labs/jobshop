@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.6](https://github.com/gfx-labs/jobshop/compare/v0.12.5...v0.12.6) (2026-12-18)
+
+
+### Features
+
+* **chat:** multi-identity mapping, rooms, message threads, and passive room notes ([#1500](https://github.com/gfx-labs/jobshop/issues/1500)) ([c1ff5f5](https://github.com/gfx-labs/jobshop/commit/c1ff5f52c89e80fa601e249a2310ec107dab859e))
+* **chat:** passive worker room posts, pool-bound chats, and room prompts ([#1501](https://github.com/gfx-labs/jobshop/issues/1501)) ([881e3d5](https://github.com/gfx-labs/jobshop/commit/881e3d5ede49c17fc295001ba2c3c3f4578c0b1b))
+* **chat:** restrict room and gateway configuration to admin role ([#1504](https://github.com/gfx-labs/jobshop/issues/1504)) ([e13b2f9](https://github.com/gfx-labs/jobshop/commit/e13b2f9acbd4ba22e8df5c33aa02dc41eb257aa5))
+* **chat:** support multi-gateway room bindings and DB-backed gateway state ([#1503](https://github.com/gfx-labs/jobshop/issues/1503)) ([9df5dcc](https://github.com/gfx-labs/jobshop/commit/9df5dccd82bf50726f1fe52c49a188ceb46e7bbc))
+* **desk:** add versioned ConnectRPC API (jobshop.desk.v1) and TS SDK ([#1502](https://github.com/gfx-labs/jobshop/issues/1502)) ([83eb7d1](https://github.com/gfx-labs/jobshop/commit/83eb7d1be84a21462f773385f0f9fa5a639bf95b))
+* **desk:** limit Desk users to projects ([#1498](https://github.com/gfx-labs/jobshop/issues/1498)) ([b67b9ee](https://github.com/gfx-labs/jobshop/commit/b67b9ee70f12d9b433fecf5e6cb0d719f58a17bf))
+* **desk:** user roles and run requesters ([#1496](https://github.com/gfx-labs/jobshop/issues/1496)) ([92bbd72](https://github.com/gfx-labs/jobshop/commit/92bbd72c5aab872594ee51179dabfc43d046fde7))
+* **prompts:** match chat prompt rules by sender, role, and user tags ([#1499](https://github.com/gfx-labs/jobshop/issues/1499)) ([796f5d7](https://github.com/gfx-labs/jobshop/commit/796f5d78be415ad31c523843ced0d564d4ad6905))
+
 ## [0.12.5](https://github.com/gfx-labs/jobshop/compare/v0.12.4...v0.12.5) (2026-12-16)
 
 
