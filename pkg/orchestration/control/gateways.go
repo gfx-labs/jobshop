@@ -57,8 +57,30 @@ func (c *Controller) roomBindingList(ctx context.Context, sc scope, p rpc.RoomBi
 	return out, nil
 }
 
+func requireFullAdmin(sc scope, what string) error {
+	if !sc.isAdmin() {
+		return forbidden("%s requires admin role", what)
+	}
+	return nil
+}
+
+// isRoomConfigAction reports whether a chat.manage action configures a room
+// (creating, changing mode/prompt, binding/unbinding gateways, or renaming,
+// archiving, or restoring a room), all of which require the admin role.
+func isRoomConfigAction(action string, targetIsRoom bool) bool {
+	switch action {
+	case conversation.ActionRoom, conversation.ActionMode, conversation.ActionPrompt,
+		conversation.ActionBind, conversation.ActionUnbind:
+		return true
+	case conversation.ActionRename, conversation.ActionArchive, conversation.ActionRestore:
+		return targetIsRoom
+	default:
+		return false
+	}
+}
+
 func (c *Controller) roomBindingPut(ctx context.Context, sc scope, p rpc.RoomBindingPutParams) (any, error) {
-	if err := requireAdmin(sc, "room binding put"); err != nil {
+	if err := requireFullAdmin(sc, "room binding put"); err != nil {
 		return nil, err
 	}
 	t, err := c.openSessionTicket(ctx, p.Session)
@@ -92,7 +114,7 @@ func (c *Controller) roomBindingPut(ctx context.Context, sc scope, p rpc.RoomBin
 }
 
 func (c *Controller) roomBindingDelete(ctx context.Context, sc scope, p rpc.RoomBindingDeleteParams) (any, error) {
-	if err := requireAdmin(sc, "room binding delete"); err != nil {
+	if err := requireFullAdmin(sc, "room binding delete"); err != nil {
 		return nil, err
 	}
 	gw := strings.TrimSpace(p.Gateway)
@@ -125,14 +147,14 @@ func (c *Controller) roomBindingDelete(ctx context.Context, sc scope, p rpc.Room
 }
 
 func (c *Controller) gatewayList(ctx context.Context, sc scope, p rpc.GatewayListParams) (any, error) {
-	if err := requireAdmin(sc, "gateway list"); err != nil {
+	if err := requireFullAdmin(sc, "gateway list"); err != nil {
 		return nil, err
 	}
 	return conversation.ListGateways(ctx, c.store, strings.TrimSpace(p.Kind))
 }
 
 func (c *Controller) gatewayPut(ctx context.Context, sc scope, p rpc.GatewayPutParams) (any, error) {
-	if err := requireAdmin(sc, "gateway put"); err != nil {
+	if err := requireFullAdmin(sc, "gateway put"); err != nil {
 		return nil, err
 	}
 	saved, err := conversation.UpsertGateway(ctx, c.store, p, sc.actor, c.now())
@@ -144,7 +166,7 @@ func (c *Controller) gatewayPut(ctx context.Context, sc scope, p rpc.GatewayPutP
 }
 
 func (c *Controller) gatewayDelete(ctx context.Context, sc scope, p rpc.GatewayDeleteParams) (any, error) {
-	if err := requireAdmin(sc, "gateway delete"); err != nil {
+	if err := requireFullAdmin(sc, "gateway delete"); err != nil {
 		return nil, err
 	}
 	removed, err := conversation.DeleteGateway(ctx, c.store, strings.TrimSpace(p.Name))
@@ -158,28 +180,28 @@ func (c *Controller) gatewayDelete(ctx context.Context, sc scope, p rpc.GatewayD
 }
 
 func (c *Controller) gatewayStateGet(ctx context.Context, sc scope, p rpc.GatewayStateGetParams) (any, error) {
-	if err := requireAdmin(sc, "gateway state get"); err != nil {
+	if err := requireFullAdmin(sc, "gateway state get"); err != nil {
 		return nil, err
 	}
 	return conversation.GetGatewayState(ctx, c.store, strings.TrimSpace(p.Gateway), strings.TrimSpace(p.Scope))
 }
 
 func (c *Controller) gatewayStateSet(ctx context.Context, sc scope, p rpc.GatewayStateSetParams) (any, error) {
-	if err := requireAdmin(sc, "gateway state set"); err != nil {
+	if err := requireFullAdmin(sc, "gateway state set"); err != nil {
 		return nil, err
 	}
 	return conversation.SetGatewayState(ctx, c.store, p, c.now())
 }
 
 func (c *Controller) gatewayStateList(ctx context.Context, sc scope, p rpc.GatewayStateListParams) (any, error) {
-	if err := requireAdmin(sc, "gateway state list"); err != nil {
+	if err := requireFullAdmin(sc, "gateway state list"); err != nil {
 		return nil, err
 	}
 	return conversation.ListGatewayStates(ctx, c.store, strings.TrimSpace(p.Gateway), strings.TrimSpace(p.Session), strings.TrimSpace(p.Channel))
 }
 
 func (c *Controller) gatewayStateDelete(ctx context.Context, sc scope, p rpc.GatewayStateGetParams) (any, error) {
-	if err := requireAdmin(sc, "gateway state delete"); err != nil {
+	if err := requireFullAdmin(sc, "gateway state delete"); err != nil {
 		return nil, err
 	}
 	removed, err := conversation.DeleteGatewayState(ctx, c.store, strings.TrimSpace(p.Gateway), strings.TrimSpace(p.Scope))

@@ -522,14 +522,16 @@ prompt_rules:
 	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:retail@x"), rpc.MethodWhoami, struct{}{}, &retailWho))
 	assert.Equal(t, []string{"retail-chat"}, retailWho.ChatPools)
 
-	// 2. Create an always-mode room in ops-chat with a per-room prompt, and a
-	// mention-mode room in retail-chat. Both start suspended.
+	// 2. Only admins may create or configure rooms; operators are refused.
+	require.ErrorIs(t, admin.Call(rpc.WithActor(ctx, "desk:retail@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "room", Pool: "retail-chat", Name: "Unauthorized Room", ReplyMode: "mention",
+	}, nil), rpc.ErrForbidden)
 	var opsRoom, retailRoom rpc.SessionInfo
 	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
 		Action: "room", Pool: "ops-chat", Name: "Releases", ReplyMode: "always",
 		Prompt: "ROOM-CUSTOM-RELEASE-GUIDE",
 	}, &opsRoom))
-	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:retail@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
 		Action: "room", Pool: "retail-chat", Name: "Retail Ops", ReplyMode: "mention",
 	}, &retailRoom))
 
