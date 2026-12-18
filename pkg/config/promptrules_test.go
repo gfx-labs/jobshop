@@ -17,6 +17,12 @@ func TestRuleMatch(t *testing.T) {
 	step := dev
 	step.Ticket, step.Repo, step.Workflow, step.Step, step.Labels = true, "gfx-labs/jobshop", "pr-work", "implement", []string{"x", "urgent"}
 	chat := RuleSubject{Pool: "operator", Agent: "jcode", Project: "js", Chat: true}
+	retailOp := RuleSender{Name: "bob@retail.example", Role: RoleOperator, Tags: []string{"retail", "frontend"}}
+	hedAdmin := RuleSender{Name: "alice@hed.example", Role: RoleAdmin, Tags: []string{"hed", "platform"}}
+	msgBob := chat
+	msgBob.Senders = []RuleSender{retailOp}
+	msgBoth := chat
+	msgBoth.Senders = []RuleSender{retailOp, hedAdmin}
 	for _, tc := range []struct {
 		name string
 		m    RuleMatch
@@ -42,6 +48,19 @@ func TestRuleMatch(t *testing.T) {
 		{"chat false", RuleMatch{Chat: &no}, dev, true},
 		{"all fields AND", RuleMatch{Pools: []string{"dev"}, Steps: []string{"implement"}}, step, true},
 		{"all fields AND fails", RuleMatch{Pools: []string{"plan"}, Steps: []string{"implement"}}, step, false},
+		{"sender exact", RuleMatch{Senders: []string{"bob@retail.example"}}, msgBob, true},
+		{"sender glob", RuleMatch{Senders: []string{"*@retail.example"}}, msgBob, true},
+		{"sender miss", RuleMatch{Senders: []string{"carol@retail.example"}}, msgBob, false},
+		{"sender needs message", RuleMatch{Senders: []string{"*"}}, chat, false},
+		{"role match", RuleMatch{Roles: []string{RoleOperator}}, msgBob, true},
+		{"role miss", RuleMatch{Roles: []string{RoleAdmin}}, msgBob, false},
+		{"role needs message", RuleMatch{Roles: []string{"*"}}, dev, false},
+		{"tag any", RuleMatch{Tags: []string{"retail", "other"}}, msgBob, true},
+		{"tag glob", RuleMatch{Tags: []string{"front*"}}, msgBob, true},
+		{"tag miss", RuleMatch{Tags: []string{"hed"}}, msgBob, false},
+		{"role and tag match", RuleMatch{Roles: []string{RoleOperator}, Tags: []string{"retail"}}, msgBob, true},
+		{"role and tag same sender required", RuleMatch{Roles: []string{RoleAdmin}, Tags: []string{"retail"}}, msgBoth, false},
+		{"multi-sender matches second", RuleMatch{Roles: []string{RoleAdmin}, Tags: []string{"hed"}}, msgBoth, true},
 	} {
 		assert.Equal(t, tc.want, tc.m.Matches(tc.s), tc.name)
 	}
@@ -112,12 +131,27 @@ func TestPromptRuleErrors(t *testing.T) {
 		{"  - name: a\n    text: x\n    timeout: 1s\n", "timeout needs a command"},
 		{"  - name: a\n    command: echo\n    timeout: soon\n", "positive duration"},
 		{"  - name: a\n    text: x\n    match: {pools: [\"[\"]}\n", "bad glob"},
+		{"  - name: a\n    text: x\n    match: {senders: [\"[\"]}\n", "bad glob"},
+		{"  - name: a\n    text: x\n    match: {roles: [\"[\"]}\n", "bad glob"},
+		{"  - name: a\n    text: x\n    match: {tags: [\"[\"]}\n", "bad glob"},
 		{"  - name: a\n    text: x\n    file: f\n", "not both"},
 		{"  - name: a\n    text: x\n  - name: a\n    text: y\n", "duplicate name"},
 	} {
 		_, err := loadService(t, t.TempDir(), hostBase+"prompt_rules:\n"+tc.rules)
 		if assert.Error(t, err, tc.rules) {
 			assert.Contains(t, err.Error(), tc.want, tc.rules)
+		}
+	}
+
+	// desk.access.tags validation.
+	for _, tc := range []struct{ tags, want string }{
+		{"{u@x: []}", "list at least one tag"},
+		{"{u@x: [\"bad tag\"]}", "whitespace or a comma"},
+		{"{\" u@x \": [team]}", "invalid user"},
+	} {
+		_, err := loadService(t, t.TempDir(), hostBase+"desk:\n  access:\n    tags: "+tc.tags+"\n")
+		if assert.Error(t, err, tc.tags) {
+			assert.Contains(t, err.Error(), tc.want, tc.tags)
 		}
 	}
 }

@@ -448,6 +448,7 @@ export interface DeskAccess {
   default_role?: string;
   users?: Record<string, string>;
   projects?: Record<string, string[]>;
+  tags?: Record<string, string[]>;
 }
 
 export interface DeskCommandParams {
@@ -1373,6 +1374,7 @@ export interface SessionNewResult {
 
 export interface SessionPromptParams {
   id: string;
+  sender?: string;
 }
 
 export interface SessionPromptResult {
@@ -1902,6 +1904,7 @@ export interface Whoami {
   project?: string;
   pool?: string;
   projects?: string[];
+  tags?: string[];
 }
 
 export interface WriteKey {

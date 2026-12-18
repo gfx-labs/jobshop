@@ -2028,6 +2028,8 @@ Flags:
       --socket=STRING    Socket to talk to. Defaults to the session CLI socket,
                          else the root's admin socket ($JOBSHOP_SOCKET).
 
+      --sender=STRING    Preview a message turn as this sender (Desk user or
+                         actor).
       --json             Print the parts as JSON.
 ```
 

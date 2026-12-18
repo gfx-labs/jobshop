@@ -166,6 +166,8 @@ type Whoami struct {
 	// Projects limits a Desk user to these projects (desk.access.projects).
 	// Empty: every project.
 	Projects []string `json:"projects,omitempty"`
+	// Tags are the Desk user's desk.access.tags.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // Sees reports whether the caller may read or act in project: a session

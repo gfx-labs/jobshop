@@ -488,6 +488,11 @@ func (c *Controller) sessionPrompt(ctx context.Context, sc scope, p rpc.SessionP
 		body = rpc.PromptPart{Source: "ticket", Text: ticketPromptText("", *t, comments)}
 	} else {
 		ts.poolPrompt = pool.Chat() && delivered.IsZero()
+		if p.Sender != "" {
+			ts.senders = []string{previewSenderActor(p.Sender)}
+		} else {
+			ts.senders = messageSenders(c.inbox(ctx, sess.ID, sess.Pool, false))
+		}
 		body = rpc.PromptPart{Source: "messages", Text: conversation.EnvelopePlaceholder}
 	}
 	parts := c.assemblePrompt(ctx, cfg, ts, body)

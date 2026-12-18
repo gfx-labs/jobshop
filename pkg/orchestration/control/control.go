@@ -175,8 +175,9 @@ type scope struct {
 	project string
 	pool    string
 	// projects limits a desk:<user> actor to desk.access.projects; empty is
-	// every project.
+	// every project. tags are its desk.access.tags.
 	projects []string
+	tags     []string
 	peer     *peer
 }
 
@@ -203,14 +204,16 @@ func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error
 		// A Desk proxy user calls the admin socket as desk:<user>; its
 		// role, not the socket, decides what it may call.
 		if u, ok := strings.CutPrefix(actor, rpc.DeskActorPrefix); ok {
-			sc.role = c.config().Desk.RoleOf(u)
+			desk := c.config().Desk
+			sc.role = desk.RoleOf(u)
 			if !rpc.RoleAllows(sc.role, name) {
 				return rpc.Whoami{}, forbidden("%s needs a role above %s for %s", actor, sc.role, name)
 			}
-			sc.projects = c.config().Desk.ProjectsOf(u)
+			sc.projects = desk.ProjectsOf(u)
 			if len(sc.projects) > 0 && !rpc.ProjectLimitAllows(name) {
 				return rpc.Whoami{}, forbidden("%s is limited to projects %s; %s spans every project", actor, strings.Join(sc.projects, ", "), name)
 			}
+			sc.tags = desk.TagsOf(u)
 		}
 	}
 	return sc.identity(), nil

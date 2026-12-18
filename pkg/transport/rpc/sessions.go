@@ -80,7 +80,8 @@ type SessionSandboxResult struct {
 
 // SessionPromptParams names the session whose next prompt to show.
 type SessionPromptParams struct {
-	ID string `json:"id" arg:"" help:"Session id."`
+	ID     string `json:"id" arg:"" help:"Session id."`
+	Sender string `json:"sender,omitempty" help:"Preview a message turn as this sender (Desk user or actor)."`
 }
 
 // PromptPart is one labeled piece of a prompt. Source is "pool",

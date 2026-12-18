@@ -1,6 +1,7 @@
 package control_test
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -27,6 +28,7 @@ desk:
   access:
     users: {op@x: operator, boss@x: admin, hed@x: operator}
     projects: {hed@x: [hed]}
+    tags: {op@x: [retail], boss@x: [platform, retail], hed@x: [hed]}
 `).root(t)
 	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {
 	path:   "."
@@ -54,6 +56,9 @@ func TestDeskRoles(t *testing.T) {
 	var who rpc.Whoami
 	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:someone@x"), rpc.MethodWhoami, struct{}{}, &who))
 	assert.Equal(t, config.RoleViewer, who.Role, "unlisted users get the default, viewer")
+	assert.Empty(t, who.Tags)
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:boss@x"), rpc.MethodWhoami, struct{}{}, &who))
+	assert.Equal(t, []string{"platform", "retail"}, who.Tags)
 
 	require.NoError(t, call("someone@x", rpc.MethodTicketList, rpc.ListParams{}))
 	require.NoError(t, call("someone@x", rpc.MethodIngestWorkers, struct{}{}), "Desk /api/system and /api/live need ingest.workers for viewers")
@@ -199,4 +204,91 @@ func TestDeskProjectLimit(t *testing.T) {
 	for _, ev := range events.get() {
 		assert.NotEqual(t, other.ID, ev.ID, "no events about another project's tickets")
 	}
+}
+
+// TestChatSenderPrompts: chat sessions inject prompt rules matching the
+// message sender's identity, role, tags, and combinations of them;
+// session.prompt --sender previews them before sending.
+func TestChatSenderPrompts(t *testing.T) {
+	t.Parallel()
+	root := newConfig().chatPool("chat", "prompt: CHAT-BASE").with(`
+desk:
+  access:
+    users: {alice@x: admin, bob@x: operator}
+    tags: {alice@x: [retail, platform], bob@x: [retail]}
+prompt_rules:
+  - {name: retail-team, text: RETAIL-TEAM, match: {chat: true, tags: [retail]}}
+  - {name: retail-op, text: RETAIL-OP, match: {chat: true, roles: [operator], tags: [retail]}}
+  - {name: admin-rule, text: ADMIN-RULE, match: {chat: true, roles: [admin]}}
+  - {name: bob-only, text: BOB-ONLY, match: {chat: true, senders: [bob@x]}}
+`).root(t)
+	c := startPool(t, root)
+	ctx := t.Context()
+	admin := c.Admin
+
+	// Send from bob@x (operator + retail) and wait for delivery.
+	var bobSent rpc.SessionSendResult
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:bob@x"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		Pool: "chat", Key: "desk:bob-chat", Text: "hi from bob",
+	}, &bobSent))
+	bobEv := &events{}
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sub := c.Dial(root.AdminSocket())
+	go func() {
+		_, _ = sub.Subscribe(subCtx, rpc.SessionSubscribeParams{ID: bobSent.Session}, bobEv.add)
+	}()
+	c.PassEventually(func() bool {
+		return bobEv.has(rpc.EventText, "echo: hi from bob") && bobEv.has(rpc.EventTurnEnd, "end_turn")
+	},
+		"bob message delivered")
+
+	var bobCtx string
+	for _, e := range bobEv.get() {
+		if e.Type == rpc.EventTurnStart {
+			bobCtx = e.Context
+		}
+	}
+	assert.Contains(t, bobCtx, "CHAT-BASE")
+	assert.Contains(t, bobCtx, "RETAIL-TEAM")
+	assert.Contains(t, bobCtx, "RETAIL-OP")
+	assert.Contains(t, bobCtx, "BOB-ONLY")
+	assert.NotContains(t, bobCtx, "ADMIN-RULE")
+
+	// session.prompt --sender previews matching rules for another sender on this session.
+	var alicePreview rpc.SessionPromptResult
+	require.NoError(t, admin.Call(ctx, rpc.MethodSessionPrompt, rpc.SessionPromptParams{
+		ID: bobSent.Session, Sender: "alice@x",
+	}, &alicePreview))
+	assert.Equal(t, []string{"admin-rule"}, alicePreview.Rules, "retail-team already sent; admin-rule is new for alice@x")
+	assert.Contains(t, alicePreview.Text, "=== rule:retail-team (unchanged, not sent) ===")
+	assert.Contains(t, alicePreview.Text, "=== rule:admin-rule (new) ===")
+	assert.NotContains(t, alicePreview.Text, "RETAIL-OP")
+	assert.NotContains(t, alicePreview.Text, "BOB-ONLY")
+
+	// Start a separate chat as alice@x (admin + retail, platform) and confirm her turn prompt.
+	var aliceSent rpc.SessionSendResult
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		Pool: "chat", Key: "desk:alice-chat", Text: "hi from alice",
+	}, &aliceSent))
+	aliceEv := &events{}
+	sub2 := c.Dial(root.AdminSocket())
+	go func() {
+		_, _ = sub2.Subscribe(subCtx, rpc.SessionSubscribeParams{ID: aliceSent.Session}, aliceEv.add)
+	}()
+	c.PassEventually(func() bool {
+		return aliceEv.has(rpc.EventText, "echo: hi from alice") && aliceEv.has(rpc.EventTurnEnd, "end_turn")
+	},
+		"alice message delivered")
+
+	var aliceCtx string
+	for _, e := range aliceEv.get() {
+		if e.Type == rpc.EventTurnStart {
+			aliceCtx = e.Context
+		}
+	}
+	assert.Contains(t, aliceCtx, "RETAIL-TEAM")
+	assert.Contains(t, aliceCtx, "ADMIN-RULE")
+	assert.NotContains(t, aliceCtx, "RETAIL-OP")
+	assert.NotContains(t, aliceCtx, "BOB-ONLY")
 }

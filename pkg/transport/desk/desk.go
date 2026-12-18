@@ -456,6 +456,8 @@ type Whoami struct {
 	Role string `json:"role,omitempty"`
 	// Projects limits the user (desk.access.projects); empty is every project.
 	Projects []string `json:"projects,omitempty"`
+	// Tags are the user's desk.access.tags.
+	Tags []string `json:"tags,omitempty"`
 }
 
 func (s *Server) whoami(r *http.Request) (any, error) {
@@ -467,7 +469,7 @@ func (s *Server) whoami(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Whoami{User: u, Role: w.Role, Projects: w.Projects}, nil
+	return Whoami{User: u, Role: w.Role, Projects: w.Projects, Tags: w.Tags}, nil
 }
 
 // AttentionItem is one thing waiting on a human.
