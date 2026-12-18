@@ -65,6 +65,20 @@ func (c *Controller) ticketCreate(ctx context.Context, sc scope, p rpc.CreatePar
 		if !sc.isAdmin() || f.From == "" {
 			f.From = sc.actor
 		}
+		if target, tf, byName, ok := c.resolveOpenSession(ctx, f.To); ok {
+			if byName {
+				f.To = target.ID
+			}
+			if !f.Passive && tf.ReplyMode == conversation.ReplyMention {
+				fullText := strings.TrimSpace(strings.Join([]string{ticket.Title, ticket.Body}, "\n"))
+				if !conversation.ShouldTrigger(tf.ReplyMode, target.Pool, fullText, false, false) {
+					f.Passive = true
+				}
+			}
+		}
+		if f.Passive {
+			f.Interrupt = false
+		}
 		if f.Interrupt {
 			if err := c.checkInterrupt(ctx, f.To); err != nil {
 				return nil, err

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -192,6 +193,7 @@ type ChatSession struct {
 	Named         bool      `json:"named,omitempty"`
 	Room          bool      `json:"room,omitempty"`
 	ReplyMode     string    `json:"reply_mode,omitempty"`
+	Prompt        string    `json:"prompt,omitempty"`
 	ParentSession string    `json:"parent_session,omitempty"`
 	RootSeq       int64     `json:"root_seq,omitempty"`
 	RootMessage   string    `json:"root_message,omitempty"`
@@ -250,6 +252,7 @@ func (s *Server) chatList(r *http.Request) (any, error) {
 			Named:         f.Named,
 			Room:          f.Room,
 			ReplyMode:     f.ReplyMode,
+			Prompt:        f.Prompt,
 			ParentSession: f.ParentSession,
 			RootSeq:       f.RootSeq,
 			RootMessage:   f.RootMessage,
@@ -261,7 +264,20 @@ func (s *Server) chatList(r *http.Request) (any, error) {
 			out[i].ThreadCount = n
 		}
 	}
-	return map[string]any{"pool": s.cfg.ChatPool, "sessions": out}, nil
+	var pools []string
+	defaultPool := s.cfg.ChatPool
+	if defaultPool != "" {
+		var who rpc.Whoami
+		if err := s.ctl.Call(r.Context(), rpc.MethodWhoami, struct{}{}, &who); err == nil && len(who.ChatPools) > 0 {
+			pools = who.ChatPools
+			if !slices.Contains(pools, defaultPool) {
+				defaultPool = pools[0]
+			}
+		} else {
+			pools = []string{defaultPool}
+		}
+	}
+	return map[string]any{"pool": defaultPool, "pools": pools, "sessions": out}, nil
 }
 
 // sameOrigin rejects a cross-site write whose browser still sent the

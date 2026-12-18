@@ -49,9 +49,10 @@ const (
 	promptComments    = 3
 	promptCommentSize = 2000
 
-	// poolKey records the pool prompt in the injected map. It is not a rule
-	// name, so it never gets a removal notice.
+	// poolKey and roomKey record the pool and room prompts in the injected map.
+	// Neither is a rule name, so they never get a removal notice.
 	poolKey = "@pool"
+	roomKey = "@room"
 
 	// Part statuses (rpc.PromptPart.Status) for rule parts.
 	injectNew       = "new"
@@ -73,19 +74,21 @@ type ruleCommandFunc func(ctx context.Context, pool, command string, in io.Reade
 
 // ruleEvent is the JSON a rule command reads on stdin.
 type ruleEvent struct {
-	Rule    string              `json:"rule"`
-	At      string              `json:"at"`
-	Session string              `json:"session"`
-	Key     string              `json:"key,omitempty"` // the session key, e.g. improve:<slug>
-	Pool    string              `json:"pool,omitempty"`
-	Agent   string              `json:"agent,omitempty"`
-	Project string              `json:"project,omitempty"`
-	Turn    string              `json:"turn"` // ticket or message
-	Ticket  string              `json:"ticket,omitempty"`
-	Run     string              `json:"run,omitempty"`
-	Step    string              `json:"step,omitempty"`
-	Repo    string              `json:"repo,omitempty"`
-	Senders []config.RuleSender `json:"senders,omitempty"`
+	Rule          string              `json:"rule"`
+	At            string              `json:"at"`
+	Session       string              `json:"session"`
+	Key           string              `json:"key,omitempty"` // the session key, e.g. improve:<slug>
+	Room          string              `json:"room,omitempty"`
+	ParentSession string              `json:"parent_session,omitempty"`
+	Pool          string              `json:"pool,omitempty"`
+	Agent         string              `json:"agent,omitempty"`
+	Project       string              `json:"project,omitempty"`
+	Turn          string              `json:"turn"` // ticket or message
+	Ticket        string              `json:"ticket,omitempty"`
+	Run           string              `json:"run,omitempty"`
+	Step          string              `json:"step,omitempty"`
+	Repo          string              `json:"repo,omitempty"`
+	Senders       []config.RuleSender `json:"senders,omitempty"`
 }
 
 // promptTurn says which turn a prompt is assembled for.
@@ -178,6 +181,16 @@ func (c *Controller) ruleSubject(ctx context.Context, cfg *config.Config, ts pro
 		if st, err := c.store.Get(ctx, ts.session); err == nil {
 			if f, err := domain.DecodeFields[domain.SessionFields](st); err == nil {
 				s.Key, ev.Key = f.Key, f.Key
+				if f.Room {
+					s.Room, s.RoomKey, s.RoomPrompt, ev.Room = f.DisplayName, f.Key, f.Prompt, f.DisplayName
+				} else if f.ParentSession != "" {
+					ev.ParentSession = f.ParentSession
+					if parent, err := c.store.Get(ctx, f.ParentSession); err == nil {
+						if pf, err := domain.DecodeFields[domain.SessionFields](parent); err == nil {
+							s.Room, s.RoomKey, s.RoomPrompt, ev.Room = pf.DisplayName, pf.Key, pf.Prompt, pf.DisplayName
+						}
+					}
+				}
 			}
 		}
 	}
@@ -244,6 +257,9 @@ func (c *Controller) assemblePrompt(ctx context.Context, cfg *config.Config, ts 
 	parts = append(parts, byAt[config.RuleBefore]...)
 	if pp := strings.TrimSpace(cfg.Pools[ts.pool].Prompt); ts.poolPrompt && pp != "" {
 		parts = append(parts, rpc.PromptPart{Source: "pool", Text: pp})
+	}
+	if rp := strings.TrimSpace(subj.RoomPrompt); rp != "" {
+		parts = append(parts, rpc.PromptPart{Source: "room", Text: rp})
 	}
 	parts = append(parts, byAt[config.RuleAfter]...)
 	parts = append(parts, byAt[config.RuleTurn]...)
@@ -384,7 +400,7 @@ func dedupePrompt(cfg *config.Config, sent map[string]string, parts []rpc.Prompt
 	maps.Copy(next, sent)
 	var removed []rpc.PromptPart
 	for _, name := range slices.Sorted(maps.Keys(sent)) {
-		if _, ok := mode[name]; !ok && name != poolKey {
+		if _, ok := mode[name]; !ok && name != poolKey && name != roomKey {
 			removed = append(removed, rpc.PromptPart{
 				Source: "removed:" + name, Status: injectRemoved,
 				Text: fmt.Sprintf("Prompt rule %q no longer applies.", name),
@@ -399,8 +415,11 @@ func dedupePrompt(cfg *config.Config, sent map[string]string, parts []rpc.Prompt
 			all = append(all, removed...)
 		}
 		name, ok := strings.CutPrefix(p.Source, "rule:")
-		if p.Source == "pool" {
+		switch p.Source {
+		case "pool":
 			name, ok = poolKey, true
+		case "room":
+			name, ok = roomKey, true
 		}
 		if !ok {
 			send = append(send, p)

@@ -58,6 +58,7 @@ const (
 	ActionRoom    = "room"
 	ActionThread  = "thread"
 	ActionMode    = "mode"
+	ActionPrompt  = "prompt"
 	ActionRename  = "rename"
 	ActionConvert = "convert"
 	ActionArchive = "archive"

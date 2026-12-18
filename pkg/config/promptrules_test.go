@@ -131,6 +131,7 @@ func TestPromptRuleErrors(t *testing.T) {
 		{"  - name: a\n    text: x\n    timeout: 1s\n", "timeout needs a command"},
 		{"  - name: a\n    command: echo\n    timeout: soon\n", "positive duration"},
 		{"  - name: a\n    text: x\n    match: {pools: [\"[\"]}\n", "bad glob"},
+		{"  - name: a\n    text: x\n    match: {rooms: [\"[\"]}\n", "bad glob"},
 		{"  - name: a\n    text: x\n    match: {senders: [\"[\"]}\n", "bad glob"},
 		{"  - name: a\n    text: x\n    match: {roles: [\"[\"]}\n", "bad glob"},
 		{"  - name: a\n    text: x\n    match: {tags: [\"[\"]}\n", "bad glob"},
@@ -178,4 +179,17 @@ func TestPromptRuleErrors(t *testing.T) {
 	assert.Equal(t, "alice@x", u)
 	_, ok = c.Desk.CanonicalUser("discord:999")
 	assert.False(t, ok)
+}
+
+func TestPromptRuleRoomMatch(t *testing.T) {
+	subj := RuleSubject{
+		Pool: "ops-chat", Chat: true, Key: "thread:r1:0:abc",
+		Room: "Releases", RoomKey: "room:releases-1234",
+		Senders: []RuleSender{{Name: "alice@x", Role: RoleAdmin, Tags: []string{"release"}}},
+	}
+	assert.True(t, RuleMatch{Pools: []string{"ops-chat"}, Rooms: []string{"Releases"}}.Matches(subj))
+	assert.True(t, RuleMatch{Rooms: []string{"room:releases-*"}}.Matches(subj))
+	assert.True(t, RuleMatch{Pools: []string{"ops-chat"}, Rooms: []string{"Releases"}, Tags: []string{"release"}}.Matches(subj))
+	assert.False(t, RuleMatch{Rooms: []string{"Other"}}.Matches(subj))
+	assert.False(t, RuleMatch{Rooms: []string{"Releases"}}.Matches(RuleSubject{Pool: "ops-chat", Chat: true, Key: "desk:abc"}))
 }

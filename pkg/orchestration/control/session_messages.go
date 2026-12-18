@@ -19,7 +19,7 @@ const resolutionDelivered = "delivered"
 // inbox returns open messages addressed to this session by id or key, or
 // to its pool. interruptOnly limits it to interrupt messages.
 func (c *Controller) inbox(ctx context.Context, id, pool string, interruptOnly bool) []domain.Ticket {
-	msgs, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen})
+	msgs, err := c.store.List(ctx, store.Filter{Kind: domain.KindMessage, Status: domain.StatusOpen, Limit: store.NoLimit})
 	if err != nil {
 		return nil
 	}

@@ -243,7 +243,7 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 				return nil, err
 			}
 			if err := c.updateSessionFields(ctx, sess.ID, func(f *domain.SessionFields) {
-				f.Room, f.Named, f.DisplayName, f.ReplyMode = true, true, name, plan.ReplyMode
+				f.Room, f.Named, f.DisplayName, f.ReplyMode, f.Prompt = true, true, name, plan.ReplyMode, plan.Prompt
 			}); err != nil {
 				return nil, err
 			}
@@ -251,7 +251,7 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 				return nil, err
 			}
 		} else {
-			sess, err = c.newSuspendedRoom(ctx, cfg, sc.actor, poolCfg.Project, p.Pool, poolCfg.Agent, key, name, plan.ReplyMode)
+			sess, err = c.newSuspendedRoom(ctx, cfg, sc.actor, poolCfg.Project, p.Pool, poolCfg.Agent, key, name, plan.ReplyMode, plan.Prompt)
 			if err != nil {
 				return nil, err
 			}
@@ -281,6 +281,10 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 		return c.sessionInfo(ctx, sess.ID)
 	case conversation.ActionMode:
 		if err := c.updateSessionFields(ctx, t.ID, func(f *domain.SessionFields) { f.ReplyMode = plan.ReplyMode }); err != nil {
+			return nil, err
+		}
+	case conversation.ActionPrompt:
+		if err := c.updateSessionFields(ctx, t.ID, func(f *domain.SessionFields) { f.Prompt = plan.Prompt }); err != nil {
 			return nil, err
 		}
 	case conversation.ActionConvert:
@@ -379,23 +383,41 @@ func (c *Controller) checkInterrupt(ctx context.Context, to string) error {
 	return nil
 }
 
+// resolveOpenSession looks up an open session addressed by id, exact key, or
+// "room:<display-name>" (case-insensitive match on unique open room names).
+// byName is true when matched by room display name rather than id or exact key.
+func (c *Controller) resolveOpenSession(ctx context.Context, to string) (t domain.Ticket, f domain.SessionFields, byName, ok bool) {
+	if to == "" || strings.HasPrefix(to, "pool:") {
+		return domain.Ticket{}, domain.SessionFields{}, false, false
+	}
+	if sess, err := c.store.Get(ctx, to); err == nil && sess.Kind == domain.KindSession && sess.Status != domain.StatusClosed {
+		sf, _ := domain.DecodeFields[domain.SessionFields](sess)
+		return sess, sf, false, true
+	}
+	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Limit: store.NoLimit})
+	if err != nil {
+		return domain.Ticket{}, domain.SessionFields{}, false, false
+	}
+	for _, sess := range open {
+		if sf, err := domain.DecodeFields[domain.SessionFields](sess); err == nil && sf.Key == to {
+			return sess, sf, false, true
+		}
+	}
+	if roomName, isRoom := strings.CutPrefix(to, conversation.RoomPrefix); isRoom && roomName != "" {
+		for _, sess := range open {
+			if sf, err := domain.DecodeFields[domain.SessionFields](sess); err == nil && sf.Room && strings.EqualFold(sf.DisplayName, roomName) {
+				return sess, sf, true, true
+			}
+		}
+	}
+	return domain.Ticket{}, domain.SessionFields{}, false, false
+}
+
 // recipientPool is the pool of the open session to names by id or key, or
 // "" when none does.
 func (c *Controller) recipientPool(ctx context.Context, to string) string {
-	if t, err := c.store.Get(ctx, to); err == nil {
-		if t.Kind == domain.KindSession {
-			return t.Pool
-		}
-		return ""
-	}
-	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
-	if err != nil {
-		return ""
-	}
-	for _, t := range open {
-		if f, err := domain.DecodeFields[domain.SessionFields](t); err == nil && f.Key == to {
-			return t.Pool
-		}
+	if sess, _, _, ok := c.resolveOpenSession(ctx, to); ok {
+		return sess.Pool
 	}
 	return ""
 }
@@ -518,7 +540,7 @@ func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f do
 // newSuspendedRoom creates a long-running room session ticket in the suspended
 // state so it uses no host process or pool slot until a triggering message
 // arrives.
-func (c *Controller) newSuspendedRoom(ctx context.Context, cfg *config.Config, actor, project, pool, agent, key, name, replyMode string) (domain.Ticket, error) {
+func (c *Controller) newSuspendedRoom(ctx context.Context, cfg *config.Config, actor, project, pool, agent, key, name, replyMode, prompt string) (domain.Ticket, error) {
 	if agent == "" {
 		return domain.Ticket{}, fmt.Errorf("%w: agent is required", domain.ErrInvalid)
 	}
@@ -534,6 +556,7 @@ func (c *Controller) newSuspendedRoom(ctx context.Context, cfg *config.Config, a
 		Named:       true,
 		Room:        true,
 		ReplyMode:   replyMode,
+		Prompt:      prompt,
 		Suspended:   true,
 		TraceParent: c.sessionTrace(ctx, project, pool, agent),
 	})

@@ -352,6 +352,7 @@ export interface ChatManageParams {
   name?: string;
   text?: string;
   context?: string;
+  prompt?: string;
   reply_mode?: string;
   parent_session?: string;
   root_seq?: number;
@@ -1914,6 +1915,7 @@ export interface Whoami {
   pool?: string;
   projects?: string[];
   tags?: string[];
+  chat_pools?: string[];
 }
 
 export interface WriteKey {

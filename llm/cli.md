@@ -1479,7 +1479,7 @@ Usage: jobshop send <to> <text> [flags]
 Send a message to a session or pool.
 
 Arguments:
-  <to>      Session id, session key, or pool:<name>.
+  <to>      Session id, session key, room:<name>, or pool:<name>.
   <text>    Message text. Use - to read stdin.
 
 Flags:
@@ -1492,6 +1492,8 @@ Flags:
                           else the root's admin socket ($JOBSHOP_SOCKET).
 
       --interrupt         Cancel the recipient's running turn and deliver now.
+      --no-reply          Post as a passive room note without waking or
+                          triggering the room's agent.
       --project=STRING    Project (admin only; sessions use their own).
       --key=STRING        With pool:<chat pool>: the session key; starts the
                           session if none is open (admin).

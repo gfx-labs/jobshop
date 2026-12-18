@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
@@ -19,6 +20,7 @@ type ChatPlan struct {
 	Parent    domain.Ticket
 	Name      string
 	ReplyMode string
+	Prompt    string
 	ResolveID string
 	Reopen    *store.Update
 }
@@ -63,7 +65,11 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 		if err != nil {
 			return plan, err
 		}
+		if len(p.Prompt) > MaxText {
+			return plan, fmt.Errorf("%w: room prompt must be at most %d bytes", domain.ErrInvalid, MaxText)
+		}
 		plan.ReplyMode = mode
+		plan.Prompt = strings.TrimSpace(p.Prompt)
 		if p.Text != "" || len(p.Attachments) > 0 {
 			if err := ValidateAttachments(p.Attachments); err != nil {
 				return plan, err
@@ -112,6 +118,12 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 			return plan, err
 		}
 		plan.ReplyMode = mode
+		return plan, nil
+	case ActionPrompt:
+		if len(p.Prompt) > MaxText {
+			return plan, fmt.Errorf("%w: room prompt must be at most %d bytes", domain.ErrInvalid, MaxText)
+		}
+		plan.Prompt = strings.TrimSpace(p.Prompt)
 		return plan, nil
 	case ActionConvert:
 		return plan, CheckConvert(t, f)
