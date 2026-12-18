@@ -163,3 +163,28 @@ jobs:
       # buildGo127Module build.
       - run: nix build .#jobshop .#checks.x86_64-linux.module --print-build-logs
       - run: ./result/bin/jobshop version
+
+  proto:
+    runs-on: talos-metal-gfx-public-small
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: bufbuild/buf-setup-action@v1
+        with:
+          version: v1.75.0
+      - run: buf lint
+      - name: buf breaking
+        if: github.event_name == 'pull_request'
+        run: |
+          if git cat-file -e "origin/${{ github.base_ref }}:buf.yaml" 2>/dev/null; then
+            buf breaking --against ".git#branch=origin/${{ github.base_ref }}"
+          fi
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdk/ts/package-lock.json
+      - run: npm --prefix sdk/ts ci && npm --prefix sdk/ts run build

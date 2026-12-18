@@ -1,0 +1,419 @@
+syntax = "proto3";
+
+package jobshop.desk.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// DeskService is the versioned ConnectRPC API for Jobshop Desk UIs and external
+// channel gateways. All unary and server-streaming RPCs work natively over
+// HTTP/1.1 or HTTP/2 via the Connect protocol (binary protobuf or JSON).
+service DeskService {
+  // Identity, embeds, and operator focus cursor.
+  rpc GetWhoami(GetWhoamiRequest) returns (GetWhoamiResponse);
+  rpc ListEmbeds(ListEmbedsRequest) returns (ListEmbedsResponse);
+  rpc GetFocus(GetFocusRequest) returns (GetFocusResponse);
+  rpc SetFocus(SetFocusRequest) returns (SetFocusResponse);
+
+  // Managed chats, rooms, message threads, and transcript history.
+  rpc ListChats(ListChatsRequest) returns (ListChatsResponse);
+  rpc SendChat(SendChatRequest) returns (SendChatResponse);
+  rpc CancelChat(CancelChatRequest) returns (CancelChatResponse);
+  rpc ManageChat(ManageChatRequest) returns (ManageChatResponse);
+  rpc ListSessionEvents(ListSessionEventsRequest) returns (ListSessionEventsResponse);
+  rpc GetSessionJournal(GetSessionJournalRequest) returns (GetSessionJournalResponse);
+
+  // Native server-streaming endpoints (typed replacement for SSE EventSource).
+  rpc StreamSession(StreamSessionRequest) returns (stream StreamSessionResponse);
+  rpc StreamLive(StreamLiveRequest) returns (stream StreamLiveResponse);
+  rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse);
+
+  // Attention queue, work views, push subscriptions, and admin RPC bridge.
+  rpc ListAttention(ListAttentionRequest) returns (ListAttentionResponse);
+  rpc OpenAttentionChat(OpenAttentionChatRequest) returns (OpenAttentionChatResponse);
+  rpc AnswerAttention(AnswerAttentionRequest) returns (AnswerAttentionResponse);
+  rpc GetOverview(GetOverviewRequest) returns (GetOverviewResponse);
+  rpc GetTrace(GetTraceRequest) returns (GetTraceResponse);
+  rpc GetSystem(GetSystemRequest) returns (GetSystemResponse);
+  rpc GetImprovements(GetImprovementsRequest) returns (GetImprovementsResponse);
+  rpc GetPushKey(GetPushKeyRequest) returns (GetPushKeyResponse);
+  rpc SubscribePush(SubscribePushRequest) returns (SubscribePushResponse);
+  rpc UnsubscribePush(UnsubscribePushRequest) returns (UnsubscribePushResponse);
+  rpc ListAdminMethods(ListAdminMethodsRequest) returns (ListAdminMethodsResponse);
+  rpc CallAdminMethod(CallAdminMethodRequest) returns (CallAdminMethodResponse);
+}
+
+message GetWhoamiRequest {}
+
+message GetWhoamiResponse {
+  string user = 1;
+  string role = 2;
+  repeated string projects = 3;
+  repeated string tags = 4;
+  repeated string chat_pools = 5;
+  string api_version = 6;
+}
+
+message ListEmbedsRequest {}
+
+message Embed {
+  string id = 1;
+  string label = 2;
+  string url = 3;
+  string sandbox = 4;
+  string allow = 5;
+}
+
+message ListEmbedsResponse {
+  repeated Embed embeds = 1;
+}
+
+message GetFocusRequest {}
+
+message GetFocusResponse {
+  google.protobuf.Timestamp last_focus = 1;
+}
+
+message SetFocusRequest {}
+
+message SetFocusResponse {
+  google.protobuf.Timestamp last_focus = 1;
+}
+
+message ListChatsRequest {}
+
+message ChatSession {
+  string id = 1;
+  string key = 2;
+  string pool = 3;
+  string title = 4;
+  bool alive = 5;
+  string state = 6;
+  bool named = 7;
+  bool room = 8;
+  string reply_mode = 9;
+  string prompt = 10;
+  string parent_session = 11;
+  int64 root_seq = 12;
+  string root_message = 13;
+  int32 thread_count = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message ListChatsResponse {
+  string default_pool = 1;
+  repeated string pools = 2;
+  repeated ChatSession sessions = 3;
+}
+
+message Attachment {
+  string name = 1;
+  string mime_type = 2;
+  bytes data = 3;
+}
+
+message SendChatRequest {
+  string session = 1;
+  string key = 2;
+  string text = 3;
+  bool interrupt = 4;
+  bool no_reply = 5;
+  bool reply = 6;
+  repeated string refs = 7;
+  repeated Attachment attachments = 8;
+}
+
+message SendChatResponse {
+  string session = 1;
+  string message_id = 2;
+  bool started = 3;
+}
+
+message CancelChatRequest {
+  string session = 1;
+}
+
+message CancelChatResponse {
+  string id = 1;
+  bool cancelled = 2;
+}
+
+message ManageChatRequest {
+  string action = 1;
+  string id = 2;
+  string pool = 3;
+  string key = 4;
+  string name = 5;
+  string text = 6;
+  string context = 7;
+  string prompt = 8;
+  string reply_mode = 9;
+  string parent_session = 10;
+  int64 root_seq = 11;
+  string root_message = 12;
+  repeated string refs = 13;
+  repeated Attachment attachments = 14;
+}
+
+message ManageChatResponse {
+  ChatSession session = 1;
+  bytes session_info_json = 2;
+}
+
+message PromptMessage {
+  string id = 1;
+  string from = 2;
+  string text = 3;
+}
+
+message SessionImage {
+  string mime_type = 1;
+  string data = 2;
+}
+
+message ToolSummary {
+  string id = 1;
+  string title = 2;
+  string status = 3;
+  string input = 4;
+  string output = 5;
+  string target = 6;
+  string intent = 7;
+}
+
+message Usage {
+  int32 used = 1;
+  int32 size = 2;
+}
+
+message SessionEvent {
+  string session = 1;
+  int64 seq = 2;
+  int64 first = 3;
+  google.protobuf.Timestamp time = 4;
+  string type = 5;
+  string text = 6;
+  repeated SessionImage images = 7;
+  string context = 8;
+  repeated PromptMessage messages = 9;
+  string raw_prompt = 10;
+  ToolSummary tool = 11;
+  string stop_reason = 12;
+  string error = 13;
+  string status = 14;
+  string resolution = 15;
+  Usage usage = 16;
+}
+
+message ListSessionEventsRequest {
+  string id = 1;
+  int64 before = 2;
+  int32 limit = 3;
+}
+
+message ListSessionEventsResponse {
+  repeated SessionEvent events = 1;
+  int64 first = 2;
+}
+
+message GetSessionJournalRequest {
+  string id = 1;
+  int64 since_seq = 2;
+  int32 limit = 3;
+}
+
+message GetSessionJournalResponse {
+  bytes journal_json = 1;
+}
+
+message StreamSessionRequest {
+  string id = 1;
+  int64 since_seq = 2;
+  int64 tail = 3;
+}
+
+message StreamSessionEnd {
+  int64 seq = 1;
+  bool closed = 2;
+  string resolution = 3;
+}
+
+message StreamSessionResponse {
+  oneof payload {
+    SessionEvent event = 1;
+    StreamSessionEnd end = 2;
+    string error = 3;
+    bool keepalive = 4;
+  }
+}
+
+message QuestionOption {
+  int32 id = 1;
+  string title = 2;
+  string description = 3;
+  bool recommended = 4;
+}
+
+message AttentionItem {
+  string kind = 1;
+  string id = 2;
+  string title = 3;
+  string why = 4;
+  string repo = 5;
+  string owner = 6;
+  google.protobuf.Timestamp since = 7;
+  string ref = 8;
+  string url = 9;
+  string summary = 10;
+  string context = 11;
+  repeated QuestionOption options = 12;
+}
+
+message ListAttentionRequest {}
+
+message ListAttentionResponse {
+  repeated AttentionItem items = 1;
+}
+
+message OpenAttentionChatRequest {
+  string kind = 1;
+  string id = 2;
+  string title = 3;
+  string why = 4;
+}
+
+message OpenAttentionChatResponse {
+  string kind = 1;
+  string id = 2;
+  string key = 3;
+  string session = 4;
+  string pool = 5;
+  bool started = 6;
+}
+
+message AnswerAttentionRequest {
+  string expected_title = 1;
+  string kind = 2;
+  string id = 3;
+  int32 option = 4;
+  string note = 5;
+}
+
+message AnswerAttentionResponse {
+  string kind = 1;
+  string id = 2;
+  string key = 3;
+  string session = 4;
+  string pool = 5;
+  bool started = 6;
+}
+
+message StreamLiveRequest {
+  string trace_ref = 1;
+  string inspect = 2;
+  bool timeline = 3;
+  string audit = 4;
+}
+
+message StreamLiveResponse {
+  oneof payload {
+    ListChatsResponse chats = 1;
+    ListAttentionResponse attention = 2;
+    bytes overview_json = 3;
+    bytes system_json = 4;
+    bytes improvements_json = 5;
+    ListEmbedsResponse embeds = 6;
+    bytes trace_json = 7;
+    bytes automation_json = 8;
+    bytes desk_event_json = 9;
+    bytes scheduler_event_json = 10;
+    string error = 11;
+    bool keepalive = 12;
+  }
+}
+
+message StreamEventsRequest {
+  int64 since_seq = 1;
+  repeated string kinds = 2;
+  repeated string labels = 3;
+}
+
+message StreamEventsResponse {
+  oneof payload {
+    bytes event_json = 1;
+    bool lagged = 2;
+    string error = 3;
+  }
+}
+
+message GetOverviewRequest {}
+
+message GetOverviewResponse {
+  bytes overview_json = 1;
+}
+
+message GetTraceRequest {
+  string ref = 1;
+  string inspect = 2;
+  bool timeline = 3;
+}
+
+message GetTraceResponse {
+  bytes trace_json = 1;
+}
+
+message GetSystemRequest {}
+
+message GetSystemResponse {
+  bytes system_json = 1;
+}
+
+message GetImprovementsRequest {}
+
+message GetImprovementsResponse {
+  bytes improvements_json = 1;
+}
+
+message GetPushKeyRequest {}
+
+message GetPushKeyResponse {
+  bool enabled = 1;
+  string key = 2;
+}
+
+message PushKeys {
+  string p256dh = 1;
+  string auth = 2;
+}
+
+message SubscribePushRequest {
+  string endpoint = 1;
+  PushKeys keys = 2;
+}
+
+message SubscribePushResponse {
+  bool ok = 1;
+}
+
+message UnsubscribePushRequest {
+  string endpoint = 1;
+}
+
+message UnsubscribePushResponse {
+  bool ok = 1;
+}
+
+message ListAdminMethodsRequest {}
+
+message ListAdminMethodsResponse {
+  repeated string methods = 1;
+  bytes schemas_json = 2;
+}
+
+message CallAdminMethodRequest {
+  string method = 1;
+  bytes params_json = 2;
+}
+
+message CallAdminMethodResponse {
+  bytes result_json = 1;
+}
