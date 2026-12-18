@@ -246,6 +246,11 @@ type DeskAccess struct {
 	// Tags assigns arbitrary team or group tags to a user, matched by
 	// prompt_rules[].match.tags and reported in whoami.
 	Tags map[string][]string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	// Identities maps a canonical user to external channel actors (such as
+	// "discord:123456", "slack:U0123", "teams:oid") so messages and RPCs
+	// from those channels inherit the user's role, projects, tags, prompt
+	// rules and requester attribution.
+	Identities map[string][]string `yaml:"identities,omitempty" json:"identities,omitempty"`
 }
 
 // RoleOf is the role of Desk proxy user u. Without an access block every
@@ -278,6 +283,24 @@ func (d Desk) TagsOf(u string) []string {
 		return nil
 	}
 	return d.Access.Tags[u]
+}
+
+// CanonicalUser maps a Desk actor ("desk:<user>") or a configured external
+// channel identity in desk.access.identities (e.g. "discord:123", "slack:U1")
+// to its canonical user name.
+func (d Desk) CanonicalUser(actor string) (string, bool) {
+	if u, ok := strings.CutPrefix(actor, "desk:"); ok && u != "" {
+		return u, true
+	}
+	if d.Access == nil {
+		return "", false
+	}
+	for u, ids := range d.Access.Identities {
+		if slices.Contains(ids, actor) {
+			return u, true
+		}
+	}
+	return "", false
 }
 
 // DeskRPC holds path.Match globs over admin method names.
@@ -324,6 +347,26 @@ func (d Desk) validate(projects map[string]Project) error {
 			}
 			if err := checkLabels(a.Tags[u]); err != nil {
 				return fmt.Errorf("desk.access.tags.%s: %w", u, err)
+			}
+		}
+		seenID := map[string]string{}
+		for _, u := range slices.Sorted(maps.Keys(a.Identities)) {
+			if u == "" || strings.TrimSpace(u) != u {
+				return fmt.Errorf("desk.access.identities: invalid user %q", u)
+			}
+			if len(a.Identities[u]) == 0 {
+				return fmt.Errorf("desk.access.identities.%s: list at least one identity", u)
+			}
+			for _, id := range a.Identities[u] {
+				switch {
+				case id == "" || strings.ContainsAny(id, " \t\r\n"):
+					return fmt.Errorf("desk.access.identities.%s: invalid identity %q", u, id)
+				case strings.HasPrefix(id, "desk:") || id == "admin" || id == "controller":
+					return fmt.Errorf("desk.access.identities.%s: reserved identity %q", u, id)
+				case seenID[id] != "":
+					return fmt.Errorf("desk.access.identities.%s: identity %q is already mapped to %s", u, id, seenID[id])
+				}
+				seenID[id] = u
 			}
 		}
 	}

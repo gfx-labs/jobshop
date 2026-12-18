@@ -171,6 +171,28 @@ also receive `senders` (`name`, `role`, `tags`) on stdin JSON. Preview
 what a chat session would send to a given person with
 `jobshop session prompt <id> --sender <user>`.
 
+`desk.access.identities` maps external channel actors (Discord, Slack,
+Teams, etc.) to a canonical user so messages, runs and RPCs from those
+channels share the same role, project limits, tags, prompt rules and
+`requested_by` attribution:
+
+```yaml
+desk:
+  access:
+    users: {alice@example.com: admin}
+    tags: {alice@example.com: [retail]}
+    identities:
+      alice@example.com: ["discord:123456789", "slack:U0123ABC"]
+```
+
+Chat pools also support long-running **rooms** (`chat.manage` `action:
+room`, optional initial message, `reply_mode: always|mention`),
+message-anchored **threads** (`action: thread` with `parent_session` and
+`root_seq`, seeding the new thread with the anchored message and recent
+room excerpt), and human-only **passive notes** (`no_reply: true` or
+unmentioned messages in a `mention` room, streamed as `note` events and
+delivered to the agent on the next triggering turn).
+
 A run records the person it is for as `meta.requester.user` on the run
 and its steps:
 

@@ -63,6 +63,9 @@ func (c *Controller) sessionSubscribe(ctx context.Context, sc scope, p rpc.Sessi
 	sub := sessionSubscription{
 		dir: c.root.SessionDir(p.ID), clock: c.clk(), changes: changes, lagged: lagged,
 		get: c.store.Get, redact: red.Text, send: send,
+		notes: func(ctx context.Context) []rpc.SessionEvent {
+			return c.passiveNoteEvents(ctx, p.ID, t.Pool)
+		},
 	}
 	res, err := sub.run(ctx, t, p)
 	if err != nil {
@@ -93,6 +96,7 @@ type sessionSubscription struct {
 	get     func(context.Context, string) (domain.Ticket, error)
 	redact  func(string) string
 	send    func(rpc.SessionEvent) error
+	notes   func(context.Context) []rpc.SessionEvent
 }
 
 // run replays journal events after the cursor and follows appends until
@@ -122,6 +126,7 @@ func (sub sessionSubscription) run(ctx context.Context, t domain.Ticket, p rpc.S
 	}()
 	ev := rpc.EventDecoder{Redact: sub.redact}
 	var off int64
+	seenNotes := map[string]bool{}
 	res := rpc.SessionSubscribeResult{Seq: p.SinceSeq}
 	last := t
 	for {
@@ -153,6 +158,17 @@ func (sub sessionSubscription) run(ctx context.Context, t domain.Ticket, p rpc.S
 			}
 			res.Seq = fr.Seq
 		}
+		if sub.notes != nil {
+			for _, note := range sub.notes(ctx) {
+				if len(note.Messages) == 0 || seenNotes[note.Messages[0].ID] {
+					continue
+				}
+				seenNotes[note.Messages[0].ID] = true
+				if err := sub.send(note); err != nil {
+					return rpc.SessionSubscribeResult{}, err
+				}
+			}
+		}
 		if last.Status == domain.StatusClosed {
 			// Frames read after the close was seen are the last ones.
 			res.Closed, res.Resolution = true, last.Resolution
@@ -182,7 +198,7 @@ func (sub sessionSubscription) run(ctx context.Context, t domain.Ticket, p rpc.S
 				}
 				return rpc.SessionSubscribeResult{}, fmt.Errorf("watch session journal: %w", err)
 			case ev := <-sub.changes:
-				if ev.ID == p.ID {
+				if ev.ID == p.ID || (ev.TicketKind == domain.KindMessage && ev.Op == "create") {
 					break awaitChange
 				}
 			case <-sub.lagged:

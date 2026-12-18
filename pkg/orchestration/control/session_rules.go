@@ -109,21 +109,28 @@ func resolveSenders(cfg *config.Config, froms []string) []config.RuleSender {
 	seen := make(map[string]bool, len(froms))
 	out := make([]config.RuleSender, 0, len(froms))
 	for _, from := range froms {
-		if from == "" || seen[from] {
+		if from == "" {
 			continue
 		}
-		seen[from] = true
-		switch {
-		case strings.HasPrefix(from, rpc.DeskActorPrefix):
-			u := strings.TrimPrefix(from, rpc.DeskActorPrefix)
+		if u, ok := cfg.Desk.CanonicalUser(from); ok {
+			if seen[u] {
+				continue
+			}
+			seen[u] = true
 			out = append(out, config.RuleSender{
 				Name: u,
 				Role: cfg.Desk.RoleOf(u),
 				Tags: slices.Clone(cfg.Desk.TagsOf(u)),
 			})
-		case from == "admin":
+			continue
+		}
+		if seen[from] {
+			continue
+		}
+		seen[from] = true
+		if from == "admin" {
 			out = append(out, config.RuleSender{Name: from, Role: config.RoleAdmin})
-		default:
+		} else {
 			out = append(out, config.RuleSender{Name: from})
 		}
 	}

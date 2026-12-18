@@ -170,7 +170,8 @@ func (c *Controller) closeSession(id string) {
 type scope struct {
 	admin   bool
 	actor   string
-	role    string // desk.access role of a desk:<user> actor
+	user    string // canonical user from desk:<user> or desk.access.identities
+	role    string // desk.access role of a Desk or mapped user actor
 	session string
 	project string
 	pool    string
@@ -201,10 +202,12 @@ func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error
 			return rpc.Whoami{}, err
 		}
 		sc.actor = actor
-		// A Desk proxy user calls the admin socket as desk:<user>; its
-		// role, not the socket, decides what it may call.
-		if u, ok := strings.CutPrefix(actor, rpc.DeskActorPrefix); ok {
+		// A Desk proxy user (desk:<user>) or mapped external channel identity
+		// (desk.access.identities) calls the admin socket; its role, not the
+		// socket, decides what it may call.
+		if u, ok := c.config().Desk.CanonicalUser(actor); ok {
 			desk := c.config().Desk
+			sc.user = u
 			sc.role = desk.RoleOf(u)
 			if !rpc.RoleAllows(sc.role, name) {
 				return rpc.Whoami{}, forbidden("%s needs a role above %s for %s", actor, sc.role, name)

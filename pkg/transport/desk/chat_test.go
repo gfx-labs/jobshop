@@ -112,6 +112,33 @@ func TestChatList(t *testing.T) {
 	assert.Equal(t, "escalation:js-e", out.Sessions[1].Key, "managed chats include escalations but exclude gateway sessions")
 }
 
+func TestChatListRoomsAndThreads(t *testing.T) {
+	mk := func(id, pool string, status domain.Status, f domain.SessionFields) rpc.SessionInfo {
+		f.Agent = "a"
+		raw, _ := json.Marshal(f)
+		return rpc.SessionInfo{ID: id, Alive: !f.Suspended, Ticket: &domain.Ticket{ID: id, Pool: pool, Status: status, Fields: raw}}
+	}
+	ctl := &fakeCtl{results: map[string]any{rpc.MethodSessionList: []rpc.SessionInfo{
+		mk("r1", "retail", domain.StatusOpen, domain.SessionFields{Key: "discord:chan-1", DisplayName: "Retail", Room: true, ReplyMode: "mention", Suspended: true}),
+		mk("th1", "retail", domain.StatusOpen, domain.SessionFields{Key: "thread:r1:5:a1", DisplayName: "Fix chart", ParentSession: "r1", RootSeq: 5, RootMessage: "m-5"}),
+		mk("th2", "retail", domain.StatusClosed, domain.SessionFields{Key: "thread:r1:6:b2", DisplayName: "Old thread", ParentSession: "r1", RootSeq: 6}),
+	}}}
+	h := New(Config{ChatPool: "operator"}, ctl, nil).Handler()
+	var out struct {
+		Sessions []ChatSession `json:"sessions"`
+	}
+	get(t, h, "/api/chat", &out)
+	require.Len(t, out.Sessions, 3)
+	assert.True(t, out.Sessions[0].Room)
+	assert.Equal(t, "retail", out.Sessions[0].Pool)
+	assert.Equal(t, "mention", out.Sessions[0].ReplyMode)
+	assert.Equal(t, "suspended", out.Sessions[0].State)
+	assert.Equal(t, 1, out.Sessions[0].ThreadCount, "only open child threads count")
+	assert.Equal(t, "r1", out.Sessions[1].ParentSession)
+	assert.Equal(t, int64(5), out.Sessions[1].RootSeq)
+	assert.Equal(t, "m-5", out.Sessions[1].RootMessage)
+}
+
 // TestChatSendEscalation: an escalation:<ticket> key goes to the chat
 // pool the controller recorded in meta.escalation (#379), not Desk's.
 func TestChatSendEscalation(t *testing.T) {

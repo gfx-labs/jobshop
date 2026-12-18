@@ -154,7 +154,7 @@ func checkRequesterMeta(sc scope, meta json.RawMessage) error {
 	if !sc.isAdmin() {
 		return forbidden("setting meta.%s needs admin", domain.MetaRequester)
 	}
-	if u, ok := strings.CutPrefix(sc.actor, rpc.DeskActorPrefix); ok && domain.RequesterOf(meta) != u {
+	if sc.user != "" && domain.RequesterOf(meta) != sc.user {
 		return forbidden("%s cannot set meta.%s for another user", sc.actor, domain.MetaRequester)
 	}
 	if u := domain.RequesterOf(meta); u != "" {

@@ -77,13 +77,18 @@ type AttentionAnswerParams struct {
 
 // ChatManageParams changes a Desk, escalation or attention chat's lifecycle.
 type ChatManageParams struct {
-	Attachments []AttachmentContent `json:"attachments,omitempty"`
-	Action      string              `json:"action"`
-	ID          string              `json:"id,omitempty"`
-	Pool        string              `json:"pool,omitempty"`
-	Name        string              `json:"name,omitempty"`
-	Text        string              `json:"text,omitempty"`
-	Context     string              `json:"context,omitempty"`
+	Attachments   []AttachmentContent `json:"attachments,omitempty"`
+	Action        string              `json:"action"`
+	ID            string              `json:"id,omitempty"`
+	Pool          string              `json:"pool,omitempty"`
+	Key           string              `json:"key,omitempty"`
+	Name          string              `json:"name,omitempty"`
+	Text          string              `json:"text,omitempty"`
+	Context       string              `json:"context,omitempty"`
+	ReplyMode     string              `json:"reply_mode,omitempty"`
+	ParentSession string              `json:"parent_session,omitempty"`
+	RootSeq       int64               `json:"root_seq,omitempty"`
+	RootMessage   string              `json:"root_message,omitempty"`
 }
 
 // AttachmentContent carries a file on send; Data is base64 in JSON.

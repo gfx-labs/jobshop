@@ -154,4 +154,28 @@ func TestPromptRuleErrors(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.want, tc.tags)
 		}
 	}
+
+	// desk.access.identities validation and CanonicalUser resolution.
+	for _, tc := range []struct{ ids, want string }{
+		{"{u@x: []}", "list at least one identity"},
+		{"{u@x: [\"bad id\"]}", "invalid identity"},
+		{"{u@x: [\"desk:u@x\"]}", "reserved identity"},
+		{"{u@x: [\"admin\"]}", "reserved identity"},
+		{"{a@x: [\"discord:1\"], b@x: [\"discord:1\"]}", "already mapped"},
+	} {
+		_, err := loadService(t, t.TempDir(), hostBase+"desk:\n  access:\n    identities: "+tc.ids+"\n")
+		if assert.Error(t, err, tc.ids) {
+			assert.Contains(t, err.Error(), tc.want, tc.ids)
+		}
+	}
+	c, err := loadService(t, t.TempDir(), hostBase+"desk:\n  access:\n    identities: {alice@x: [\"discord:111\", \"slack:U1\"]}\n")
+	require.NoError(t, err)
+	u, ok := c.Desk.CanonicalUser("desk:alice@x")
+	assert.True(t, ok)
+	assert.Equal(t, "alice@x", u)
+	u, ok = c.Desk.CanonicalUser("discord:111")
+	assert.True(t, ok)
+	assert.Equal(t, "alice@x", u)
+	_, ok = c.Desk.CanonicalUser("discord:999")
+	assert.False(t, ok)
 }

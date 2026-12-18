@@ -69,7 +69,7 @@ func (s *Server) chatSend(r *http.Request) (any, error) {
 			return nil, err
 		}
 		fields, err := domain.DecodeFields[domain.SessionFields](shown.Ticket)
-		managed := conversation.Managed(b.Key)
+		managed := conversation.ManagedSession(fields)
 		if err != nil || shown.Ticket.Kind != domain.KindSession || fields.Key != b.Key || !managed {
 			return nil, fmt.Errorf("%w: session is not the selected managed chat", errBadRequest)
 		}
@@ -181,15 +181,22 @@ func (s *Server) keyPool(r *http.Request, key string) (string, error) {
 	return s.cfg.ChatPool, nil
 }
 
-// ChatSession is one open session of the chat pool, for GET /api/chat.
+// ChatSession is one open or recent chat, room, or thread for GET /api/chat.
 type ChatSession struct {
-	ID      string    `json:"id"`
-	Key     string    `json:"key"`
-	Title   string    `json:"title,omitempty"`
-	Alive   bool      `json:"alive"`
-	State   string    `json:"state"`
-	Named   bool      `json:"named,omitempty"`
-	Updated time.Time `json:"updated"`
+	ID            string    `json:"id"`
+	Key           string    `json:"key"`
+	Pool          string    `json:"pool,omitempty"`
+	Title         string    `json:"title,omitempty"`
+	Alive         bool      `json:"alive"`
+	State         string    `json:"state"`
+	Named         bool      `json:"named,omitempty"`
+	Room          bool      `json:"room,omitempty"`
+	ReplyMode     string    `json:"reply_mode,omitempty"`
+	ParentSession string    `json:"parent_session,omitempty"`
+	RootSeq       int64     `json:"root_seq,omitempty"`
+	RootMessage   string    `json:"root_message,omitempty"`
+	ThreadCount   int       `json:"thread_count,omitempty"`
+	Updated       time.Time `json:"updated"`
 }
 
 func (s *Server) chatList(r *http.Request) (any, error) {
@@ -206,13 +213,14 @@ func (s *Server) chatList(r *http.Request) (any, error) {
 	}
 	out := []ChatSession{}
 	seen := map[string]bool{}
+	threadsByParent := map[string]int{}
 	for _, si := range append(list, closed...) {
 		if si.Ticket == nil || seen[si.ID] {
 			continue
 		}
 		seen[si.ID] = true
 		f, _ := domain.DecodeFields[domain.SessionFields](*si.Ticket)
-		if !conversation.Managed(f.Key) {
+		if !conversation.ManagedSession(f) {
 			continue
 		}
 		state := "idle"
@@ -229,7 +237,29 @@ func (s *Server) chatList(r *http.Request) (any, error) {
 		if title == "" {
 			title = si.Ticket.Title
 		}
-		out = append(out, ChatSession{ID: si.ID, Key: f.Key, Title: title, Alive: si.Alive, State: state, Named: f.Named, Updated: si.Ticket.UpdatedAt})
+		if f.ParentSession != "" && state != "archived" {
+			threadsByParent[f.ParentSession]++
+		}
+		out = append(out, ChatSession{
+			ID:            si.ID,
+			Key:           f.Key,
+			Pool:          si.Ticket.Pool,
+			Title:         title,
+			Alive:         si.Alive,
+			State:         state,
+			Named:         f.Named,
+			Room:          f.Room,
+			ReplyMode:     f.ReplyMode,
+			ParentSession: f.ParentSession,
+			RootSeq:       f.RootSeq,
+			RootMessage:   f.RootMessage,
+			Updated:       si.Ticket.UpdatedAt,
+		})
+	}
+	for i := range out {
+		if n := threadsByParent[out[i].ID]; n > 0 {
+			out[i].ThreadCount = n
+		}
 	}
 	return map[string]any{"pool": s.cfg.ChatPool, "sessions": out}, nil
 }

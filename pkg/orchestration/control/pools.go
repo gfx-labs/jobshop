@@ -565,7 +565,7 @@ func (c *Controller) noteChange(h store.HistoryEntry, t *domain.Ticket) {
 // pool holds it is not known here) wakes every pool.
 func (c *Controller) wakeMessage(t *domain.Ticket) {
 	f, err := domain.DecodeFields[domain.MessageFields](*t)
-	if err != nil || f.To == "" {
+	if err != nil || f.To == "" || f.Passive {
 		return
 	}
 	if pool, ok := strings.CutPrefix(f.To, "pool:"); ok && pool != "" {
