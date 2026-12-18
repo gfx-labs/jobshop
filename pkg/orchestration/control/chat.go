@@ -31,7 +31,12 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 		if sess, err = c.openSessionTicket(ctx, p.ID); err != nil {
 			return nil, err
 		}
+		if !sc.sees(sess.Project) {
+			return nil, sc.notIn(sess.Project)
+		}
 		pool = sess.Pool
+	} else if err := c.checkPool(sc, pool); err != nil {
+		return nil, err
 	}
 	// Check before keyedSession, so a refused send starts no session.
 	if p.Interrupt {
@@ -184,6 +189,12 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 		return nil, err
 	}
 	t, name := plan.Session, plan.Name
+	if err := c.checkPool(sc, p.Pool); err != nil {
+		return nil, err
+	}
+	if t.ID != "" && !sc.sees(t.Project) {
+		return nil, sc.notIn(t.Project)
+	}
 	switch p.Action {
 	case conversation.ActionNew:
 		sess, _, err := c.keyedSession(ctx, cfg, sc, p.Pool, conversation.DeskPrefix+strings.ToLower(rand.Text()[:12]))
@@ -254,6 +265,9 @@ func (c *Controller) deskCommand(ctx context.Context, sc scope, p rpc.DeskComman
 	t, err := c.openSessionTicket(ctx, p.Session)
 	if err != nil {
 		return nil, err
+	}
+	if !sc.sees(t.Project) {
+		return nil, sc.notIn(t.Project)
 	}
 	f, err := domain.DecodeFields[domain.SessionFields](t)
 	if err != nil {

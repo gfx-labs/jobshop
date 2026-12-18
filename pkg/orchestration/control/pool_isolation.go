@@ -283,6 +283,9 @@ func (c *Controller) sessionSandbox(ctx context.Context, sc scope, p rpc.Session
 	if err != nil {
 		return rpc.SessionSandboxResult{}, err
 	}
+	if !sc.sees(t.Project) {
+		return rpc.SessionSandboxResult{}, sc.notIn(t.Project)
+	}
 	if t.Kind != domain.KindSession {
 		return rpc.SessionSandboxResult{}, fmt.Errorf("%w: %s is a %s, not a session", domain.ErrInvalid, p.ID, t.Kind)
 	}

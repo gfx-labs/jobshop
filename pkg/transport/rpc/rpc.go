@@ -163,6 +163,18 @@ type Whoami struct {
 	Session string `json:"session,omitempty"`
 	Project string `json:"project,omitempty"`
 	Pool    string `json:"pool,omitempty"`
+	// Projects limits a Desk user to these projects (desk.access.projects).
+	// Empty: every project.
+	Projects []string `json:"projects,omitempty"`
+}
+
+// Sees reports whether the caller may read or act in project: a session
+// only in its own, a project-limited Desk user only in its listed ones.
+func (w Whoami) Sees(project string) bool {
+	if !w.Admin {
+		return project == w.Project
+	}
+	return len(w.Projects) == 0 || slices.Contains(w.Projects, project)
 }
 
 // ReloadResult counts what the reloaded config defines.

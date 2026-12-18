@@ -240,6 +240,9 @@ type DeskAccess struct {
 	DefaultRole string `yaml:"default_role,omitempty" json:"default_role,omitempty"`
 	// Users maps a user to a role.
 	Users map[string]string `yaml:"users,omitempty" json:"users,omitempty"`
+	// Projects limits a user to the listed projects. A user not listed
+	// sees every project. An admin spans every project and cannot be listed.
+	Projects map[string][]string `yaml:"projects,omitempty" json:"projects,omitempty"`
 }
 
 // RoleOf is the role of Desk proxy user u. Without an access block every
@@ -257,13 +260,22 @@ func (d Desk) RoleOf(u string) string {
 	return RoleViewer
 }
 
+// ProjectsOf is the projects Desk proxy user u is limited to; nil means
+// every project.
+func (d Desk) ProjectsOf(u string) []string {
+	if d.Access == nil {
+		return nil
+	}
+	return d.Access.Projects[u]
+}
+
 // DeskRPC holds path.Match globs over admin method names.
 type DeskRPC struct {
 	Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 	Deny  []string `yaml:"deny,omitempty" json:"deny,omitempty"`
 }
 
-func (d Desk) validate() error {
+func (d Desk) validate(projects map[string]Project) error {
 	if err := checkGlobs("desk.rpc", slices.Concat(d.RPC.Allow, d.RPC.Deny), false); err != nil {
 		return err
 	}
@@ -277,6 +289,19 @@ func (d Desk) validate() error {
 			}
 			if !slices.Contains(Roles, a.Users[u]) {
 				return fmt.Errorf("desk.access.users.%s: %q is not one of %v", u, a.Users[u], Roles)
+			}
+		}
+		for _, u := range slices.Sorted(maps.Keys(a.Projects)) {
+			if len(a.Projects[u]) == 0 {
+				return fmt.Errorf("desk.access.projects.%s: list at least one project", u)
+			}
+			if d.RoleOf(u) == RoleAdmin {
+				return fmt.Errorf("desk.access.projects.%s: an admin spans every project; give the user another role", u)
+			}
+			for _, p := range a.Projects[u] {
+				if _, ok := projects[p]; !ok {
+					return fmt.Errorf("desk.access.projects.%s: unknown project %q", u, p)
+				}
 			}
 		}
 	}

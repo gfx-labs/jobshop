@@ -188,6 +188,8 @@ type Filter struct {
 	// Query matches literal case-insensitive terms in id, title, body, fields and metadata.
 	Query   string
 	Project string
+	// Projects additionally restricts the list to any named project.
+	Projects []string
 	// Kind and Kinds match any of the kinds named.
 	Kind  domain.Kind
 	Kinds []domain.Kind

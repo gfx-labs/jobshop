@@ -67,7 +67,13 @@ func sessionEnv(dir string) []string {
 // canReadJournal: admin; a session for itself; a pool with the
 // session-journal grant for sessions in its project.
 func (c *Controller) canReadJournal(sc scope, t domain.Ticket) error {
-	if sc.admin || sc.session == t.ID {
+	if sc.session == t.ID {
+		return nil
+	}
+	if sc.admin {
+		if !sc.sees(t.Project) {
+			return sc.notIn(t.Project)
+		}
 		return nil
 	}
 	if p, ok := c.config().Pools[sc.pool]; ok && p.Allows(grantSessionJournal) {

@@ -33,8 +33,23 @@ func (c *View) Trace(ctx context.Context, sc rpc.Whoami, p rpc.TraceParams) (any
 	if depth <= 0 {
 		depth = defaultTraceDepth
 	}
+	if hide, err := c.hidden(ctx, sc, id); err != nil {
+		return nil, err
+	} else if hide {
+		return nil, fmt.Errorf("%w: %s is outside %s's projects", rpc.ErrForbidden, id, sc.Actor)
+	}
 	seen := map[string]bool{}
-	return c.traceNode(ctx, id, depth, seen)
+	return c.traceNode(ctx, sc, id, depth, seen)
+}
+
+// hidden reports a ticket outside a project-limited Desk user's projects.
+// Sessions trace across projects, so it hides nothing from them.
+func (c *View) hidden(ctx context.Context, sc rpc.Whoami, id string) (bool, error) {
+	if !sc.Admin || len(sc.Projects) == 0 {
+		return false, nil
+	}
+	t, err := c.Store.Get(ctx, id)
+	return err == nil && !sc.Sees(t.Project), err
 }
 
 // traceReference resolves the current ticket, an id or an external reference
@@ -57,6 +72,7 @@ func (c *View) traceReference(ctx context.Context, sc rpc.Whoami, ref string) (s
 	if !sc.Admin {
 		filter.Project = sc.Project
 	}
+	filter.Projects = sc.Projects
 	repo, number, github := strings.Cut(ref, "#")
 	if !github {
 		filter.MetaPack, filter.MetaKey, filter.MetaValue = "linear", "issue", strings.ToUpper(ref)
@@ -105,7 +121,7 @@ func (c *View) traceReference(ctx context.Context, sc rpc.Whoami, ref string) (s
 	return root, nil
 }
 
-func (c *View) traceNode(ctx context.Context, id string, depth int, seen map[string]bool) (rpc.TraceNode, error) {
+func (c *View) traceNode(ctx context.Context, sc rpc.Whoami, id string, depth int, seen map[string]bool) (rpc.TraceNode, error) {
 	seen[id] = true
 	t, err := c.Store.Get(ctx, id)
 	if err != nil {
@@ -146,7 +162,12 @@ func (c *View) traceNode(ctx context.Context, id string, depth int, seen map[str
 		if seen[k] {
 			continue
 		}
-		child, err := c.traceNode(ctx, k, depth-1, seen)
+		if hide, err := c.hidden(ctx, sc, k); err != nil {
+			return n, err
+		} else if hide {
+			continue
+		}
+		child, err := c.traceNode(ctx, sc, k, depth-1, seen)
 		if err != nil {
 			return n, err
 		}

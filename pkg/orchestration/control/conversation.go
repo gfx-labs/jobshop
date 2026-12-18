@@ -44,6 +44,10 @@ func (c *Controller) attention(ctx context.Context, sc scope, _ struct{}) (any, 
 	if err != nil {
 		return nil, err
 	}
+	if sc.limited() {
+		// Host items (pools, resources, config) have no project and stay hidden.
+		items = slices.DeleteFunc(items, func(it rpc.AttentionItem) bool { return !sc.sees(it.Project) })
+	}
 	return rpc.AttentionResult{Items: items}, nil
 }
 
@@ -205,8 +209,8 @@ func (c *Controller) attentionAnswer(ctx context.Context, sc scope, p rpc.Attent
 		return nil, fmt.Errorf("%w: item is no longer waiting", domain.ErrConflict)
 	}
 	it := items[index]
-	if !sc.admin && it.Project != sc.project {
-		return nil, forbidden("attention item is outside this session's project")
+	if !sc.sees(it.Project) {
+		return nil, forbidden("attention item is outside the caller's projects")
 	}
 	actions := c.attentionActions(ctx, it)
 	choice := slices.IndexFunc(actions, func(a attention.Action) bool { return a.Option.ID == p.Option })
@@ -258,6 +262,18 @@ func (c *Controller) attentionChat(ctx context.Context, sc scope, p rpc.Attentio
 	}
 	if p.Kind == "" || p.ID == "" || strings.ContainsAny(p.Kind+p.ID, " \n:") {
 		return nil, fmt.Errorf("%w: kind and id are required", domain.ErrInvalid)
+	}
+	if sc.limited() {
+		// The chat reads the item's ticket, so the item must be one the user sees.
+		items, err := c.attentionItems(ctx, c.config())
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(items, func(it rpc.AttentionItem) bool {
+			return it.Kind == p.Kind && it.ID == p.ID && sc.sees(it.Project)
+		}) {
+			return nil, forbidden("attention item %s %s is not waiting in %s's projects", p.Kind, p.ID, sc.actor)
+		}
 	}
 	res, err := c.ensureAttentionChat(ctx, c.config(), rpc.AttentionItem{Kind: p.Kind, ID: p.ID, Title: p.Title}, p.Why, false)
 	if err != nil {
@@ -484,7 +500,7 @@ func (c *Controller) projectTicket(ctx context.Context, sc scope, id string) (do
 	if err != nil {
 		return domain.Ticket{}, err
 	}
-	if !sc.admin && t.Project != sc.project {
+	if !sc.sees(t.Project) {
 		return domain.Ticket{}, forbidden("%s is in another project", id)
 	}
 	return t, nil

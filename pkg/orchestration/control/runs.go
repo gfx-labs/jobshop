@@ -158,8 +158,8 @@ func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, 
 	}
 	start := workflow.Start{Name: p.Workflow, RequestedProject: p.Project, Key: p.Key, Supplied: p.Vars, Inputs: p.Inputs, After: p.After, RequestedBy: requester}
 	plan, err := workflow.PlanRun(cfg, start, resolvePlacement, func(project string) error {
-		if !sc.admin && sc.project != project {
-			return forbidden("session is scoped to project %s", sc.project)
+		if !sc.sees(project) {
+			return sc.notIn(project)
 		}
 		return nil
 	})
@@ -171,8 +171,8 @@ func (c *Controller) planRun(ctx context.Context, cfg *config.Config, sc scope, 
 		if err != nil {
 			return workflow.RunPlan{}, fmt.Errorf("after %s: %w", id, err)
 		}
-		if !sc.admin && t.Project != sc.project {
-			return workflow.RunPlan{}, forbidden("after %s: session is scoped to project %s", id, sc.project)
+		if !sc.sees(t.Project) {
+			return workflow.RunPlan{}, fmt.Errorf("after %s: %w", id, sc.notIn(t.Project))
 		}
 	}
 	if err := c.intakeRun(ctx, cfg, plan); err != nil {
@@ -303,8 +303,8 @@ func (c *Controller) getRun(ctx context.Context, sc scope, id string) (domain.Ti
 	if t.Kind != domain.KindRun {
 		return t, domain.RunFields{}, fmt.Errorf("%w: %s is a %s, not a run", domain.ErrInvalid, id, t.Kind)
 	}
-	if !sc.admin && t.Project != sc.project {
-		return t, domain.RunFields{}, forbidden("session is scoped to project %s", sc.project)
+	if !sc.sees(t.Project) {
+		return t, domain.RunFields{}, sc.notIn(t.Project)
 	}
 	f, err := domain.DecodeFields[domain.RunFields](t)
 	return t, f, err
@@ -326,10 +326,11 @@ func (c *Controller) runShow(ctx context.Context, sc scope, p rpc.IDParams) (any
 
 // runList returns the newest runs visible in the requested scope.
 func (c *Controller) runList(ctx context.Context, sc scope, p rpc.RunListParams) (any, error) {
-	if !sc.admin {
-		p.Project = sc.project
+	project, projects, err := sc.listProject(p.Project)
+	if err != nil {
+		return nil, err
 	}
-	f := store.Filter{Kind: domain.KindRun, Project: p.Project, State: p.State, Workflow: p.Workflow, Key: p.Key, Order: store.OrderNewest, Limit: p.Limit}
+	f := store.Filter{Kind: domain.KindRun, Project: project, Projects: projects, State: p.State, Workflow: p.Workflow, Key: p.Key, Order: store.OrderNewest, Limit: p.Limit}
 	if p.RequestedBy != "" {
 		f.Meta = []store.MetaMatch{{Pack: domain.MetaRequester, Key: "user", Value: p.RequestedBy}}
 	}

@@ -123,7 +123,7 @@ func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams)
 	if t.Status == domain.StatusClosed {
 		return nil, fmt.Errorf("%w: %s", domain.ErrClosed, id)
 	}
-	if !sc.admin && t.Project != sc.project {
+	if !sc.sees(t.Project) {
 		return nil, forbidden("%s is in another project", id)
 	}
 	var held *store.Claim
@@ -172,9 +172,9 @@ func (c *Controller) waitAdd(ctx context.Context, sc scope, p rpc.WaitAddParams)
 
 // waitList lists waiting tickets.
 func (c *Controller) waitList(ctx context.Context, sc scope, p rpc.WaitListParams) (any, error) {
-	proj := p.Project
-	if !sc.admin {
-		proj = sc.project
+	proj, _, err := sc.listProject(p.Project)
+	if err != nil {
+		return nil, err
 	}
 	ts, err := c.waiting(ctx, proj)
 	if err != nil {
@@ -182,6 +182,9 @@ func (c *Controller) waitList(ctx context.Context, sc scope, p rpc.WaitListParam
 	}
 	out := []rpc.WaitItem{}
 	for _, t := range ts {
+		if !sc.sees(t.Project) {
+			continue
+		}
 		out = append(out, rpc.WaitItem{ID: t.ID, Project: t.Project, Title: t.Title, Wait: *domain.WaitOf(t)})
 	}
 	return out, nil
@@ -196,7 +199,7 @@ func (c *Controller) waitClear(ctx context.Context, sc scope, p rpc.WaitClearPar
 	if err != nil {
 		return nil, err
 	}
-	if !sc.admin && t.Project != sc.project {
+	if !sc.sees(t.Project) {
 		return nil, forbidden("%s is in another project", p.ID)
 	}
 	w := domain.WaitOf(t)

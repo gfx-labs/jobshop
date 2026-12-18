@@ -174,7 +174,10 @@ type scope struct {
 	session string
 	project string
 	pool    string
-	peer    *peer
+	// projects limits a desk:<user> actor to desk.access.projects; empty is
+	// every project.
+	projects []string
+	peer     *peer
 }
 
 // peer is the connection a request arrived on.
@@ -203,6 +206,10 @@ func (c *Controller) authorize(sc *scope, name, actor string) (rpc.Whoami, error
 			sc.role = c.config().Desk.RoleOf(u)
 			if !rpc.RoleAllows(sc.role, name) {
 				return rpc.Whoami{}, forbidden("%s needs a role above %s for %s", actor, sc.role, name)
+			}
+			sc.projects = c.config().Desk.ProjectsOf(u)
+			if len(sc.projects) > 0 && !rpc.ProjectLimitAllows(name) {
+				return rpc.Whoami{}, forbidden("%s is limited to projects %s; %s spans every project", actor, strings.Join(sc.projects, ", "), name)
 			}
 		}
 	}

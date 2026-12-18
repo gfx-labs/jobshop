@@ -56,8 +56,8 @@ func (c *Controller) artifactDeliver(ctx context.Context, sc scope, p rpc.Artifa
 		if err != nil {
 			return nil, err
 		}
-		if !sc.admin && t.Project != sc.project {
-			return nil, forbidden("session is scoped to project %s", sc.project)
+		if !sc.sees(t.Project) {
+			return nil, sc.notIn(t.Project)
 		}
 		project, am.Ticket = t.Project, t.ID
 		if t.Pool != "" {
@@ -178,8 +178,9 @@ func (c *Controller) artifactFiles(ctx context.Context, sc scope, paths []string
 // artifactList handles the artifact.list command: unread first, then newest first.
 func (c *Controller) artifactList(ctx context.Context, sc scope, p rpc.ArtifactListParams) (any, error) {
 	f := store.Filter{Kind: domain.KindMessage, Label: artifactLabel, Order: store.OrderNewest}
-	if !sc.admin {
-		f.Project = sc.project
+	var err error
+	if f.Project, f.Projects, err = sc.listProject(""); err != nil {
+		return nil, err
 	}
 	if p.Unread {
 		f.Status = domain.StatusOpen
@@ -196,7 +197,7 @@ func (c *Controller) getArtifact(ctx context.Context, sc scope, id string) (doma
 	if err != nil {
 		return t, rpc.ArtifactMeta{}, err
 	}
-	if !sc.admin && t.Project != sc.project {
+	if !sc.sees(t.Project) {
 		return t, rpc.ArtifactMeta{}, domain.ErrNotFound
 	}
 	am, ok := artifactMeta(t)

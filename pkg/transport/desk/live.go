@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -76,6 +77,9 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, reader := range readers {
 			value, err := reader.read(request)
+			if errors.Is(err, rpc.ErrForbidden) {
+				continue // the Desk user's role or projects do not cover this section
+			}
 			if err != nil {
 				return err
 			}

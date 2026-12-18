@@ -447,6 +447,7 @@ export interface Desk {
 export interface DeskAccess {
   default_role?: string;
   users?: Record<string, string>;
+  projects?: Record<string, string[]>;
 }
 
 export interface DeskCommandParams {
@@ -1900,6 +1901,7 @@ export interface Whoami {
   session?: string;
   project?: string;
   pool?: string;
+  projects?: string[];
 }
 
 export interface WriteKey {

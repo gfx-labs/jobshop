@@ -36,6 +36,12 @@ func (c *Controller) ticketCreate(ctx context.Context, sc scope, p rpc.CreatePar
 	if err != nil {
 		return nil, err
 	}
+	if err := c.checkTickets(ctx, sc, ticket.ParentID); err != nil {
+		return nil, err
+	}
+	if err := c.checkPool(sc, ticket.Pool); err != nil {
+		return nil, err
+	}
 	var holder *string
 	if ticket.Holder != "" {
 		holder = &ticket.Holder
@@ -76,6 +82,9 @@ func (c *Controller) ticketShow(ctx context.Context, sc scope, p rpc.IDParams) (
 	if err != nil {
 		return nil, err
 	}
+	if sc.limited() && !sc.sees(t.Project) {
+		return nil, sc.notIn(t.Project)
+	}
 	th, err := c.store.Thread(ctx, t.ID, store.AllParts)
 	if err != nil {
 		return nil, err
@@ -85,16 +94,22 @@ func (c *Controller) ticketShow(ctx context.Context, sc scope, p rpc.IDParams) (
 
 // ticketList limits session queries to the socket project.
 func (c *Controller) ticketList(ctx context.Context, sc scope, p rpc.ListParams) (any, error) {
-	if !sc.admin {
-		p.Project = sc.project
+	project, projects, err := sc.listProject(p.Project)
+	if err != nil {
+		return nil, err
 	}
+	p.Project = project
 	if p.Orphaned {
+		if projects != nil {
+			return nil, fmt.Errorf("%w: %s works in several projects; name one", domain.ErrInvalid, sc.actor)
+		}
 		return c.orphaned(ctx, c.config(), p.Project, p.Limit)
 	}
 	f, err := p.Filter()
 	if err != nil {
 		return nil, err
 	}
+	f.Projects = projects
 	if p.Report != "" {
 		f.MetaPack, f.MetaKey, f.MetaValue = conversation.ReportPack, "state", p.Report
 	}
@@ -154,6 +169,14 @@ func (c *Controller) ticketUpdate(ctx context.Context, sc scope, p rpc.UpdatePar
 	if err := c.checkTicketWrite(ctx, sc, p.Holder, p.Force, p.Meta); err != nil {
 		return nil, err
 	}
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
+	}
+	if p.Pool != nil {
+		if err := c.checkPool(sc, *p.Pool); err != nil {
+			return nil, err
+		}
+	}
 	id, err := c.current(ctx, sc, p.ID)
 	if err != nil {
 		return nil, err
@@ -194,6 +217,9 @@ func (c *Controller) ticketReopen(ctx context.Context, sc scope, p rpc.IDParams)
 	if err := requireAdmin(sc, "reopen"); err != nil {
 		return nil, err
 	}
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
+	}
 	return store.Reopen(ctx, c.store, sc.actor, p.ID)
 }
 
@@ -201,6 +227,9 @@ func (c *Controller) ticketReopen(ctx context.Context, sc scope, p rpc.IDParams)
 func (c *Controller) comment(ctx context.Context, sc scope, p rpc.CommentParams) (any, error) {
 	id, err := c.current(ctx, sc, p.ID)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.checkTickets(ctx, sc, id); err != nil {
 		return nil, err
 	}
 	c.redactWrite(sc, "comment on", id, &p.Body)
@@ -215,14 +244,23 @@ func (c *Controller) comment(ctx context.Context, sc scope, p rpc.CommentParams)
 }
 
 func (c *Controller) edgeAdd(ctx context.Context, sc scope, p rpc.EdgeParams) (any, error) {
+	if err := c.checkTickets(ctx, sc, p.From, p.To); err != nil {
+		return nil, err
+	}
 	return struct{}{}, store.AddEdge(ctx, c.store, sc.actor, domain.Edge{From: p.From, To: p.To, Kind: p.Kind})
 }
 
 func (c *Controller) edgeRemove(ctx context.Context, sc scope, p rpc.EdgeParams) (any, error) {
+	if err := c.checkTickets(ctx, sc, p.From, p.To); err != nil {
+		return nil, err
+	}
 	return struct{}{}, store.RemoveEdge(ctx, c.store, sc.actor, domain.Edge{From: p.From, To: p.To, Kind: p.Kind})
 }
 
 func (c *Controller) labelAdd(ctx context.Context, sc scope, p rpc.LabelParams) (any, error) {
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
+	}
 	if err := store.AddLabel(ctx, c.store, sc.actor, p.ID, p.Label); err != nil {
 		return nil, err
 	}
@@ -233,6 +271,9 @@ func (c *Controller) labelAdd(ctx context.Context, sc scope, p rpc.LabelParams) 
 }
 
 func (c *Controller) labelRemove(ctx context.Context, sc scope, p rpc.LabelParams) (any, error) {
+	if err := c.checkTickets(ctx, sc, p.ID); err != nil {
+		return nil, err
+	}
 	return struct{}{}, store.RemoveLabel(ctx, c.store, sc.actor, p.ID, p.Label)
 }
 
