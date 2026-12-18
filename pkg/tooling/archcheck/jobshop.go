@@ -157,6 +157,8 @@ func owners() []Owner {
 		{Pkg: "./cmd/jobshop", Target: "stay", Family: "transport", Child: "-"},
 		{Pkg: "./pkg/transport/cli", Target: "stay", Family: "transport", Child: "-"},
 		{Pkg: "./pkg/transport/desk", Target: "stay", Family: "transport", Child: "-"},
+		{Pkg: "./pkg/transport/desk/gen/jobshop/desk/v1", Target: "stay (generated protobuf messages for Desk v1)", Family: "transport", Child: "-"},
+		{Pkg: "./pkg/transport/desk/gen/jobshop/desk/v1/deskv1connect", Target: "stay (generated ConnectRPC service for Desk v1)", Family: "transport", Child: "-"},
 		{Pkg: "./pkg/transport/gateway", Target: "stay", Family: "transport", Child: "-"},
 
 		// tooling

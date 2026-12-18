@@ -28,6 +28,7 @@ import (
 	"github.com/klauspost/compress/gzhttp"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/transport/desk/gen/jobshop/desk/v1/deskv1connect"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
 
@@ -304,8 +305,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/", http.NotFound)
 	mux.HandleFunc("GET /api/rpc", s.json(s.rpcList))
 	mux.HandleFunc("POST /api/rpc/{method}", s.json(s.rpcCall))
-	// Only the static files are compressed: SSE and the JSON API stay
-	// untouched so streams are never buffered (#1088).
+	// Versioned ConnectRPC API (jobshop.desk.v1.DeskService): unbuffered unary
+	// and server-streaming over HTTP/1.1 or HTTP/2, behind the same guard.
+	connectPath, connectH := deskv1connect.NewDeskServiceHandler(&connectHandler{s: s})
+	mux.Handle("POST "+connectPath, connectH)
+	mux.Handle("GET "+connectPath, connectH)
+	// Only the static files are compressed: SSE, ConnectRPC and the JSON API
+	// stay untouched so streams are never buffered (#1088).
 	mux.Handle("GET /", gzhttp.GzipHandler(s.static()))
 	return s.guard(s.stripBase(mux))
 }
@@ -458,6 +464,8 @@ type Whoami struct {
 	Projects []string `json:"projects,omitempty"`
 	// Tags are the user's desk.access.tags.
 	Tags []string `json:"tags,omitempty"`
+	// ChatPools lists enabled type: chat pools the user can access.
+	ChatPools []string `json:"chat_pools,omitempty"`
 }
 
 func (s *Server) whoami(r *http.Request) (any, error) {
@@ -469,7 +477,7 @@ func (s *Server) whoami(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Whoami{User: u, Role: w.Role, Projects: w.Projects, Tags: w.Tags}, nil
+	return Whoami{User: u, Role: w.Role, Projects: w.Projects, Tags: w.Tags, ChatPools: w.ChatPools}, nil
 }
 
 // AttentionItem is one thing waiting on a human.

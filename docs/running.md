@@ -41,9 +41,12 @@ For service YAML, CUE packs, Starlark callbacks and migration, start at
 - **Humans.** Workers report progress and ask questions (`jobshop
   report`). Questions and escalations go to the `attention` list and Desk,
   and optionally to an A2A peer (below).
-- **Desk and A2A.** Desk is a web UI (React) and HTTP API over the admin
-  socket. It shows tickets, runs, sessions and attention, and has chat
-  with operator sessions. An A2A gateway hands escalation chats to
+- **Desk and A2A.** Desk is a web UI (React) and versioned ConnectRPC
+  API (`jobshop.desk.v1.DeskService`, defined in `proto/jobshop/desk/v1/desk.proto`
+  with generated TypeScript SDK in `sdk/ts`) over the admin socket, plus
+  legacy `/api/...` routes. It shows tickets, runs, sessions, rooms and
+  attention, with native server streaming for transcripts and live updates.
+  An A2A gateway hands escalation chats to
   another agent. The Matrix and Discord gateways were removed (2026-11-06).
 - **Telemetry.** OpenTelemetry traces and logs, a Prometheus endpoint, and
   optional export of agent conversations.

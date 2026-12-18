@@ -2,3 +2,5 @@
 /result-*
 /jobshop
 *.test
+sdk/ts/node_modules/
+sdk/ts/dist/

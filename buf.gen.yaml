@@ -1,0 +1,18 @@
+version: v2
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/gfx-labs/jobshop/pkg/transport/desk/gen
+plugins:
+  - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go"]
+    out: pkg/transport/desk/gen
+    opt: paths=source_relative
+  - local: ["go", "run", "connectrpc.com/connect/cmd/protoc-gen-connect-go"]
+    out: pkg/transport/desk/gen
+    opt: paths=source_relative
+  - local: ["./sdk/ts/node_modules/.bin/protoc-gen-es"]
+    out: sdk/ts/src/gen
+    opt:
+      - target=ts
+      - import_extension=.js
