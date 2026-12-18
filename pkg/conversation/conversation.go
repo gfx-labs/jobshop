@@ -34,8 +34,16 @@ import (
 // Key prefixes of managed chats.
 const (
 	DeskPrefix       = "desk:"
+	RoomPrefix       = "room:"
+	ThreadPrefix     = "thread:"
 	EscalationPrefix = "escalation:"
 	AttentionPrefix  = attention.KeyPrefix
+)
+
+// Room reply modes (SessionFields.ReplyMode).
+const (
+	ReplyAlways  = "always"
+	ReplyMention = "mention"
 )
 
 // MaxDisplayName caps a chat's display name, in runes.
@@ -47,6 +55,9 @@ const MaxText = 32 << 10
 // chat.manage actions.
 const (
 	ActionNew     = "new"
+	ActionRoom    = "room"
+	ActionThread  = "thread"
+	ActionMode    = "mode"
 	ActionRename  = "rename"
 	ActionConvert = "convert"
 	ActionArchive = "archive"
@@ -56,13 +67,22 @@ const (
 
 // Managed reports whether key is a managed chat's key.
 func Managed(key string) bool {
-	return strings.HasPrefix(key, DeskPrefix) || strings.HasPrefix(key, EscalationPrefix) || strings.HasPrefix(key, AttentionPrefix)
+	return strings.HasPrefix(key, DeskPrefix) ||
+		strings.HasPrefix(key, RoomPrefix) ||
+		strings.HasPrefix(key, ThreadPrefix) ||
+		strings.HasPrefix(key, EscalationPrefix) ||
+		strings.HasPrefix(key, AttentionPrefix)
 }
 
-// Named reports whether f is a chat Desk lists by name: started from
-// Desk, or converted from an escalation chat.
+// ManagedSession reports whether a session's fields belong to a managed chat,
+// room, or thread (including external gateway rooms/threads).
+func ManagedSession(f domain.SessionFields) bool {
+	return Managed(f.Key) || f.Room || f.ParentSession != ""
+}
+
+// Named reports whether f is a top-level chat or room Desk lists by name.
 func Named(f domain.SessionFields) bool {
-	return f.Named || strings.HasPrefix(f.Key, DeskPrefix)
+	return f.ParentSession == "" && (f.Named || f.Room || strings.HasPrefix(f.Key, DeskPrefix) || strings.HasPrefix(f.Key, RoomPrefix))
 }
 
 // EscalationTicket is the ticket an escalation chat answers for.
@@ -70,9 +90,85 @@ func EscalationTicket(f domain.SessionFields) (string, bool) {
 	return strings.CutPrefix(f.Key, EscalationPrefix)
 }
 
-// NeedsName reports whether action takes a chat name.
+// NeedsName reports whether action takes a unique top-level chat or room name.
 func NeedsName(action string) bool {
-	return action == ActionNew || action == ActionRename || action == ActionConvert
+	return action == ActionNew || action == ActionRoom || action == ActionRename || action == ActionConvert
+}
+
+// CheckReplyMode validates a room's reply mode ("" normalizes to ReplyAlways).
+func CheckReplyMode(mode string) (string, error) {
+	switch mode {
+	case "", ReplyAlways:
+		return ReplyAlways, nil
+	case ReplyMention:
+		return ReplyMention, nil
+	default:
+		return "", fmt.Errorf("%w: reply_mode must be %q or %q", domain.ErrInvalid, ReplyAlways, ReplyMention)
+	}
+}
+
+// ShouldTrigger reports whether a message sent to a session should wake the
+// agent. In ReplyMention rooms, the message must mention @agent, @jobshop, or
+// @<pool> (unless forceReply is true); noReply always suppresses the turn.
+func ShouldTrigger(replyMode, pool, text string, noReply, forceReply bool) bool {
+	if noReply {
+		return false
+	}
+	if forceReply {
+		return true
+	}
+	if replyMode == ReplyMention {
+		return MentionsAgent(text, pool)
+	}
+	return true
+}
+
+// MentionsAgent reports whether text contains an @agent, @jobshop, or @<pool>
+// mention on token boundaries.
+func MentionsAgent(text, pool string) bool {
+	targets := []string{"@agent", "@jobshop"}
+	if pool != "" {
+		targets = append(targets, "@"+strings.ToLower(pool))
+	}
+	lower := strings.ToLower(text)
+	for _, tok := range targets {
+		for idx := 0; idx < len(lower); {
+			pos := strings.Index(lower[idx:], tok)
+			if pos < 0 {
+				break
+			}
+			start := idx + pos
+			end := start + len(tok)
+			beforeOK := start == 0 || !isIdentChar(lower[start-1])
+			afterOK := end == len(lower) || !isIdentChar(lower[end])
+			if beforeOK && afterOK {
+				return true
+			}
+			idx = start + 1
+		}
+	}
+	return false
+}
+
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// ThreadTitle derives a short display name for a thread when the caller did
+// not give one.
+func ThreadTitle(name, fallback string) string {
+	if n, err := NormalizeName(name); err == nil {
+		return n
+	}
+	clean := strings.Join(strings.Fields(fallback), " ")
+	if clean == "" {
+		return "Thread"
+	}
+	runes := []rune(clean)
+	if len(runes) > 60 {
+		return string(runes[:59]) + "…"
+	}
+	return clean
 }
 
 // NormalizeName collapses whitespace and checks the length.
@@ -113,7 +209,7 @@ func CheckNew(p rpc.ChatManageParams) error {
 // a managed chat.
 func Target(t domain.Ticket) (domain.SessionFields, error) {
 	f, err := domain.DecodeFields[domain.SessionFields](t)
-	if err != nil || t.Kind != domain.KindSession || !Managed(f.Key) {
+	if err != nil || t.Kind != domain.KindSession || !ManagedSession(f) {
 		return f, fmt.Errorf("%w: not a managed chat", domain.ErrInvalid)
 	}
 	return f, nil

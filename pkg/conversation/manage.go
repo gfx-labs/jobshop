@@ -16,7 +16,9 @@ import (
 // for an already closed escalation. Reopen is nil for an open session.
 type ChatPlan struct {
 	Session   domain.Ticket
+	Parent    domain.Ticket
 	Name      string
+	ReplyMode string
 	ResolveID string
 	Reopen    *store.Update
 }
@@ -30,20 +32,67 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 		if err != nil {
 			return plan, err
 		}
-		list, err := s.List(ctx, store.Filter{Kind: domain.KindSession, Limit: math.MaxInt32})
-		if err != nil {
-			return plan, err
+		// Renaming a thread does not require global room-name uniqueness.
+		checkUnique := true
+		if p.Action == ActionRename && p.ID != "" {
+			if existing, err := s.Get(ctx, p.ID); err == nil {
+				if ef, err := domain.DecodeFields[domain.SessionFields](existing); err == nil && ef.ParentSession != "" {
+					checkUnique = false
+				}
+			}
 		}
-		if err := CheckNameFree(list, p.ID, name); err != nil {
-			return plan, err
+		if checkUnique {
+			list, err := s.List(ctx, store.Filter{Kind: domain.KindSession, Limit: math.MaxInt32})
+			if err != nil {
+				return plan, err
+			}
+			if err := CheckNameFree(list, p.ID, name); err != nil {
+				return plan, err
+			}
 		}
 		plan.Name = name
 	}
-	if p.Action == ActionNew {
+	switch p.Action {
+	case ActionNew:
 		if err := ValidateAttachments(p.Attachments); err != nil {
 			return plan, err
 		}
 		return plan, CheckNew(p)
+	case ActionRoom:
+		mode, err := CheckReplyMode(p.ReplyMode)
+		if err != nil {
+			return plan, err
+		}
+		plan.ReplyMode = mode
+		if p.Text != "" || len(p.Attachments) > 0 {
+			if err := ValidateAttachments(p.Attachments); err != nil {
+				return plan, err
+			}
+			if err := CheckNew(p); err != nil {
+				return plan, err
+			}
+		}
+		return plan, nil
+	case ActionThread:
+		if p.ParentSession == "" {
+			return plan, fmt.Errorf("%w: parent_session is required", domain.ErrInvalid)
+		}
+		parent, err := s.Get(ctx, p.ParentSession)
+		if err != nil {
+			return plan, err
+		}
+		if _, err := Target(parent); err != nil {
+			return plan, err
+		}
+		if err := ValidateAttachments(p.Attachments); err != nil {
+			return plan, err
+		}
+		if err := CheckNew(p); err != nil {
+			return plan, err
+		}
+		plan.Parent = parent
+		plan.Name = ThreadTitle(p.Name, p.Text)
+		return plan, nil
 	}
 	t, err := s.Get(ctx, p.ID)
 	if err != nil {
@@ -56,6 +105,13 @@ func PlanChat(ctx context.Context, s ChatSource, cfg *config.Config, p rpc.ChatM
 	plan.Session = t
 	switch p.Action {
 	case ActionRename, ActionArchive:
+		return plan, nil
+	case ActionMode:
+		mode, err := CheckReplyMode(p.ReplyMode)
+		if err != nil {
+			return plan, err
+		}
+		plan.ReplyMode = mode
 		return plan, nil
 	case ActionConvert:
 		return plan, CheckConvert(t, f)

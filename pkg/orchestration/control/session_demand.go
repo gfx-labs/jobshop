@@ -316,7 +316,7 @@ func (r *runner) suspended() bool {
 				if _, ended := r.parkEnd(r.ctx, f); ended {
 					return true
 				}
-			} else if len(r.c.inbox(r.ctx, r.id, r.pool, false)) > 0 {
+			} else if hasTriggeringMessage(r.c.inbox(r.ctx, r.id, r.pool, false)) {
 				if err := r.c.updateSessionFields(r.ctx, r.id, func(f *domain.SessionFields) { f.Suspended = false }); err == nil {
 					return true
 				}

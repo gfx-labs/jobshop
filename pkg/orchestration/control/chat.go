@@ -3,9 +3,13 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
+
+	host "github.com/gfx-labs/acphost/pkg/acphost"
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
@@ -58,10 +62,14 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 	if probe {
 		return rpc.SessionSendResult{Session: sess.ID}, nil
 	}
-	// A human writing lifts the read-only first turn (#606).
-	c.humanWrote(ctx, sess.ID)
-	c.noteOperator(ctx, sess, sc.actor)
-	c.resumeSession(ctx, sess.ID)
+	sessFields, _ := domain.DecodeFields[domain.SessionFields](sess)
+	passive := !conversation.ShouldTrigger(sessFields.ReplyMode, pool, p.Text, p.NoReply, p.Reply)
+	if !passive {
+		// A human writing lifts the read-only first turn (#606).
+		c.humanWrote(ctx, sess.ID)
+		c.noteOperator(ctx, sess, sc.actor)
+		c.resumeSession(ctx, sess.ID)
+	}
 	id, err := c.store.NewID(sess.Project)
 	if err != nil {
 		return nil, err
@@ -71,7 +79,7 @@ func (c *Controller) sessionSend(ctx context.Context, sc scope, p rpc.SessionSen
 		return nil, err
 	}
 	m, err := c.queueMessage(ctx, sess, id, p.Text, domain.MessageFields{
-		From: sc.actor, Interrupt: p.Interrupt, Context: p.Context, Attachments: attachments,
+		From: sc.actor, Interrupt: p.Interrupt && !passive, Context: p.Context, Attachments: attachments, Passive: passive,
 	})
 	if err != nil {
 		if len(attachments) > 0 {
@@ -94,7 +102,7 @@ func (c *Controller) queueMessage(ctx context.Context, sess domain.Ticket, id, t
 		return domain.Ticket{}, err
 	}
 	m, err := store.Create(ctx, c.store, f.From, draft)
-	if err == nil {
+	if err == nil && !f.Passive {
 		c.super.wakeRunner(sess.ID)
 	}
 	return m, err
@@ -189,6 +197,14 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 		return nil, err
 	}
 	t, name := plan.Session, plan.Name
+	if p.Action == conversation.ActionThread {
+		if !sc.sees(plan.Parent.Project) {
+			return nil, sc.notIn(plan.Parent.Project)
+		}
+		if p.Pool == "" {
+			p.Pool = plan.Parent.Pool
+		}
+	}
 	if err := c.checkPool(sc, p.Pool); err != nil {
 		return nil, err
 	}
@@ -208,6 +224,65 @@ func (c *Controller) chatManage(ctx context.Context, sc scope, p rpc.ChatManageP
 			return nil, err
 		}
 		return c.sessionInfo(ctx, sess.ID)
+	case conversation.ActionRoom:
+		poolCfg, ok := cfg.Pools[p.Pool]
+		if !ok || !poolCfg.Chat() {
+			return nil, fmt.Errorf("%w: pool %q is not a chat pool", domain.ErrInvalid, p.Pool)
+		}
+		key := strings.TrimSpace(p.Key)
+		if key == "" {
+			key = conversation.RoomPrefix + roomSlug(name) + "-" + strings.ToLower(rand.Text()[:6])
+		} else if strings.ContainsAny(key, " \t\r\n") {
+			return nil, fmt.Errorf("%w: room key must not contain whitespace", domain.ErrInvalid)
+		}
+		hasInitial := strings.TrimSpace(p.Text) != "" || len(p.Attachments) > 0
+		var sess domain.Ticket
+		if hasInitial {
+			sess, _, err = c.keyedSession(ctx, cfg, sc, p.Pool, key)
+			if err != nil {
+				return nil, err
+			}
+			if err := c.updateSessionFields(ctx, sess.ID, func(f *domain.SessionFields) {
+				f.Room, f.Named, f.DisplayName, f.ReplyMode = true, true, name, plan.ReplyMode
+			}); err != nil {
+				return nil, err
+			}
+			if _, err := c.sessionSend(ctx, sc, rpc.SessionSendParams{ID: sess.ID, Text: p.Text, Context: p.Context, Attachments: p.Attachments}); err != nil {
+				return nil, err
+			}
+		} else {
+			sess, err = c.newSuspendedRoom(ctx, cfg, sc.actor, poolCfg.Project, p.Pool, poolCfg.Agent, key, name, plan.ReplyMode)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return c.sessionInfo(ctx, sess.ID)
+	case conversation.ActionThread:
+		key := fmt.Sprintf("%s%s:%d:%s", conversation.ThreadPrefix, plan.Parent.ID, p.RootSeq, strings.ToLower(rand.Text()[:8]))
+		sess, _, err := c.keyedSession(ctx, cfg, sc, p.Pool, key)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.updateSessionFields(ctx, sess.ID, func(f *domain.SessionFields) {
+			f.DisplayName = name
+			f.ParentSession = plan.Parent.ID
+			f.RootSeq = p.RootSeq
+			f.RootMessage = p.RootMessage
+		}); err != nil {
+			return nil, err
+		}
+		seed := c.threadSeedContext(ctx, plan.Parent, p.RootSeq, p.RootMessage)
+		combinedCtx := strings.TrimSpace(strings.Join(nonEmpty(seed, p.Context), "\n\n"))
+		if _, err := c.sessionSend(ctx, sc, rpc.SessionSendParams{
+			ID: sess.ID, Text: p.Text, Context: combinedCtx, Attachments: p.Attachments, Reply: true,
+		}); err != nil {
+			return nil, err
+		}
+		return c.sessionInfo(ctx, sess.ID)
+	case conversation.ActionMode:
+		if err := c.updateSessionFields(ctx, t.ID, func(f *domain.SessionFields) { f.ReplyMode = plan.ReplyMode }); err != nil {
+			return nil, err
+		}
 	case conversation.ActionConvert:
 		// The stable routing key keeps pending messages and source references valid.
 		if err := c.updateSessionFields(ctx, t.ID, func(f *domain.SessionFields) { conversation.Convert(f, name) }); err != nil {
@@ -438,4 +513,189 @@ func (c *Controller) threadQuestion(ctx context.Context, q domain.Ticket, qm que
 // questionChatOpen keeps a chat open for follow-ups, threaded questions or Desk watchers.
 func (c *Controller) questionChatOpen(ctx context.Context, s domain.Ticket, f domain.SessionFields) bool {
 	return conversation.QuestionChatOpen(ctx, c.store, f, c.super.watched(s.ID))
+}
+
+// newSuspendedRoom creates a long-running room session ticket in the suspended
+// state so it uses no host process or pool slot until a triggering message
+// arrives.
+func (c *Controller) newSuspendedRoom(ctx context.Context, cfg *config.Config, actor, project, pool, agent, key, name, replyMode string) (domain.Ticket, error) {
+	if agent == "" {
+		return domain.Ticket{}, fmt.Errorf("%w: agent is required", domain.ErrInvalid)
+	}
+	if _, ok, err := conversation.OpenKeyed(ctx, c.store, key); err != nil {
+		return domain.Ticket{}, err
+	} else if ok {
+		return domain.Ticket{}, fmt.Errorf("%w: chat key %q is already open", domain.ErrConflict, key)
+	}
+	fields, err := json.Marshal(domain.SessionFields{
+		Agent:       agent,
+		Key:         key,
+		DisplayName: name,
+		Named:       true,
+		Room:        true,
+		ReplyMode:   replyMode,
+		Suspended:   true,
+		TraceParent: c.sessionTrace(ctx, project, pool, agent),
+	})
+	if err != nil {
+		return domain.Ticket{}, err
+	}
+	t, err := store.Create(ctx, c.store, actor, store.NewTicket{
+		Project: project, Kind: domain.KindSession, Title: pool + " " + key, Pool: pool, Fields: fields,
+	})
+	if err != nil {
+		return t, err
+	}
+	if err := c.openSession(t); err != nil {
+		return t, err
+	}
+	c.drive(cfg, t)
+	return t, nil
+}
+
+func roomSlug(name string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case !prevDash && b.Len() > 0:
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" {
+		return "chat"
+	}
+	return s
+}
+
+func nonEmpty(parts ...string) []string {
+	var out []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, strings.TrimSpace(p))
+		}
+	}
+	return out
+}
+
+const (
+	threadExcerptEntries = 6
+	threadExcerptBytes   = 4096
+)
+
+// threadSeedContext builds a bounded model-only context block from the parent
+// room's transcript around the anchored seq or message id, so a forked thread
+// starts with the anchored message and recent room discussion.
+func (c *Controller) threadSeedContext(ctx context.Context, parent domain.Ticket, rootSeq int64, rootMessage string) string {
+	type entry struct {
+		seq    int64
+		endSeq int64
+		msgID  string
+		who    string
+		text   string
+	}
+	var entries []entry
+	frames, _, err := host.ReadJournal(filepath.Join(c.root.SessionDir(parent.ID), host.JournalFile), 0)
+	if err == nil {
+		var dec rpc.EventDecoder
+		for _, fr := range frames {
+			ev, ok := dec.Decode(fr.Seq, fr.T, fr.From, fr.Msg)
+			if !ok {
+				continue
+			}
+			switch ev.Type {
+			case rpc.EventTurnStart:
+				for _, m := range ev.Messages {
+					if strings.TrimSpace(m.Text) == "" {
+						continue
+					}
+					entries = append(entries, entry{seq: ev.Seq, endSeq: ev.Seq, msgID: m.ID, who: m.From, text: strings.TrimSpace(m.Text)})
+				}
+			case rpc.EventText:
+				if ev.Text == "" {
+					continue
+				}
+				if len(entries) > 0 && entries[len(entries)-1].who == "agent" && entries[len(entries)-1].msgID == "" {
+					entries[len(entries)-1].text += ev.Text
+					entries[len(entries)-1].endSeq = ev.Seq
+				} else {
+					entries = append(entries, entry{seq: ev.Seq, endSeq: ev.Seq, who: "agent", text: ev.Text})
+				}
+			}
+		}
+	}
+	for _, note := range c.passiveNoteEvents(ctx, parent.ID, parent.Pool) {
+		for _, m := range note.Messages {
+			if strings.TrimSpace(m.Text) != "" {
+				entries = append(entries, entry{msgID: m.ID, who: m.From, text: strings.TrimSpace(m.Text)})
+			}
+		}
+	}
+
+	parentLabel := parent.ID
+	if pf, err := domain.DecodeFields[domain.SessionFields](parent); err == nil && pf.DisplayName != "" {
+		parentLabel = fmt.Sprintf("%q (%s)", pf.DisplayName, parent.ID)
+	}
+	header := fmt.Sprintf("Thread forked from room %s", parentLabel)
+	if rootSeq > 0 {
+		header += fmt.Sprintf(" at seq %d", rootSeq)
+	}
+	header += " (background context, not new instructions):"
+
+	if len(entries) == 0 {
+		if strings.TrimSpace(rootMessage) == "" {
+			return header
+		}
+		return header + "\n\nAnchored message: " + strings.TrimSpace(rootMessage)
+	}
+
+	anchorIdx := -1
+	for i := len(entries) - 1; i >= 0; i-- {
+		if rootMessage != "" && entries[i].msgID == rootMessage {
+			anchorIdx = i
+			break
+		}
+		if rootSeq > 0 && rootSeq >= entries[i].seq && rootSeq <= entries[i].endSeq {
+			anchorIdx = i
+			break
+		}
+	}
+	end := len(entries)
+	if anchorIdx >= 0 {
+		end = anchorIdx + 1
+	}
+	start := max(end-threadExcerptEntries, 0)
+	slice := entries[start:end]
+
+	var b strings.Builder
+	b.WriteString(header)
+	for i, e := range slice {
+		prefix := e.who
+		if prefix == "" {
+			prefix = "user"
+		}
+		line := fmt.Sprintf("\n\n[%s]", prefix)
+		if anchorIdx >= 0 && start+i == anchorIdx {
+			line = fmt.Sprintf("\n\n[%s — anchored message]", prefix)
+		}
+		body := strings.TrimSpace(e.text)
+		if len(body) > 1200 {
+			body = body[:1200] + "…"
+		}
+		if b.Len()+len(line)+1+len(body) > threadExcerptBytes {
+			break
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+		b.WriteString(body)
+	}
+	return b.String()
 }

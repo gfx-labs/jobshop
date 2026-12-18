@@ -32,14 +32,51 @@ func (c *Controller) inbox(ctx context.Context, id, pool string, interruptOnly b
 	return conversation.Addressed(msgs, conversation.Recipients(id, pool, key), interruptOnly)
 }
 
+func hasTriggeringMessage(msgs []domain.Ticket) bool {
+	for _, m := range msgs {
+		if f, err := domain.DecodeFields[domain.MessageFields](m); err == nil && !f.Passive {
+			return true
+		}
+	}
+	return false
+}
+
+// passiveNoteEvents returns open passive (human-only) room messages addressed
+// to session id as EventNote session events so subscribers see them in real
+// time before an agent turn claims them.
+func (c *Controller) passiveNoteEvents(ctx context.Context, id, pool string) []rpc.SessionEvent {
+	waiting := c.inbox(ctx, id, pool, false)
+	var out []rpc.SessionEvent
+	for _, m := range waiting {
+		f, err := domain.DecodeFields[domain.MessageFields](m)
+		if err != nil || !f.Passive {
+			continue
+		}
+		text := strings.TrimSpace(strings.Join([]string{m.Title, m.Body}, "\n"))
+		at := m.CreatedAt
+		out = append(out, rpc.SessionEvent{
+			Session:  id,
+			Type:     rpc.EventNote,
+			Time:     &at,
+			Text:     text,
+			Messages: []rpc.PromptMessage{{ID: m.ID, From: f.From, Text: text}},
+		})
+	}
+	return out
+}
+
 // deliver takes waiting messages and sends them as one prompt. Each is
 // claimed (the first session to claim a pool message wins) and closed as
 // delivered before the prompt, so the agent never sees a message as its
 // current ticket. Delivery is at most once: a crash mid-prompt loses it.
 func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) error {
+	waiting := r.c.inbox(ctx, r.id, r.pool, false)
+	if !hasTriggeringMessage(waiting) {
+		return nil
+	}
 	var claimed []domain.Ticket
 	attachmentBytes := 0
-	for _, m := range r.c.inbox(ctx, r.id, r.pool, false) {
+	for _, m := range waiting {
 		f, _ := domain.DecodeFields[domain.MessageFields](m)
 		size := 0
 		for _, a := range f.Attachments {

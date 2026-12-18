@@ -192,11 +192,11 @@ func (c *Controller) requester(ctx context.Context, sc scope, asked string) (str
 			return "", fmt.Errorf("requested_by: %w", err)
 		}
 	}
-	if u, ok := strings.CutPrefix(sc.actor, rpc.DeskActorPrefix); ok {
-		if asked != "" && asked != u {
+	if sc.user != "" {
+		if asked != "" && asked != sc.user {
 			return "", forbidden("%s cannot start a run for %s", sc.actor, asked)
 		}
-		return u, nil
+		return sc.user, nil
 	}
 	if sc.session == "" {
 		return asked, nil

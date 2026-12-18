@@ -48,7 +48,19 @@ type SessionFields struct {
 	DisplayName string     `json:"display_name,omitempty"`
 	Named       bool       `json:"named,omitempty"`
 	Archived    *time.Time `json:"archived,omitempty"`
-	Agent       string     `json:"agent"`
+	// Room marks a long-running room channel that can exist without an initial
+	// message and anchor child threads.
+	Room bool `json:"room,omitempty"`
+	// ReplyMode controls when room messages wake the agent: "" or "always"
+	// wakes on every message unless no_reply is set; "mention" only wakes when
+	// the message mentions the agent or sets reply.
+	ReplyMode string `json:"reply_mode,omitempty"`
+	// ParentSession, RootSeq and RootMessage anchor a forked thread session to
+	// a specific message or turn in its parent room.
+	ParentSession string `json:"parent_session,omitempty"`
+	RootSeq       int64  `json:"root_seq,omitempty"`
+	RootMessage   string `json:"root_message,omitempty"`
+	Agent         string `json:"agent"`
 	// Repo is the pool repo key (owner/name) a session of a pool keyed by
 	// repo was started for (JOB-207). It claims only that repo's tickets
 	// and works in a worktree of its checkout. Empty: the pool's default
@@ -208,6 +220,10 @@ type MessageFields struct {
 	// model only (session.send context).
 	Context     string              `json:"context,omitempty"`
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
+	// Passive records a human-to-human room message without waking the agent.
+	// When a triggering message arrives later, queued passive messages are
+	// delivered ahead of it so the agent sees the preceding discussion.
+	Passive bool `json:"passive,omitempty"`
 }
 
 // MessageAttachment describes a controller-owned file delivered with a message.

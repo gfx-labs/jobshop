@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
 )
@@ -23,7 +24,9 @@ func (s *Server) chatManage(r *http.Request) (any, error) {
 		return nil, err
 	}
 	p.Context += context
-	p.Pool = s.cfg.ChatPool
+	if p.Pool == "" && p.Action != conversation.ActionThread {
+		p.Pool = s.cfg.ChatPool
+	}
 	return rpc.Call[rpc.SessionInfo](r.Context(), s.ctl, rpc.MethodChatManage, p.ChatManageParams)
 }
 

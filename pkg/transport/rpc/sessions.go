@@ -260,6 +260,10 @@ type SessionSendParams struct {
 	// Attach marks a send from `session attach --rw`; it is refused
 	// unless the session's pool sets attach: rw.
 	Attach bool `json:"attach,omitempty"`
+	// NoReply records the message in a room without waking the agent.
+	NoReply bool `json:"no_reply,omitempty"`
+	// Reply forces waking the agent even in a reply_mode=mention room.
+	Reply bool `json:"reply,omitempty"`
 }
 
 // SessionSendResult names the session and the message ticket.
@@ -298,9 +302,11 @@ const (
 	EventTurnEnd   = "turn_end"   // StopReason, or Error
 	EventState     = "state"      // Status and Resolution; Seq is 0
 	// EventReasoning is an agent thought chunk; EventUsage carries Usage
-	// (#535). Older clients ignore types they do not know.
+	// (#535). EventNote carries a passive human-only room message before an
+	// agent turn claims it (Seq is 0). Older clients ignore unknown types.
 	EventReasoning = "reasoning"
 	EventUsage     = "usage"
+	EventNote      = "note"
 )
 
 // SessionEvent is one item of a session's output, read from its journal.

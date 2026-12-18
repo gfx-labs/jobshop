@@ -292,3 +292,190 @@ prompt_rules:
 	assert.NotContains(t, aliceCtx, "RETAIL-OP")
 	assert.NotContains(t, aliceCtx, "BOB-ONLY")
 }
+
+// TestMultiIdentityMapping: external channel actors listed under
+// desk.access.identities inherit their canonical user's role, projects, tags,
+// prompt rules and run requester attribution.
+func TestMultiIdentityMapping(t *testing.T) {
+	t.Parallel()
+	root := newConfig().projects("js", "hed").defaultProject("js").pack("pack.cue").
+		fakePool("hp", "project: hed").
+		chatPool("chat", "prompt: CHAT").with(`
+desk:
+  access:
+    users: {alice@x: admin, bob@x: operator}
+    projects: {bob@x: [hed]}
+    tags: {alice@x: [retail, platform], bob@x: [hed]}
+    identities:
+      alice@x: ["discord:111", "slack:U1"]
+      bob@x: ["discord:222"]
+prompt_rules:
+  - {name: retail-admin, text: RETAIL-ADMIN, match: {chat: true, roles: [admin], tags: [retail]}}
+`).root(t)
+	testutil.WriteText(t, filepath.Join(root.Dir, packpkg.FileName), `packs: pk: {
+	path: "."
+	prefix: ""
+	workflows: hask: steps: [{id: "do", pool: "hp", title: "Do", prompt: "For {{.requested_by}}"}]
+}
+`)
+	c := startPool(t, root)
+	ctx := t.Context()
+	admin := c.Admin
+
+	var who rpc.Whoami
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "discord:111"), rpc.MethodWhoami, struct{}{}, &who))
+	assert.Equal(t, "alice@x", who.User)
+	assert.Equal(t, config.RoleAdmin, who.Role)
+	assert.Equal(t, []string{"retail", "platform"}, who.Tags)
+
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "discord:222"), rpc.MethodWhoami, struct{}{}, &who))
+	assert.Equal(t, "bob@x", who.User)
+	assert.Equal(t, config.RoleOperator, who.Role)
+	assert.Equal(t, []string{"hed"}, who.Projects)
+	assert.Equal(t, []string{"hed"}, who.Tags)
+
+	// Project limits and requester attribution apply to mapped external identities.
+	require.ErrorIs(t, admin.Call(rpc.WithActor(ctx, "discord:222"), rpc.MethodTicketCreate, rpc.CreateParams{Title: "nope", Project: "js"}, nil), rpc.ErrForbidden)
+	var run rpc.RunResult
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "discord:222"), rpc.MethodRunStart, rpc.RunStartParams{Workflow: "hask", Key: "k1"}, &run))
+	assert.Equal(t, "bob@x", domain.RequesterOf(run.Run.Meta))
+	assert.Equal(t, "For bob@x", run.Steps[0].Body)
+
+	// Prompt rules resolve mapped external identities to their canonical user's role + tags.
+	var sent rpc.SessionSendResult
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "discord:111"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		Pool: "chat", Key: "desk:ext-chat", Text: "hello from discord",
+	}, &sent))
+	ev := &events{}
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		_, _ = c.Dial(root.AdminSocket()).Subscribe(subCtx, rpc.SessionSubscribeParams{ID: sent.Session}, ev.add)
+	}()
+	c.PassEventually(func() bool {
+		return ev.has(rpc.EventText, "echo: hello from discord") && ev.has(rpc.EventTurnEnd, "end_turn")
+	},
+		"discord message delivered")
+	var turnCtx string
+	for _, e := range ev.get() {
+		if e.Type == rpc.EventTurnStart {
+			turnCtx = e.Context
+		}
+	}
+	assert.Contains(t, turnCtx, "RETAIL-ADMIN")
+}
+
+// TestRoomsThreadsAndPassiveMessages: empty mention-mode rooms stay suspended
+// while multiple humans exchange passive notes; mentioning @agent wakes the
+// room with all preceding notes; forking a thread off a reply seeds its
+// hidden context from the parent room journal.
+func TestRoomsThreadsAndPassiveMessages(t *testing.T) {
+	t.Parallel()
+	root := newConfig().chatPool("chat", "prompt: ROOM-PROMPT").with(`
+desk:
+  access:
+    users: {alice@x: admin, bob@x: operator}
+    identities: {bob@x: ["discord:222"]}
+`).root(t)
+	c := startPool(t, root)
+	ctx := t.Context()
+	admin := c.Admin
+
+	// 1. Create an empty mention-mode room: starts suspended, no host process yet.
+	var room rpc.SessionInfo
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "room", Pool: "chat", Name: "Retail Ops", ReplyMode: "mention",
+	}, &room))
+	require.NotNil(t, room.Ticket)
+	rf, err := domain.DecodeFields[domain.SessionFields](*room.Ticket)
+	require.NoError(t, err)
+	assert.True(t, rf.Room)
+	assert.True(t, rf.Suspended)
+	assert.Equal(t, "mention", rf.ReplyMode)
+
+	// 2. Subscribe and exchange passive human-only messages (no @agent mention).
+	roomEv := &events{}
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		_, _ = c.Dial(root.AdminSocket()).Subscribe(subCtx, rpc.SessionSubscribeParams{ID: room.ID}, roomEv.add)
+	}()
+
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		ID: room.ID, Text: "bob should we ship v2 tonight?",
+	}, nil))
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "discord:222"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		ID: room.ID, Text: "yes after checking tests",
+	}, nil))
+
+	require.Eventually(t, func() bool {
+		return roomEv.has(rpc.EventNote, "bob should we ship v2 tonight?") &&
+			roomEv.has(rpc.EventNote, "yes after checking tests")
+	}, controltest.DialWait, 10*time.Millisecond, "passive notes stream live to room subscribers")
+	assert.False(t, roomEv.has(rpc.EventTurnStart, ""), "passive room notes do not wake the agent")
+
+	// 3. Mention @agent: room wakes, claims all preceding passive notes + mention in one turn.
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		ID: room.ID, Text: "@agent summarize our plan",
+	}, nil))
+	c.PassEventually(func() bool {
+		return roomEv.has(rpc.EventText, "echo: ") && roomEv.has(rpc.EventTurnEnd, "end_turn")
+	}, "mention wakes room agent")
+
+	var replySeq int64
+	var turnMsgs []string
+	for _, e := range roomEv.get() {
+		if e.Type == rpc.EventTurnStart {
+			for _, m := range e.Messages {
+				turnMsgs = append(turnMsgs, m.From+":"+m.Text)
+			}
+		}
+		if e.Type == rpc.EventText && replySeq == 0 {
+			replySeq = e.Seq
+		}
+	}
+	assert.Equal(t, []string{
+		"desk:alice@x:bob should we ship v2 tonight?",
+		"discord:222:yes after checking tests",
+		"desk:alice@x:@agent summarize our plan",
+	}, turnMsgs, "preceding passive discussion is delivered ahead of the mention")
+	require.Greater(t, replySeq, int64(0))
+
+	// 4. Fork a thread off the agent reply seq: inherits room excerpt in hidden context.
+	var thread rpc.SessionInfo
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "discord:222"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "thread", ParentSession: room.ID, RootSeq: replySeq, Text: "drill into the test plan",
+	}, &thread))
+	tf, err := domain.DecodeFields[domain.SessionFields](*thread.Ticket)
+	require.NoError(t, err)
+	assert.Equal(t, room.ID, tf.ParentSession)
+	assert.Equal(t, replySeq, tf.RootSeq)
+
+	threadEv := &events{}
+	go func() {
+		_, _ = c.Dial(root.AdminSocket()).Subscribe(subCtx, rpc.SessionSubscribeParams{ID: thread.ID}, threadEv.add)
+	}()
+	c.PassEventually(func() bool {
+		return threadEv.has(rpc.EventText, "echo: drill into the test plan") && threadEv.has(rpc.EventTurnEnd, "end_turn")
+	}, "thread message delivered")
+	var threadCtx string
+	for _, e := range threadEv.get() {
+		if e.Type == rpc.EventTurnStart {
+			threadCtx = e.Context
+		}
+	}
+	assert.Contains(t, threadCtx, `Thread forked from room "Retail Ops"`)
+	assert.Contains(t, threadCtx, "bob should we ship v2 tonight?")
+	assert.Contains(t, threadCtx, "anchored message")
+
+	// 5. Switch room to always mode; explicit no_reply still stays passive.
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "mode", ID: room.ID, ReplyMode: "always",
+	}, nil))
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodSessionSend, rpc.SessionSendParams{
+		ID: room.ID, Text: "side note only", NoReply: true,
+	}, nil))
+	require.Eventually(t, func() bool {
+		return roomEv.has(rpc.EventNote, "side note only")
+	}, controltest.DialWait, 10*time.Millisecond)
+}

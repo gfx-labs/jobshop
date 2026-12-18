@@ -56,12 +56,15 @@ func TestNamesAreUniqueAcrossNamedChats(t *testing.T) {
 
 func TestManagedAndTargets(t *testing.T) {
 	t.Parallel()
-	for _, k := range []string{"desk:1", "escalation:js-1", "attention:run:js-1"} {
+	for _, k := range []string{"desk:1", "room:general", "thread:s1:4:ab", "escalation:js-1", "attention:run:js-1"} {
 		assert.True(t, conversation.Managed(k), k)
 	}
 	assert.False(t, conversation.Managed("matrix:room"))
 	_, err := conversation.Target(session("s", "matrix:room"))
 	require.ErrorIs(t, err, domain.ErrInvalid)
+	extRoom := session("r", "discord:chan-1", func(f *domain.SessionFields) { f.Room = true })
+	_, err = conversation.Target(extRoom)
+	require.NoError(t, err, "external gateway room is a managed session")
 	task := session("s", "desk:1")
 	task.Kind = domain.KindTask
 	_, err = conversation.Target(task)
@@ -69,6 +72,18 @@ func TestManagedAndTargets(t *testing.T) {
 	f, err := conversation.Target(session("s", "desk:1"))
 	require.NoError(t, err)
 	assert.Equal(t, "desk:1", f.Key)
+}
+
+func TestShouldTriggerAndMentions(t *testing.T) {
+	t.Parallel()
+	assert.True(t, conversation.ShouldTrigger(conversation.ReplyAlways, "chat", "hello", false, false))
+	assert.False(t, conversation.ShouldTrigger(conversation.ReplyAlways, "chat", "hello", true, false), "no_reply suppresses always room")
+	assert.False(t, conversation.ShouldTrigger(conversation.ReplyMention, "retail", "hey bob", false, false))
+	assert.False(t, conversation.ShouldTrigger(conversation.ReplyMention, "retail", "mail bob@agent.com", false, false), "email does not match @agent")
+	assert.True(t, conversation.ShouldTrigger(conversation.ReplyMention, "retail", "hey @agent check this", false, false))
+	assert.True(t, conversation.ShouldTrigger(conversation.ReplyMention, "retail", "@Retail please help", false, false))
+	assert.True(t, conversation.ShouldTrigger(conversation.ReplyMention, "retail", "plain text", false, true), "forceReply overrides mention mode")
+	assert.False(t, conversation.ShouldTrigger(conversation.ReplyMention, "retail", "@agent hi", true, true), "no_reply wins over mention")
 }
 
 func TestConvertOnlyOpenEscalationChats(t *testing.T) {
