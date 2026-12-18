@@ -57,13 +57,15 @@ func (s *Server) chatSend(r *http.Request) (any, error) {
 		return nil, fmt.Errorf("%w: text must be 1 to %d bytes", errBadRequest, maxChatText)
 	}
 	p := b.SessionSendParams
-	p.ID, p.Pool, p.Key, p.Attach = "", "", "", false
+	p.ID, p.Pool, p.Key, p.Attach, p.Gateway, p.Channel = "", "", "", false, "", ""
 	context, err := s.referenceContext(r, b.Refs)
 	if err != nil {
 		return nil, err
 	}
 	p.Context = context
 	switch {
+	case b.Gateway != "" && b.Channel != "" && b.Session == "" && b.Key == "":
+		p.Gateway, p.Channel = b.Gateway, b.Channel
 	case b.Session != "" && b.Key != "":
 		shown, err := rpc.Call[rpc.ShowResult](r.Context(), s.ctl, rpc.MethodTicketShow, rpc.IDParams{ID: b.Session})
 		if err != nil {
@@ -184,21 +186,22 @@ func (s *Server) keyPool(r *http.Request, key string) (string, error) {
 
 // ChatSession is one open or recent chat, room, or thread for GET /api/chat.
 type ChatSession struct {
-	ID            string    `json:"id"`
-	Key           string    `json:"key"`
-	Pool          string    `json:"pool,omitempty"`
-	Title         string    `json:"title,omitempty"`
-	Alive         bool      `json:"alive"`
-	State         string    `json:"state"`
-	Named         bool      `json:"named,omitempty"`
-	Room          bool      `json:"room,omitempty"`
-	ReplyMode     string    `json:"reply_mode,omitempty"`
-	Prompt        string    `json:"prompt,omitempty"`
-	ParentSession string    `json:"parent_session,omitempty"`
-	RootSeq       int64     `json:"root_seq,omitempty"`
-	RootMessage   string    `json:"root_message,omitempty"`
-	ThreadCount   int       `json:"thread_count,omitempty"`
-	Updated       time.Time `json:"updated"`
+	ID            string               `json:"id"`
+	Key           string               `json:"key"`
+	Pool          string               `json:"pool,omitempty"`
+	Title         string               `json:"title,omitempty"`
+	Alive         bool                 `json:"alive"`
+	State         string               `json:"state"`
+	Named         bool                 `json:"named,omitempty"`
+	Room          bool                 `json:"room,omitempty"`
+	ReplyMode     string               `json:"reply_mode,omitempty"`
+	Prompt        string               `json:"prompt,omitempty"`
+	ParentSession string               `json:"parent_session,omitempty"`
+	RootSeq       int64                `json:"root_seq,omitempty"`
+	RootMessage   string               `json:"root_message,omitempty"`
+	ThreadCount   int                  `json:"thread_count,omitempty"`
+	Bindings      []domain.RoomBinding `json:"bindings,omitempty"`
+	Updated       time.Time            `json:"updated"`
 }
 
 func (s *Server) chatList(r *http.Request) (any, error) {
@@ -259,9 +262,18 @@ func (s *Server) chatList(r *http.Request) (any, error) {
 			Updated:       si.Ticket.UpdatedAt,
 		})
 	}
+	var allBindings []domain.RoomBinding
+	_ = s.ctl.Call(r.Context(), rpc.MethodRoomBindingList, rpc.RoomBindingListParams{}, &allBindings)
+	bindingsBySession := map[string][]domain.RoomBinding{}
+	for _, b := range allBindings {
+		bindingsBySession[b.Session] = append(bindingsBySession[b.Session], b)
+	}
 	for i := range out {
 		if n := threadsByParent[out[i].ID]; n > 0 {
 			out[i].ThreadCount = n
+		}
+		if bs := bindingsBySession[out[i].ID]; len(bs) > 0 {
+			out[i].Bindings = bs
 		}
 	}
 	var pools []string

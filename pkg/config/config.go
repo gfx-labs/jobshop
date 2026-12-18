@@ -100,6 +100,9 @@ type Config struct {
 	Activity *Activity `yaml:"activity"`
 	// Desk configures the first-party Desk and its generic RPC endpoint.
 	Desk Desk `yaml:"desk,omitempty"`
+	// Rooms declares persistent chat rooms and their gateway bindings,
+	// reconciled into the database on controller start and reload.
+	Rooms map[string]RoomConfig `yaml:"rooms,omitempty"`
 	// Instances summarize each named CUE pack entry as loaded (#248). Not kept in
 	// the last good config.
 	Instances []pack.Instance `yaml:"-"`

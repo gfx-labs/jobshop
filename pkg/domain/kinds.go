@@ -227,6 +227,9 @@ type MessageFields struct {
 	// When a triggering message arrives later, queued passive messages are
 	// delivered ahead of it so the agent sees the preceding discussion.
 	Passive bool `json:"passive,omitempty"`
+	// Origin records the external gateway and channel that produced the message
+	// so multi-gateway rooms prevent echo loops and attribute cross-gateway posts.
+	Origin *MessageOrigin `json:"origin,omitempty"`
 }
 
 // MessageAttachment describes a controller-owned file delivered with a message.
@@ -243,6 +246,9 @@ func (f MessageFields) Validate() error {
 	}
 	if name, ok := strings.CutPrefix(f.To, "pool:"); ok && name == "" {
 		return fmt.Errorf("%w: message: empty pool name", ErrInvalid)
+	}
+	if err := f.Origin.Validate(); err != nil {
+		return fmt.Errorf("message: %w", err)
 	}
 	return nil
 }

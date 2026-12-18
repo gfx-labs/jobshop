@@ -26,18 +26,29 @@ func CheckSend(p rpc.SessionSendParams) (probe bool, err error) {
 	if err := ValidateAttachments(p.Attachments); err != nil {
 		return false, err
 	}
+	if err := p.Origin.Validate(); err != nil {
+		return false, err
+	}
 	probe = p.Attach && p.Text == "" && p.Context == "" && len(p.Attachments) == 0
+	hasBinding := p.Gateway != "" || p.Channel != ""
 	switch {
 	case !probe && strings.TrimSpace(p.Text) == "" && strings.TrimSpace(p.Context) == "" && len(p.Attachments) == 0:
 		return false, fmt.Errorf("%w: text is required", domain.ErrInvalid)
-	case p.ID != "" && (p.Pool != "" || p.Key != ""):
-		return false, fmt.Errorf("%w: give id or pool and key, not both", domain.ErrInvalid)
+	case p.ID != "" && (p.Pool != "" || p.Key != "" || hasBinding):
+		return false, fmt.Errorf("%w: give id, binding (gateway+channel), or pool and key", domain.ErrInvalid)
+	case hasBinding && (p.Pool != "" || p.Key != ""):
+		return false, fmt.Errorf("%w: give binding (gateway+channel) or pool and key, not both", domain.ErrInvalid)
 	case p.ID != "":
 		return probe, nil
 	case p.Attach:
 		return false, fmt.Errorf("%w: rw attach needs a session id", domain.ErrInvalid)
+	case hasBinding:
+		if p.Gateway == "" || p.Channel == "" {
+			return false, fmt.Errorf("%w: both gateway and channel are required", domain.ErrInvalid)
+		}
+		return false, nil
 	case p.Pool == "" || p.Key == "":
-		return false, fmt.Errorf("%w: give a session id, or pool and key", domain.ErrInvalid)
+		return false, fmt.Errorf("%w: give a session id, gateway and channel, or pool and key", domain.ErrInvalid)
 	}
 	return false, nil
 }

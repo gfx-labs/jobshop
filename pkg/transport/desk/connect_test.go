@@ -79,6 +79,26 @@ func TestConnectUnaryAndAuth(t *testing.T) {
 		rpc.MethodAttention: rpc.AttentionResult{
 			Items: []rpc.AttentionItem{{Kind: rpc.AttentionQuestion, ID: "q1", Title: "Ship it?", Repo: "acme/app", Ref: "#42"}},
 		},
+		rpc.MethodRoomBindingList: []domain.RoomBinding{
+			{Gateway: "discord", Channel: "111", Session: "r1", Label: "#releases", Direction: domain.BindingBidirectional},
+			{Gateway: "slack", Channel: "C222", Session: "r1", Label: "#releases", Direction: domain.BindingOutbound},
+		},
+		rpc.MethodRoomBindingPut: domain.RoomBinding{
+			Gateway: "teams", Channel: "T333", Session: "r1", Label: "Releases", Direction: domain.BindingBidirectional,
+		},
+		rpc.MethodRoomBindingDelete: rpc.DeleteResult{Removed: true},
+		rpc.MethodGatewayPut: domain.GatewayRecord{
+			Name: "discord", Kind: "discord", Label: "GFX Discord", Enabled: true, Status: "connected",
+		},
+		rpc.MethodGatewayList: []domain.GatewayRecord{
+			{Name: "discord", Kind: "discord", Label: "GFX Discord", Enabled: true, Status: "connected"},
+		},
+		rpc.MethodGatewayStateSet: domain.GatewayState{
+			Gateway: "discord", Scope: "channel:111", Session: "r1", Channel: "111", LastSeq: 15, Revision: 2,
+		},
+		rpc.MethodGatewayStateGet: domain.GatewayState{
+			Gateway: "discord", Scope: "channel:111", Session: "r1", Channel: "111", LastSeq: 15, Revision: 2,
+		},
 	}}
 
 	srv := httptest.NewServer(New(Config{
@@ -121,13 +141,56 @@ func TestConnectUnaryAndAuth(t *testing.T) {
 			assert.Equal(t, "Releases", chats.Msg.Sessions[0].Title)
 			assert.True(t, chats.Msg.Sessions[0].Room)
 			assert.Equal(t, "Summarize releases.", chats.Msg.Sessions[0].Prompt)
+			require.Len(t, chats.Msg.Sessions[0].Bindings, 2)
+			assert.Equal(t, "discord", chats.Msg.Sessions[0].Bindings[0].Gateway)
+			assert.Equal(t, "slack", chats.Msg.Sessions[0].Bindings[1].Gateway)
 
 			sent, err := cli.SendChat(t.Context(), connect.NewRequest(&deskv1.SendChatRequest{
-				Session: "r1", Key: "room:releases-1", Text: "status update", NoReply: true,
+				Gateway: "discord", Channel: "111", Text: "status update", NoReply: true,
+				Origin: &deskv1.MessageOrigin{Gateway: "discord", Channel: "111", MessageId: "d-42", Author: "alice"},
 			}))
 			require.NoError(t, err)
 			assert.Equal(t, "r1", sent.Msg.Session)
 			assert.Equal(t, "m1", sent.Msg.MessageId)
+
+			bound, err := cli.BindRoom(t.Context(), connect.NewRequest(&deskv1.BindRoomRequest{
+				Session: "r1", Gateway: "teams", Channel: "T333", Label: "Releases",
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, "teams", bound.Msg.Binding.Gateway)
+			assert.Equal(t, "bidirectional", bound.Msg.Binding.Direction)
+
+			bindings, err := cli.ListRoomBindings(t.Context(), connect.NewRequest(&deskv1.ListRoomBindingsRequest{Session: "r1"}))
+			require.NoError(t, err)
+			require.Len(t, bindings.Msg.Bindings, 2)
+
+			unbound, err := cli.UnbindRoom(t.Context(), connect.NewRequest(&deskv1.UnbindRoomRequest{
+				Gateway: "teams", Channel: "T333", Session: "r1",
+			}))
+			require.NoError(t, err)
+			assert.True(t, unbound.Msg.Removed)
+
+			gw, err := cli.UpsertGateway(t.Context(), connect.NewRequest(&deskv1.UpsertGatewayRequest{
+				Name: "discord", Kind: "discord", Label: "GFX Discord", Status: "connected", Seen: true,
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, "connected", gw.Msg.Gateway.Status)
+
+			gws, err := cli.ListGateways(t.Context(), connect.NewRequest(&deskv1.ListGatewaysRequest{Kind: "discord"}))
+			require.NoError(t, err)
+			require.Len(t, gws.Msg.Gateways, 1)
+
+			st, err := cli.SetGatewayState(t.Context(), connect.NewRequest(&deskv1.SetGatewayStateRequest{
+				Gateway: "discord", Scope: "channel:111", Session: "r1", Channel: "111", LastSeq: 15,
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, int64(15), st.Msg.State.LastSeq)
+
+			gotSt, err := cli.GetGatewayState(t.Context(), connect.NewRequest(&deskv1.GetGatewayStateRequest{
+				Gateway: "discord", Scope: "channel:111",
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, int64(2), gotSt.Msg.State.Revision)
 
 			att, err := cli.ListAttention(t.Context(), connect.NewRequest(&deskv1.ListAttentionRequest{}))
 			require.NoError(t, err)

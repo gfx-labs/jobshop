@@ -209,6 +209,18 @@ Commands:
     Set this session's display name, a non-unique label for lists; --id renames
     another (admin or session-rename grant). An empty name restores the default.
 
+  room bind <session> <gateway> <channel> [flags]
+    Bind an external gateway channel to a chat room or thread session.
+
+  room unbind <gateway> <channel> [flags]
+    Remove a gateway channel binding from a chat room.
+
+  room bindings [flags]
+    List gateway channel bindings stored in the database.
+
+  room gateways [flags]
+    List external gateways registered in the database.
+
   run start <workflow> [flags]
     Start a workflow run: a run ticket and one step ticket per workflow step.
 
@@ -2193,6 +2205,133 @@ Flags:
                          else the root's admin socket ($JOBSHOP_SOCKET).
 
       --id=STRING        Session id. Default: the calling session.
+```
+
+## jobshop room
+
+```
+Usage: jobshop room <command> [flags]
+
+Manage multi-gateway room bindings and registered external gateways.
+
+Flags:
+  -h, --help             Show context-sensitive help.
+      --root=STRING      Jobshop root directory (holds jobshop.yaml,
+                         the database, sockets and sessions). Default:
+                         nearest ancestor of the cwd containing jobshop.yaml
+                         ($JOBSHOP_ROOT).
+      --socket=STRING    Socket to talk to. Defaults to the session CLI socket,
+                         else the root's admin socket ($JOBSHOP_SOCKET).
+
+Commands:
+  room bind <session> <gateway> <channel> [flags]
+    Bind an external gateway channel to a chat room or thread session.
+
+  room unbind <gateway> <channel> [flags]
+    Remove a gateway channel binding from a chat room.
+
+  room bindings [flags]
+    List gateway channel bindings stored in the database.
+
+  room gateways [flags]
+    List external gateways registered in the database.
+```
+
+## jobshop room bind
+
+```
+Usage: jobshop room bind <session> <gateway> <channel> [flags]
+
+Bind an external gateway channel to a chat room or thread session.
+
+Arguments:
+  <session>    Room or thread session id.
+  <gateway>    Gateway name (e.g. discord, slack, teams).
+  <channel>    External channel or thread id.
+
+Flags:
+  -h, --help               Show context-sensitive help.
+      --root=STRING        Jobshop root directory (holds jobshop.yaml,
+                           the database, sockets and sessions). Default:
+                           nearest ancestor of the cwd containing jobshop.yaml
+                           ($JOBSHOP_ROOT).
+      --socket=STRING      Socket to talk to. Defaults to the session
+                           CLI socket, else the root's admin socket
+                           ($JOBSHOP_SOCKET).
+
+      --label=STRING       Optional human label (e.g. #ops).
+      --direction="bidirectional"
+                           Message flow direction: bidirectional, inbound,
+                           or outbound.
+      --no-relay-humans    Do not relay human messages from other gateways or
+                           Desk to this channel.
+      --json               Print the binding as JSON.
+```
+
+## jobshop room unbind
+
+```
+Usage: jobshop room unbind <gateway> <channel> [flags]
+
+Remove a gateway channel binding from a chat room.
+
+Arguments:
+  <gateway>    Gateway name.
+  <channel>    External channel id.
+
+Flags:
+  -h, --help              Show context-sensitive help.
+      --root=STRING       Jobshop root directory (holds jobshop.yaml,
+                          the database, sockets and sessions). Default:
+                          nearest ancestor of the cwd containing jobshop.yaml
+                          ($JOBSHOP_ROOT).
+      --socket=STRING     Socket to talk to. Defaults to the session CLI socket,
+                          else the root's admin socket ($JOBSHOP_SOCKET).
+
+      --session=STRING    Optional session id guard; refuses if bound to another
+                          session.
+```
+
+## jobshop room bindings
+
+```
+Usage: jobshop room bindings [flags]
+
+List gateway channel bindings stored in the database.
+
+Flags:
+  -h, --help              Show context-sensitive help.
+      --root=STRING       Jobshop root directory (holds jobshop.yaml,
+                          the database, sockets and sessions). Default:
+                          nearest ancestor of the cwd containing jobshop.yaml
+                          ($JOBSHOP_ROOT).
+      --socket=STRING     Socket to talk to. Defaults to the session CLI socket,
+                          else the root's admin socket ($JOBSHOP_SOCKET).
+
+      --session=STRING    Filter by room/thread session id.
+      --gateway=STRING    Filter by gateway name.
+      --channel=STRING    Filter by external channel id.
+      --json              Print bindings as JSON.
+```
+
+## jobshop room gateways
+
+```
+Usage: jobshop room gateways [flags]
+
+List external gateways registered in the database.
+
+Flags:
+  -h, --help             Show context-sensitive help.
+      --root=STRING      Jobshop root directory (holds jobshop.yaml,
+                         the database, sockets and sessions). Default:
+                         nearest ancestor of the cwd containing jobshop.yaml
+                         ($JOBSHOP_ROOT).
+      --socket=STRING    Socket to talk to. Defaults to the session CLI socket,
+                         else the root's admin socket ($JOBSHOP_SOCKET).
+
+      --kind=STRING      Filter by gateway kind (e.g. discord, slack).
+      --json             Print gateways as JSON.
 ```
 
 ## jobshop run

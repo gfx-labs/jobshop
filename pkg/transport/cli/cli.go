@@ -96,6 +96,7 @@ type root struct {
 	Edge      edgeCmd      `cmd:"" help:"Manage dependencies between tickets."`
 	Label     labelCmd     `cmd:"" help:"Manage labels."`
 	Session   sessionCmd   `cmd:"" help:"Manage sessions."`
+	Room      roomCmd      `cmd:"" help:"Manage multi-gateway room bindings and registered external gateways."`
 	Run       runCmd       `cmd:"" help:"Start and inspect workflow runs."`
 	Batch     batchCmd     `cmd:"" help:"Start ordered groups of runs."`
 	Resource  resourceCmd  `cmd:"" help:"Provider-owned resource slots: add, remove, unhealthy, list."`

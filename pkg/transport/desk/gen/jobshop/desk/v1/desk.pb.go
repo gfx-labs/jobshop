@@ -511,6 +511,7 @@ type ChatSession struct {
 	RootMessage   string                 `protobuf:"bytes,13,opt,name=root_message,json=rootMessage,proto3" json:"root_message,omitempty"`
 	ThreadCount   int32                  `protobuf:"varint,14,opt,name=thread_count,json=threadCount,proto3" json:"thread_count,omitempty"`
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	Bindings      []*RoomBinding         `protobuf:"bytes,16,rep,name=bindings,proto3" json:"bindings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -650,6 +651,13 @@ func (x *ChatSession) GetUpdatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *ChatSession) GetBindings() []*RoomBinding {
+	if x != nil {
+		return x.Bindings
+	}
+	return nil
+}
+
 type ListChatsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DefaultPool   string                 `protobuf:"bytes,1,opt,name=default_pool,json=defaultPool,proto3" json:"default_pool,omitempty"`
@@ -780,6 +788,9 @@ type SendChatRequest struct {
 	Reply         bool                   `protobuf:"varint,6,opt,name=reply,proto3" json:"reply,omitempty"`
 	Refs          []string               `protobuf:"bytes,7,rep,name=refs,proto3" json:"refs,omitempty"`
 	Attachments   []*Attachment          `protobuf:"bytes,8,rep,name=attachments,proto3" json:"attachments,omitempty"`
+	Gateway       string                 `protobuf:"bytes,9,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,10,opt,name=channel,proto3" json:"channel,omitempty"`
+	Origin        *MessageOrigin         `protobuf:"bytes,11,opt,name=origin,proto3" json:"origin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -866,6 +877,27 @@ func (x *SendChatRequest) GetRefs() []string {
 func (x *SendChatRequest) GetAttachments() []*Attachment {
 	if x != nil {
 		return x.Attachments
+	}
+	return nil
+}
+
+func (x *SendChatRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *SendChatRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *SendChatRequest) GetOrigin() *MessageOrigin {
+	if x != nil {
+		return x.Origin
 	}
 	return nil
 }
@@ -1042,6 +1074,8 @@ type ManageChatRequest struct {
 	RootMessage   string                 `protobuf:"bytes,12,opt,name=root_message,json=rootMessage,proto3" json:"root_message,omitempty"`
 	Refs          []string               `protobuf:"bytes,13,rep,name=refs,proto3" json:"refs,omitempty"`
 	Attachments   []*Attachment          `protobuf:"bytes,14,rep,name=attachments,proto3" json:"attachments,omitempty"`
+	Binding       *RoomBindingInput      `protobuf:"bytes,15,opt,name=binding,proto3" json:"binding,omitempty"`
+	Bindings      []*RoomBindingInput    `protobuf:"bytes,16,rep,name=bindings,proto3" json:"bindings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1174,6 +1208,20 @@ func (x *ManageChatRequest) GetAttachments() []*Attachment {
 	return nil
 }
 
+func (x *ManageChatRequest) GetBinding() *RoomBindingInput {
+	if x != nil {
+		return x.Binding
+	}
+	return nil
+}
+
+func (x *ManageChatRequest) GetBindings() []*RoomBindingInput {
+	if x != nil {
+		return x.Bindings
+	}
+	return nil
+}
+
 type ManageChatResponse struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Session         *ChatSession           `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
@@ -1231,6 +1279,8 @@ type PromptMessage struct {
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	From          string                 `protobuf:"bytes,2,opt,name=from,proto3" json:"from,omitempty"`
 	Text          string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	Origin        *MessageOrigin         `protobuf:"bytes,4,opt,name=origin,proto3" json:"origin,omitempty"`
+	Passive       bool                   `protobuf:"varint,5,opt,name=passive,proto3" json:"passive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1284,6 +1334,20 @@ func (x *PromptMessage) GetText() string {
 		return x.Text
 	}
 	return ""
+}
+
+func (x *PromptMessage) GetOrigin() *MessageOrigin {
+	if x != nil {
+		return x.Origin
+	}
+	return nil
+}
+
+func (x *PromptMessage) GetPassive() bool {
+	if x != nil {
+		return x.Passive
+	}
+	return false
 }
 
 type SessionImage struct {
@@ -1867,6 +1931,8 @@ type StreamSessionRequest struct {
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	SinceSeq      int64                  `protobuf:"varint,2,opt,name=since_seq,json=sinceSeq,proto3" json:"since_seq,omitempty"`
 	Tail          int64                  `protobuf:"varint,3,opt,name=tail,proto3" json:"tail,omitempty"`
+	Gateway       string                 `protobuf:"bytes,4,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,5,opt,name=channel,proto3" json:"channel,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1920,6 +1986,20 @@ func (x *StreamSessionRequest) GetTail() int64 {
 		return x.Tail
 	}
 	return 0
+}
+
+func (x *StreamSessionRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *StreamSessionRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
 }
 
 type StreamSessionEnd struct {
@@ -4008,6 +4088,1626 @@ func (x *CallAdminMethodResponse) GetResultJson() []byte {
 	return nil
 }
 
+type MessageOrigin struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
+	MessageId     string                 `protobuf:"bytes,3,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	Author        string                 `protobuf:"bytes,4,opt,name=author,proto3" json:"author,omitempty"`
+	AuthorId      string                 `protobuf:"bytes,5,opt,name=author_id,json=authorId,proto3" json:"author_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MessageOrigin) Reset() {
+	*x = MessageOrigin{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MessageOrigin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MessageOrigin) ProtoMessage() {}
+
+func (x *MessageOrigin) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MessageOrigin.ProtoReflect.Descriptor instead.
+func (*MessageOrigin) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *MessageOrigin) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *MessageOrigin) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *MessageOrigin) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *MessageOrigin) GetAuthor() string {
+	if x != nil {
+		return x.Author
+	}
+	return ""
+}
+
+func (x *MessageOrigin) GetAuthorId() string {
+	if x != nil {
+		return x.AuthorId
+	}
+	return ""
+}
+
+type RoomBinding struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
+	Session       string                 `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	Label         string                 `protobuf:"bytes,4,opt,name=label,proto3" json:"label,omitempty"`
+	Direction     string                 `protobuf:"bytes,5,opt,name=direction,proto3" json:"direction,omitempty"`
+	RelayHumans   bool                   `protobuf:"varint,6,opt,name=relay_humans,json=relayHumans,proto3" json:"relay_humans,omitempty"`
+	Source        string                 `protobuf:"bytes,7,opt,name=source,proto3" json:"source,omitempty"`
+	Meta          map[string]string      `protobuf:"bytes,8,rep,name=meta,proto3" json:"meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CreatedBy     string                 `protobuf:"bytes,9,opt,name=created_by,json=createdBy,proto3" json:"created_by,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoomBinding) Reset() {
+	*x = RoomBinding{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoomBinding) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoomBinding) ProtoMessage() {}
+
+func (x *RoomBinding) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoomBinding.ProtoReflect.Descriptor instead.
+func (*RoomBinding) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *RoomBinding) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetDirection() string {
+	if x != nil {
+		return x.Direction
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetRelayHumans() bool {
+	if x != nil {
+		return x.RelayHumans
+	}
+	return false
+}
+
+func (x *RoomBinding) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetMeta() map[string]string {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
+func (x *RoomBinding) GetCreatedBy() string {
+	if x != nil {
+		return x.CreatedBy
+	}
+	return ""
+}
+
+func (x *RoomBinding) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *RoomBinding) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type RoomBindingInput struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
+	Label         string                 `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	Direction     string                 `protobuf:"bytes,4,opt,name=direction,proto3" json:"direction,omitempty"`
+	RelayHumans   *bool                  `protobuf:"varint,5,opt,name=relay_humans,json=relayHumans,proto3,oneof" json:"relay_humans,omitempty"`
+	Meta          map[string]string      `protobuf:"bytes,6,rep,name=meta,proto3" json:"meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoomBindingInput) Reset() {
+	*x = RoomBindingInput{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoomBindingInput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoomBindingInput) ProtoMessage() {}
+
+func (x *RoomBindingInput) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoomBindingInput.ProtoReflect.Descriptor instead.
+func (*RoomBindingInput) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *RoomBindingInput) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *RoomBindingInput) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *RoomBindingInput) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *RoomBindingInput) GetDirection() string {
+	if x != nil {
+		return x.Direction
+	}
+	return ""
+}
+
+func (x *RoomBindingInput) GetRelayHumans() bool {
+	if x != nil && x.RelayHumans != nil {
+		return *x.RelayHumans
+	}
+	return false
+}
+
+func (x *RoomBindingInput) GetMeta() map[string]string {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
+type ListRoomBindingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       string                 `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Gateway       string                 `protobuf:"bytes,2,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,3,opt,name=channel,proto3" json:"channel,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRoomBindingsRequest) Reset() {
+	*x = ListRoomBindingsRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRoomBindingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRoomBindingsRequest) ProtoMessage() {}
+
+func (x *ListRoomBindingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRoomBindingsRequest.ProtoReflect.Descriptor instead.
+func (*ListRoomBindingsRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *ListRoomBindingsRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *ListRoomBindingsRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *ListRoomBindingsRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+type ListRoomBindingsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bindings      []*RoomBinding         `protobuf:"bytes,1,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRoomBindingsResponse) Reset() {
+	*x = ListRoomBindingsResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRoomBindingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRoomBindingsResponse) ProtoMessage() {}
+
+func (x *ListRoomBindingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRoomBindingsResponse.ProtoReflect.Descriptor instead.
+func (*ListRoomBindingsResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *ListRoomBindingsResponse) GetBindings() []*RoomBinding {
+	if x != nil {
+		return x.Bindings
+	}
+	return nil
+}
+
+type BindRoomRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       string                 `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Gateway       string                 `protobuf:"bytes,2,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,3,opt,name=channel,proto3" json:"channel,omitempty"`
+	Label         string                 `protobuf:"bytes,4,opt,name=label,proto3" json:"label,omitempty"`
+	Direction     string                 `protobuf:"bytes,5,opt,name=direction,proto3" json:"direction,omitempty"`
+	RelayHumans   *bool                  `protobuf:"varint,6,opt,name=relay_humans,json=relayHumans,proto3,oneof" json:"relay_humans,omitempty"`
+	Meta          map[string]string      `protobuf:"bytes,7,rep,name=meta,proto3" json:"meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BindRoomRequest) Reset() {
+	*x = BindRoomRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BindRoomRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BindRoomRequest) ProtoMessage() {}
+
+func (x *BindRoomRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BindRoomRequest.ProtoReflect.Descriptor instead.
+func (*BindRoomRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *BindRoomRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *BindRoomRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *BindRoomRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *BindRoomRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *BindRoomRequest) GetDirection() string {
+	if x != nil {
+		return x.Direction
+	}
+	return ""
+}
+
+func (x *BindRoomRequest) GetRelayHumans() bool {
+	if x != nil && x.RelayHumans != nil {
+		return *x.RelayHumans
+	}
+	return false
+}
+
+func (x *BindRoomRequest) GetMeta() map[string]string {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
+type BindRoomResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Binding       *RoomBinding           `protobuf:"bytes,1,opt,name=binding,proto3" json:"binding,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BindRoomResponse) Reset() {
+	*x = BindRoomResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BindRoomResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BindRoomResponse) ProtoMessage() {}
+
+func (x *BindRoomResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BindRoomResponse.ProtoReflect.Descriptor instead.
+func (*BindRoomResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *BindRoomResponse) GetBinding() *RoomBinding {
+	if x != nil {
+		return x.Binding
+	}
+	return nil
+}
+
+type UnbindRoomRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Channel       string                 `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
+	Session       string                 `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnbindRoomRequest) Reset() {
+	*x = UnbindRoomRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnbindRoomRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnbindRoomRequest) ProtoMessage() {}
+
+func (x *UnbindRoomRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnbindRoomRequest.ProtoReflect.Descriptor instead.
+func (*UnbindRoomRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *UnbindRoomRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *UnbindRoomRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *UnbindRoomRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+type UnbindRoomResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Removed       bool                   `protobuf:"varint,1,opt,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnbindRoomResponse) Reset() {
+	*x = UnbindRoomResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnbindRoomResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnbindRoomResponse) ProtoMessage() {}
+
+func (x *UnbindRoomResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnbindRoomResponse.ProtoReflect.Descriptor instead.
+func (*UnbindRoomResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *UnbindRoomResponse) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
+type GatewayRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Label         string                 `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	Enabled       bool                   `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	ConfigJson    []byte                 `protobuf:"bytes,5,opt,name=config_json,json=configJson,proto3" json:"config_json,omitempty"`
+	Status        string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	Error         string                 `protobuf:"bytes,7,opt,name=error,proto3" json:"error,omitempty"`
+	Source        string                 `protobuf:"bytes,8,opt,name=source,proto3" json:"source,omitempty"`
+	LastSeenAt    *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
+	UpdatedBy     string                 `protobuf:"bytes,10,opt,name=updated_by,json=updatedBy,proto3" json:"updated_by,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GatewayRecord) Reset() {
+	*x = GatewayRecord{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GatewayRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GatewayRecord) ProtoMessage() {}
+
+func (x *GatewayRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GatewayRecord.ProtoReflect.Descriptor instead.
+func (*GatewayRecord) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *GatewayRecord) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *GatewayRecord) GetConfigJson() []byte {
+	if x != nil {
+		return x.ConfigJson
+	}
+	return nil
+}
+
+func (x *GatewayRecord) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetLastSeenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastSeenAt
+	}
+	return nil
+}
+
+func (x *GatewayRecord) GetUpdatedBy() string {
+	if x != nil {
+		return x.UpdatedBy
+	}
+	return ""
+}
+
+func (x *GatewayRecord) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type ListGatewaysRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGatewaysRequest) Reset() {
+	*x = ListGatewaysRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGatewaysRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGatewaysRequest) ProtoMessage() {}
+
+func (x *ListGatewaysRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGatewaysRequest.ProtoReflect.Descriptor instead.
+func (*ListGatewaysRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{72}
+}
+
+func (x *ListGatewaysRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+type ListGatewaysResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateways      []*GatewayRecord       `protobuf:"bytes,1,rep,name=gateways,proto3" json:"gateways,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGatewaysResponse) Reset() {
+	*x = ListGatewaysResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGatewaysResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGatewaysResponse) ProtoMessage() {}
+
+func (x *ListGatewaysResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGatewaysResponse.ProtoReflect.Descriptor instead.
+func (*ListGatewaysResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *ListGatewaysResponse) GetGateways() []*GatewayRecord {
+	if x != nil {
+		return x.Gateways
+	}
+	return nil
+}
+
+type UpsertGatewayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Label         string                 `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	Enabled       *bool                  `protobuf:"varint,4,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
+	ConfigJson    []byte                 `protobuf:"bytes,5,opt,name=config_json,json=configJson,proto3" json:"config_json,omitempty"`
+	Status        string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	Error         string                 `protobuf:"bytes,7,opt,name=error,proto3" json:"error,omitempty"`
+	Seen          bool                   `protobuf:"varint,8,opt,name=seen,proto3" json:"seen,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpsertGatewayRequest) Reset() {
+	*x = UpsertGatewayRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertGatewayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertGatewayRequest) ProtoMessage() {}
+
+func (x *UpsertGatewayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertGatewayRequest.ProtoReflect.Descriptor instead.
+func (*UpsertGatewayRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *UpsertGatewayRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UpsertGatewayRequest) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *UpsertGatewayRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *UpsertGatewayRequest) GetEnabled() bool {
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
+	}
+	return false
+}
+
+func (x *UpsertGatewayRequest) GetConfigJson() []byte {
+	if x != nil {
+		return x.ConfigJson
+	}
+	return nil
+}
+
+func (x *UpsertGatewayRequest) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *UpsertGatewayRequest) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *UpsertGatewayRequest) GetSeen() bool {
+	if x != nil {
+		return x.Seen
+	}
+	return false
+}
+
+type UpsertGatewayResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       *GatewayRecord         `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpsertGatewayResponse) Reset() {
+	*x = UpsertGatewayResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpsertGatewayResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpsertGatewayResponse) ProtoMessage() {}
+
+func (x *UpsertGatewayResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpsertGatewayResponse.ProtoReflect.Descriptor instead.
+func (*UpsertGatewayResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *UpsertGatewayResponse) GetGateway() *GatewayRecord {
+	if x != nil {
+		return x.Gateway
+	}
+	return nil
+}
+
+type DeleteGatewayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteGatewayRequest) Reset() {
+	*x = DeleteGatewayRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteGatewayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteGatewayRequest) ProtoMessage() {}
+
+func (x *DeleteGatewayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteGatewayRequest.ProtoReflect.Descriptor instead.
+func (*DeleteGatewayRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{76}
+}
+
+func (x *DeleteGatewayRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type DeleteGatewayResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Removed       bool                   `protobuf:"varint,1,opt,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteGatewayResponse) Reset() {
+	*x = DeleteGatewayResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[77]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteGatewayResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteGatewayResponse) ProtoMessage() {}
+
+func (x *DeleteGatewayResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[77]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteGatewayResponse.ProtoReflect.Descriptor instead.
+func (*DeleteGatewayResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{77}
+}
+
+func (x *DeleteGatewayResponse) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
+type GatewayState struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
+	Session       string                 `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	Channel       string                 `protobuf:"bytes,4,opt,name=channel,proto3" json:"channel,omitempty"`
+	LastSeq       int64                  `protobuf:"varint,5,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
+	Cursor        string                 `protobuf:"bytes,6,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	DataJson      []byte                 `protobuf:"bytes,7,opt,name=data_json,json=dataJson,proto3" json:"data_json,omitempty"`
+	Revision      int64                  `protobuf:"varint,8,opt,name=revision,proto3" json:"revision,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GatewayState) Reset() {
+	*x = GatewayState{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[78]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GatewayState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GatewayState) ProtoMessage() {}
+
+func (x *GatewayState) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[78]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GatewayState.ProtoReflect.Descriptor instead.
+func (*GatewayState) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{78}
+}
+
+func (x *GatewayState) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *GatewayState) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *GatewayState) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *GatewayState) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *GatewayState) GetLastSeq() int64 {
+	if x != nil {
+		return x.LastSeq
+	}
+	return 0
+}
+
+func (x *GatewayState) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *GatewayState) GetDataJson() []byte {
+	if x != nil {
+		return x.DataJson
+	}
+	return nil
+}
+
+func (x *GatewayState) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *GatewayState) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+type GetGatewayStateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetGatewayStateRequest) Reset() {
+	*x = GetGatewayStateRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[79]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetGatewayStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetGatewayStateRequest) ProtoMessage() {}
+
+func (x *GetGatewayStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[79]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetGatewayStateRequest.ProtoReflect.Descriptor instead.
+func (*GetGatewayStateRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{79}
+}
+
+func (x *GetGatewayStateRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *GetGatewayStateRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+type GetGatewayStateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	State         *GatewayState          `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetGatewayStateResponse) Reset() {
+	*x = GetGatewayStateResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[80]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetGatewayStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetGatewayStateResponse) ProtoMessage() {}
+
+func (x *GetGatewayStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[80]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetGatewayStateResponse.ProtoReflect.Descriptor instead.
+func (*GetGatewayStateResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{80}
+}
+
+func (x *GetGatewayStateResponse) GetState() *GatewayState {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+type SetGatewayStateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
+	Session       string                 `protobuf:"bytes,3,opt,name=session,proto3" json:"session,omitempty"`
+	Channel       string                 `protobuf:"bytes,4,opt,name=channel,proto3" json:"channel,omitempty"`
+	LastSeq       int64                  `protobuf:"varint,5,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
+	Cursor        string                 `protobuf:"bytes,6,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	DataJson      []byte                 `protobuf:"bytes,7,opt,name=data_json,json=dataJson,proto3" json:"data_json,omitempty"`
+	IfRevision    int64                  `protobuf:"varint,8,opt,name=if_revision,json=ifRevision,proto3" json:"if_revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetGatewayStateRequest) Reset() {
+	*x = SetGatewayStateRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[81]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetGatewayStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetGatewayStateRequest) ProtoMessage() {}
+
+func (x *SetGatewayStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[81]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetGatewayStateRequest.ProtoReflect.Descriptor instead.
+func (*SetGatewayStateRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{81}
+}
+
+func (x *SetGatewayStateRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *SetGatewayStateRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *SetGatewayStateRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *SetGatewayStateRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *SetGatewayStateRequest) GetLastSeq() int64 {
+	if x != nil {
+		return x.LastSeq
+	}
+	return 0
+}
+
+func (x *SetGatewayStateRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *SetGatewayStateRequest) GetDataJson() []byte {
+	if x != nil {
+		return x.DataJson
+	}
+	return nil
+}
+
+func (x *SetGatewayStateRequest) GetIfRevision() int64 {
+	if x != nil {
+		return x.IfRevision
+	}
+	return 0
+}
+
+type SetGatewayStateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	State         *GatewayState          `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetGatewayStateResponse) Reset() {
+	*x = SetGatewayStateResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[82]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetGatewayStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetGatewayStateResponse) ProtoMessage() {}
+
+func (x *SetGatewayStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[82]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetGatewayStateResponse.ProtoReflect.Descriptor instead.
+func (*SetGatewayStateResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{82}
+}
+
+func (x *SetGatewayStateResponse) GetState() *GatewayState {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+type ListGatewayStatesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Session       string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	Channel       string                 `protobuf:"bytes,3,opt,name=channel,proto3" json:"channel,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGatewayStatesRequest) Reset() {
+	*x = ListGatewayStatesRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[83]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGatewayStatesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGatewayStatesRequest) ProtoMessage() {}
+
+func (x *ListGatewayStatesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[83]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGatewayStatesRequest.ProtoReflect.Descriptor instead.
+func (*ListGatewayStatesRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{83}
+}
+
+func (x *ListGatewayStatesRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *ListGatewayStatesRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *ListGatewayStatesRequest) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+type ListGatewayStatesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	States        []*GatewayState        `protobuf:"bytes,1,rep,name=states,proto3" json:"states,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListGatewayStatesResponse) Reset() {
+	*x = ListGatewayStatesResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[84]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListGatewayStatesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListGatewayStatesResponse) ProtoMessage() {}
+
+func (x *ListGatewayStatesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[84]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListGatewayStatesResponse.ProtoReflect.Descriptor instead.
+func (*ListGatewayStatesResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{84}
+}
+
+func (x *ListGatewayStatesResponse) GetStates() []*GatewayState {
+	if x != nil {
+		return x.States
+	}
+	return nil
+}
+
+type DeleteGatewayStateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Gateway       string                 `protobuf:"bytes,1,opt,name=gateway,proto3" json:"gateway,omitempty"`
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteGatewayStateRequest) Reset() {
+	*x = DeleteGatewayStateRequest{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[85]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteGatewayStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteGatewayStateRequest) ProtoMessage() {}
+
+func (x *DeleteGatewayStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[85]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteGatewayStateRequest.ProtoReflect.Descriptor instead.
+func (*DeleteGatewayStateRequest) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{85}
+}
+
+func (x *DeleteGatewayStateRequest) GetGateway() string {
+	if x != nil {
+		return x.Gateway
+	}
+	return ""
+}
+
+func (x *DeleteGatewayStateRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+type DeleteGatewayStateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Removed       bool                   `protobuf:"varint,1,opt,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteGatewayStateResponse) Reset() {
+	*x = DeleteGatewayStateResponse{}
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[86]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteGatewayStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteGatewayStateResponse) ProtoMessage() {}
+
+func (x *DeleteGatewayStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_jobshop_desk_v1_desk_proto_msgTypes[86]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteGatewayStateResponse.ProtoReflect.Descriptor instead.
+func (*DeleteGatewayStateResponse) Descriptor() ([]byte, []int) {
+	return file_jobshop_desk_v1_desk_proto_rawDescGZIP(), []int{86}
+}
+
+func (x *DeleteGatewayStateResponse) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
 var File_jobshop_desk_v1_desk_proto protoreflect.FileDescriptor
 
 const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
@@ -4040,7 +5740,7 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\x10SetFocusResponse\x129\n" +
 	"\n" +
 	"last_focus\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\tlastFocus\"\x12\n" +
-	"\x10ListChatsRequest\"\xa9\x03\n" +
+	"\x10ListChatsRequest\"\xe3\x03\n" +
 	"\vChatSession\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x12\n" +
@@ -4059,7 +5759,8 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\froot_message\x18\r \x01(\tR\vrootMessage\x12!\n" +
 	"\fthread_count\x18\x0e \x01(\x05R\vthreadCount\x129\n" +
 	"\n" +
-	"updated_at\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x86\x01\n" +
+	"updated_at\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x128\n" +
+	"\bbindings\x18\x10 \x03(\v2\x1c.jobshop.desk.v1.RoomBindingR\bbindings\"\x86\x01\n" +
 	"\x11ListChatsResponse\x12!\n" +
 	"\fdefault_pool\x18\x01 \x01(\tR\vdefaultPool\x12\x14\n" +
 	"\x05pools\x18\x02 \x03(\tR\x05pools\x128\n" +
@@ -4068,7 +5769,7 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"Attachment\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\tmime_type\x18\x02 \x01(\tR\bmimeType\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\fR\x04data\"\xf3\x01\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\"\xdf\x02\n" +
 	"\x0fSendChatRequest\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x12\n" +
@@ -4077,7 +5778,11 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\bno_reply\x18\x05 \x01(\bR\anoReply\x12\x14\n" +
 	"\x05reply\x18\x06 \x01(\bR\x05reply\x12\x12\n" +
 	"\x04refs\x18\a \x03(\tR\x04refs\x12=\n" +
-	"\vattachments\x18\b \x03(\v2\x1b.jobshop.desk.v1.AttachmentR\vattachments\"e\n" +
+	"\vattachments\x18\b \x03(\v2\x1b.jobshop.desk.v1.AttachmentR\vattachments\x12\x18\n" +
+	"\agateway\x18\t \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\n" +
+	" \x01(\tR\achannel\x126\n" +
+	"\x06origin\x18\v \x01(\v2\x1e.jobshop.desk.v1.MessageOriginR\x06origin\"e\n" +
 	"\x10SendChatResponse\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x1d\n" +
 	"\n" +
@@ -4087,7 +5792,7 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\tR\asession\"B\n" +
 	"\x12CancelChatResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
-	"\tcancelled\x18\x02 \x01(\bR\tcancelled\"\x92\x03\n" +
+	"\tcancelled\x18\x02 \x01(\bR\tcancelled\"\x8e\x04\n" +
 	"\x11ManageChatRequest\x12\x16\n" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x12\n" +
@@ -4104,14 +5809,18 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\broot_seq\x18\v \x01(\x03R\arootSeq\x12!\n" +
 	"\froot_message\x18\f \x01(\tR\vrootMessage\x12\x12\n" +
 	"\x04refs\x18\r \x03(\tR\x04refs\x12=\n" +
-	"\vattachments\x18\x0e \x03(\v2\x1b.jobshop.desk.v1.AttachmentR\vattachments\"x\n" +
+	"\vattachments\x18\x0e \x03(\v2\x1b.jobshop.desk.v1.AttachmentR\vattachments\x12;\n" +
+	"\abinding\x18\x0f \x01(\v2!.jobshop.desk.v1.RoomBindingInputR\abinding\x12=\n" +
+	"\bbindings\x18\x10 \x03(\v2!.jobshop.desk.v1.RoomBindingInputR\bbindings\"x\n" +
 	"\x12ManageChatResponse\x126\n" +
 	"\asession\x18\x01 \x01(\v2\x1c.jobshop.desk.v1.ChatSessionR\asession\x12*\n" +
-	"\x11session_info_json\x18\x02 \x01(\fR\x0fsessionInfoJson\"G\n" +
+	"\x11session_info_json\x18\x02 \x01(\fR\x0fsessionInfoJson\"\x99\x01\n" +
 	"\rPromptMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04from\x18\x02 \x01(\tR\x04from\x12\x12\n" +
-	"\x04text\x18\x03 \x01(\tR\x04text\"?\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\x126\n" +
+	"\x06origin\x18\x04 \x01(\v2\x1e.jobshop.desk.v1.MessageOriginR\x06origin\x12\x18\n" +
+	"\apassive\x18\x05 \x01(\bR\apassive\"?\n" +
 	"\fSessionImage\x12\x1b\n" +
 	"\tmime_type\x18\x01 \x01(\tR\bmimeType\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\tR\x04data\"\xa9\x01\n" +
@@ -4160,11 +5869,13 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\tsince_seq\x18\x02 \x01(\x03R\bsinceSeq\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\">\n" +
 	"\x19GetSessionJournalResponse\x12!\n" +
-	"\fjournal_json\x18\x01 \x01(\fR\vjournalJson\"W\n" +
+	"\fjournal_json\x18\x01 \x01(\fR\vjournalJson\"\x8b\x01\n" +
 	"\x14StreamSessionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\tsince_seq\x18\x02 \x01(\x03R\bsinceSeq\x12\x12\n" +
-	"\x04tail\x18\x03 \x01(\x03R\x04tail\"\\\n" +
+	"\x04tail\x18\x03 \x01(\x03R\x04tail\x12\x18\n" +
+	"\agateway\x18\x04 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x05 \x01(\tR\achannel\"\\\n" +
 	"\x10StreamSessionEnd\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x03R\x03seq\x12\x16\n" +
 	"\x06closed\x18\x02 \x01(\bR\x06closed\x12\x1e\n" +
@@ -4299,7 +6010,148 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"paramsJson\":\n" +
 	"\x17CallAdminMethodResponse\x12\x1f\n" +
 	"\vresult_json\x18\x01 \x01(\fR\n" +
-	"resultJson2\xa2\x12\n" +
+	"resultJson\"\x97\x01\n" +
+	"\rMessageOrigin\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x02 \x01(\tR\achannel\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x03 \x01(\tR\tmessageId\x12\x16\n" +
+	"\x06author\x18\x04 \x01(\tR\x06author\x12\x1b\n" +
+	"\tauthor_id\x18\x05 \x01(\tR\bauthorId\"\xd4\x03\n" +
+	"\vRoomBinding\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x02 \x01(\tR\achannel\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\x12\x14\n" +
+	"\x05label\x18\x04 \x01(\tR\x05label\x12\x1c\n" +
+	"\tdirection\x18\x05 \x01(\tR\tdirection\x12!\n" +
+	"\frelay_humans\x18\x06 \x01(\bR\vrelayHumans\x12\x16\n" +
+	"\x06source\x18\a \x01(\tR\x06source\x12:\n" +
+	"\x04meta\x18\b \x03(\v2&.jobshop.desk.v1.RoomBinding.MetaEntryR\x04meta\x12\x1d\n" +
+	"\n" +
+	"created_by\x18\t \x01(\tR\tcreatedBy\x129\n" +
+	"\n" +
+	"created_at\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x1a7\n" +
+	"\tMetaEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xad\x02\n" +
+	"\x10RoomBindingInput\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x02 \x01(\tR\achannel\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\x12\x1c\n" +
+	"\tdirection\x18\x04 \x01(\tR\tdirection\x12&\n" +
+	"\frelay_humans\x18\x05 \x01(\bH\x00R\vrelayHumans\x88\x01\x01\x12?\n" +
+	"\x04meta\x18\x06 \x03(\v2+.jobshop.desk.v1.RoomBindingInput.MetaEntryR\x04meta\x1a7\n" +
+	"\tMetaEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0f\n" +
+	"\r_relay_humans\"g\n" +
+	"\x17ListRoomBindingsRequest\x12\x18\n" +
+	"\asession\x18\x01 \x01(\tR\asession\x12\x18\n" +
+	"\agateway\x18\x02 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x03 \x01(\tR\achannel\"T\n" +
+	"\x18ListRoomBindingsResponse\x128\n" +
+	"\bbindings\x18\x01 \x03(\v2\x1c.jobshop.desk.v1.RoomBindingR\bbindings\"\xc5\x02\n" +
+	"\x0fBindRoomRequest\x12\x18\n" +
+	"\asession\x18\x01 \x01(\tR\asession\x12\x18\n" +
+	"\agateway\x18\x02 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x03 \x01(\tR\achannel\x12\x14\n" +
+	"\x05label\x18\x04 \x01(\tR\x05label\x12\x1c\n" +
+	"\tdirection\x18\x05 \x01(\tR\tdirection\x12&\n" +
+	"\frelay_humans\x18\x06 \x01(\bH\x00R\vrelayHumans\x88\x01\x01\x12>\n" +
+	"\x04meta\x18\a \x03(\v2*.jobshop.desk.v1.BindRoomRequest.MetaEntryR\x04meta\x1a7\n" +
+	"\tMetaEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0f\n" +
+	"\r_relay_humans\"J\n" +
+	"\x10BindRoomResponse\x126\n" +
+	"\abinding\x18\x01 \x01(\v2\x1c.jobshop.desk.v1.RoomBindingR\abinding\"a\n" +
+	"\x11UnbindRoomRequest\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x18\n" +
+	"\achannel\x18\x02 \x01(\tR\achannel\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\".\n" +
+	"\x12UnbindRoomResponse\x12\x18\n" +
+	"\aremoved\x18\x01 \x01(\bR\aremoved\"\xe6\x02\n" +
+	"\rGatewayRecord\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\x12\x18\n" +
+	"\aenabled\x18\x04 \x01(\bR\aenabled\x12\x1f\n" +
+	"\vconfig_json\x18\x05 \x01(\fR\n" +
+	"configJson\x12\x16\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\x12\x14\n" +
+	"\x05error\x18\a \x01(\tR\x05error\x12\x16\n" +
+	"\x06source\x18\b \x01(\tR\x06source\x12<\n" +
+	"\flast_seen_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"lastSeenAt\x12\x1d\n" +
+	"\n" +
+	"updated_by\x18\n" +
+	" \x01(\tR\tupdatedBy\x129\n" +
+	"\n" +
+	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\")\n" +
+	"\x13ListGatewaysRequest\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\"R\n" +
+	"\x14ListGatewaysResponse\x12:\n" +
+	"\bgateways\x18\x01 \x03(\v2\x1e.jobshop.desk.v1.GatewayRecordR\bgateways\"\xe2\x01\n" +
+	"\x14UpsertGatewayRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\x12\x1d\n" +
+	"\aenabled\x18\x04 \x01(\bH\x00R\aenabled\x88\x01\x01\x12\x1f\n" +
+	"\vconfig_json\x18\x05 \x01(\fR\n" +
+	"configJson\x12\x16\n" +
+	"\x06status\x18\x06 \x01(\tR\x06status\x12\x14\n" +
+	"\x05error\x18\a \x01(\tR\x05error\x12\x12\n" +
+	"\x04seen\x18\b \x01(\bR\x04seenB\n" +
+	"\n" +
+	"\b_enabled\"Q\n" +
+	"\x15UpsertGatewayResponse\x128\n" +
+	"\agateway\x18\x01 \x01(\v2\x1e.jobshop.desk.v1.GatewayRecordR\agateway\"*\n" +
+	"\x14DeleteGatewayRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"1\n" +
+	"\x15DeleteGatewayResponse\x12\x18\n" +
+	"\aremoved\x18\x01 \x01(\bR\aremoved\"\x99\x02\n" +
+	"\fGatewayState\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x14\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\x12\x18\n" +
+	"\achannel\x18\x04 \x01(\tR\achannel\x12\x19\n" +
+	"\blast_seq\x18\x05 \x01(\x03R\alastSeq\x12\x16\n" +
+	"\x06cursor\x18\x06 \x01(\tR\x06cursor\x12\x1b\n" +
+	"\tdata_json\x18\a \x01(\fR\bdataJson\x12\x1a\n" +
+	"\brevision\x18\b \x01(\x03R\brevision\x129\n" +
+	"\n" +
+	"updated_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"H\n" +
+	"\x16GetGatewayStateRequest\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x14\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\"N\n" +
+	"\x17GetGatewayStateResponse\x123\n" +
+	"\x05state\x18\x01 \x01(\v2\x1d.jobshop.desk.v1.GatewayStateR\x05state\"\xed\x01\n" +
+	"\x16SetGatewayStateRequest\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x14\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x18\n" +
+	"\asession\x18\x03 \x01(\tR\asession\x12\x18\n" +
+	"\achannel\x18\x04 \x01(\tR\achannel\x12\x19\n" +
+	"\blast_seq\x18\x05 \x01(\x03R\alastSeq\x12\x16\n" +
+	"\x06cursor\x18\x06 \x01(\tR\x06cursor\x12\x1b\n" +
+	"\tdata_json\x18\a \x01(\fR\bdataJson\x12\x1f\n" +
+	"\vif_revision\x18\b \x01(\x03R\n" +
+	"ifRevision\"N\n" +
+	"\x17SetGatewayStateResponse\x123\n" +
+	"\x05state\x18\x01 \x01(\v2\x1d.jobshop.desk.v1.GatewayStateR\x05state\"h\n" +
+	"\x18ListGatewayStatesRequest\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x18\n" +
+	"\asession\x18\x02 \x01(\tR\asession\x12\x18\n" +
+	"\achannel\x18\x03 \x01(\tR\achannel\"R\n" +
+	"\x19ListGatewayStatesResponse\x125\n" +
+	"\x06states\x18\x01 \x03(\v2\x1d.jobshop.desk.v1.GatewayStateR\x06states\"K\n" +
+	"\x19DeleteGatewayStateRequest\x12\x18\n" +
+	"\agateway\x18\x01 \x01(\tR\agateway\x12\x14\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\"6\n" +
+	"\x1aDeleteGatewayStateResponse\x12\x18\n" +
+	"\aremoved\x18\x01 \x01(\bR\aremoved2\xf7\x19\n" +
 	"\vDeskService\x12R\n" +
 	"\tGetWhoami\x12!.jobshop.desk.v1.GetWhoamiRequest\x1a\".jobshop.desk.v1.GetWhoamiResponse\x12U\n" +
 	"\n" +
@@ -4317,7 +6169,18 @@ const file_jobshop_desk_v1_desk_proto_rawDesc = "" +
 	"\rStreamSession\x12%.jobshop.desk.v1.StreamSessionRequest\x1a&.jobshop.desk.v1.StreamSessionResponse0\x01\x12W\n" +
 	"\n" +
 	"StreamLive\x12\".jobshop.desk.v1.StreamLiveRequest\x1a#.jobshop.desk.v1.StreamLiveResponse0\x01\x12]\n" +
-	"\fStreamEvents\x12$.jobshop.desk.v1.StreamEventsRequest\x1a%.jobshop.desk.v1.StreamEventsResponse0\x01\x12^\n" +
+	"\fStreamEvents\x12$.jobshop.desk.v1.StreamEventsRequest\x1a%.jobshop.desk.v1.StreamEventsResponse0\x01\x12g\n" +
+	"\x10ListRoomBindings\x12(.jobshop.desk.v1.ListRoomBindingsRequest\x1a).jobshop.desk.v1.ListRoomBindingsResponse\x12O\n" +
+	"\bBindRoom\x12 .jobshop.desk.v1.BindRoomRequest\x1a!.jobshop.desk.v1.BindRoomResponse\x12U\n" +
+	"\n" +
+	"UnbindRoom\x12\".jobshop.desk.v1.UnbindRoomRequest\x1a#.jobshop.desk.v1.UnbindRoomResponse\x12[\n" +
+	"\fListGateways\x12$.jobshop.desk.v1.ListGatewaysRequest\x1a%.jobshop.desk.v1.ListGatewaysResponse\x12^\n" +
+	"\rUpsertGateway\x12%.jobshop.desk.v1.UpsertGatewayRequest\x1a&.jobshop.desk.v1.UpsertGatewayResponse\x12^\n" +
+	"\rDeleteGateway\x12%.jobshop.desk.v1.DeleteGatewayRequest\x1a&.jobshop.desk.v1.DeleteGatewayResponse\x12d\n" +
+	"\x0fGetGatewayState\x12'.jobshop.desk.v1.GetGatewayStateRequest\x1a(.jobshop.desk.v1.GetGatewayStateResponse\x12d\n" +
+	"\x0fSetGatewayState\x12'.jobshop.desk.v1.SetGatewayStateRequest\x1a(.jobshop.desk.v1.SetGatewayStateResponse\x12j\n" +
+	"\x11ListGatewayStates\x12).jobshop.desk.v1.ListGatewayStatesRequest\x1a*.jobshop.desk.v1.ListGatewayStatesResponse\x12m\n" +
+	"\x12DeleteGatewayState\x12*.jobshop.desk.v1.DeleteGatewayStateRequest\x1a+.jobshop.desk.v1.DeleteGatewayStateResponse\x12^\n" +
 	"\rListAttention\x12%.jobshop.desk.v1.ListAttentionRequest\x1a&.jobshop.desk.v1.ListAttentionResponse\x12j\n" +
 	"\x11OpenAttentionChat\x12).jobshop.desk.v1.OpenAttentionChatRequest\x1a*.jobshop.desk.v1.OpenAttentionChatResponse\x12d\n" +
 	"\x0fAnswerAttention\x12'.jobshop.desk.v1.AnswerAttentionRequest\x1a(.jobshop.desk.v1.AnswerAttentionResponse\x12X\n" +
@@ -4345,151 +6208,219 @@ func file_jobshop_desk_v1_desk_proto_rawDescGZIP() []byte {
 	return file_jobshop_desk_v1_desk_proto_rawDescData
 }
 
-var file_jobshop_desk_v1_desk_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_jobshop_desk_v1_desk_proto_msgTypes = make([]protoimpl.MessageInfo, 90)
 var file_jobshop_desk_v1_desk_proto_goTypes = []any{
-	(*GetWhoamiRequest)(nil),          // 0: jobshop.desk.v1.GetWhoamiRequest
-	(*GetWhoamiResponse)(nil),         // 1: jobshop.desk.v1.GetWhoamiResponse
-	(*ListEmbedsRequest)(nil),         // 2: jobshop.desk.v1.ListEmbedsRequest
-	(*Embed)(nil),                     // 3: jobshop.desk.v1.Embed
-	(*ListEmbedsResponse)(nil),        // 4: jobshop.desk.v1.ListEmbedsResponse
-	(*GetFocusRequest)(nil),           // 5: jobshop.desk.v1.GetFocusRequest
-	(*GetFocusResponse)(nil),          // 6: jobshop.desk.v1.GetFocusResponse
-	(*SetFocusRequest)(nil),           // 7: jobshop.desk.v1.SetFocusRequest
-	(*SetFocusResponse)(nil),          // 8: jobshop.desk.v1.SetFocusResponse
-	(*ListChatsRequest)(nil),          // 9: jobshop.desk.v1.ListChatsRequest
-	(*ChatSession)(nil),               // 10: jobshop.desk.v1.ChatSession
-	(*ListChatsResponse)(nil),         // 11: jobshop.desk.v1.ListChatsResponse
-	(*Attachment)(nil),                // 12: jobshop.desk.v1.Attachment
-	(*SendChatRequest)(nil),           // 13: jobshop.desk.v1.SendChatRequest
-	(*SendChatResponse)(nil),          // 14: jobshop.desk.v1.SendChatResponse
-	(*CancelChatRequest)(nil),         // 15: jobshop.desk.v1.CancelChatRequest
-	(*CancelChatResponse)(nil),        // 16: jobshop.desk.v1.CancelChatResponse
-	(*ManageChatRequest)(nil),         // 17: jobshop.desk.v1.ManageChatRequest
-	(*ManageChatResponse)(nil),        // 18: jobshop.desk.v1.ManageChatResponse
-	(*PromptMessage)(nil),             // 19: jobshop.desk.v1.PromptMessage
-	(*SessionImage)(nil),              // 20: jobshop.desk.v1.SessionImage
-	(*ToolSummary)(nil),               // 21: jobshop.desk.v1.ToolSummary
-	(*Usage)(nil),                     // 22: jobshop.desk.v1.Usage
-	(*SessionEvent)(nil),              // 23: jobshop.desk.v1.SessionEvent
-	(*ListSessionEventsRequest)(nil),  // 24: jobshop.desk.v1.ListSessionEventsRequest
-	(*ListSessionEventsResponse)(nil), // 25: jobshop.desk.v1.ListSessionEventsResponse
-	(*GetSessionJournalRequest)(nil),  // 26: jobshop.desk.v1.GetSessionJournalRequest
-	(*GetSessionJournalResponse)(nil), // 27: jobshop.desk.v1.GetSessionJournalResponse
-	(*StreamSessionRequest)(nil),      // 28: jobshop.desk.v1.StreamSessionRequest
-	(*StreamSessionEnd)(nil),          // 29: jobshop.desk.v1.StreamSessionEnd
-	(*StreamSessionResponse)(nil),     // 30: jobshop.desk.v1.StreamSessionResponse
-	(*QuestionOption)(nil),            // 31: jobshop.desk.v1.QuestionOption
-	(*AttentionItem)(nil),             // 32: jobshop.desk.v1.AttentionItem
-	(*ListAttentionRequest)(nil),      // 33: jobshop.desk.v1.ListAttentionRequest
-	(*ListAttentionResponse)(nil),     // 34: jobshop.desk.v1.ListAttentionResponse
-	(*OpenAttentionChatRequest)(nil),  // 35: jobshop.desk.v1.OpenAttentionChatRequest
-	(*OpenAttentionChatResponse)(nil), // 36: jobshop.desk.v1.OpenAttentionChatResponse
-	(*AnswerAttentionRequest)(nil),    // 37: jobshop.desk.v1.AnswerAttentionRequest
-	(*AnswerAttentionResponse)(nil),   // 38: jobshop.desk.v1.AnswerAttentionResponse
-	(*StreamLiveRequest)(nil),         // 39: jobshop.desk.v1.StreamLiveRequest
-	(*StreamLiveResponse)(nil),        // 40: jobshop.desk.v1.StreamLiveResponse
-	(*StreamEventsRequest)(nil),       // 41: jobshop.desk.v1.StreamEventsRequest
-	(*StreamEventsResponse)(nil),      // 42: jobshop.desk.v1.StreamEventsResponse
-	(*GetOverviewRequest)(nil),        // 43: jobshop.desk.v1.GetOverviewRequest
-	(*GetOverviewResponse)(nil),       // 44: jobshop.desk.v1.GetOverviewResponse
-	(*GetTraceRequest)(nil),           // 45: jobshop.desk.v1.GetTraceRequest
-	(*GetTraceResponse)(nil),          // 46: jobshop.desk.v1.GetTraceResponse
-	(*GetSystemRequest)(nil),          // 47: jobshop.desk.v1.GetSystemRequest
-	(*GetSystemResponse)(nil),         // 48: jobshop.desk.v1.GetSystemResponse
-	(*GetImprovementsRequest)(nil),    // 49: jobshop.desk.v1.GetImprovementsRequest
-	(*GetImprovementsResponse)(nil),   // 50: jobshop.desk.v1.GetImprovementsResponse
-	(*GetPushKeyRequest)(nil),         // 51: jobshop.desk.v1.GetPushKeyRequest
-	(*GetPushKeyResponse)(nil),        // 52: jobshop.desk.v1.GetPushKeyResponse
-	(*PushKeys)(nil),                  // 53: jobshop.desk.v1.PushKeys
-	(*SubscribePushRequest)(nil),      // 54: jobshop.desk.v1.SubscribePushRequest
-	(*SubscribePushResponse)(nil),     // 55: jobshop.desk.v1.SubscribePushResponse
-	(*UnsubscribePushRequest)(nil),    // 56: jobshop.desk.v1.UnsubscribePushRequest
-	(*UnsubscribePushResponse)(nil),   // 57: jobshop.desk.v1.UnsubscribePushResponse
-	(*ListAdminMethodsRequest)(nil),   // 58: jobshop.desk.v1.ListAdminMethodsRequest
-	(*ListAdminMethodsResponse)(nil),  // 59: jobshop.desk.v1.ListAdminMethodsResponse
-	(*CallAdminMethodRequest)(nil),    // 60: jobshop.desk.v1.CallAdminMethodRequest
-	(*CallAdminMethodResponse)(nil),   // 61: jobshop.desk.v1.CallAdminMethodResponse
-	(*timestamppb.Timestamp)(nil),     // 62: google.protobuf.Timestamp
+	(*GetWhoamiRequest)(nil),           // 0: jobshop.desk.v1.GetWhoamiRequest
+	(*GetWhoamiResponse)(nil),          // 1: jobshop.desk.v1.GetWhoamiResponse
+	(*ListEmbedsRequest)(nil),          // 2: jobshop.desk.v1.ListEmbedsRequest
+	(*Embed)(nil),                      // 3: jobshop.desk.v1.Embed
+	(*ListEmbedsResponse)(nil),         // 4: jobshop.desk.v1.ListEmbedsResponse
+	(*GetFocusRequest)(nil),            // 5: jobshop.desk.v1.GetFocusRequest
+	(*GetFocusResponse)(nil),           // 6: jobshop.desk.v1.GetFocusResponse
+	(*SetFocusRequest)(nil),            // 7: jobshop.desk.v1.SetFocusRequest
+	(*SetFocusResponse)(nil),           // 8: jobshop.desk.v1.SetFocusResponse
+	(*ListChatsRequest)(nil),           // 9: jobshop.desk.v1.ListChatsRequest
+	(*ChatSession)(nil),                // 10: jobshop.desk.v1.ChatSession
+	(*ListChatsResponse)(nil),          // 11: jobshop.desk.v1.ListChatsResponse
+	(*Attachment)(nil),                 // 12: jobshop.desk.v1.Attachment
+	(*SendChatRequest)(nil),            // 13: jobshop.desk.v1.SendChatRequest
+	(*SendChatResponse)(nil),           // 14: jobshop.desk.v1.SendChatResponse
+	(*CancelChatRequest)(nil),          // 15: jobshop.desk.v1.CancelChatRequest
+	(*CancelChatResponse)(nil),         // 16: jobshop.desk.v1.CancelChatResponse
+	(*ManageChatRequest)(nil),          // 17: jobshop.desk.v1.ManageChatRequest
+	(*ManageChatResponse)(nil),         // 18: jobshop.desk.v1.ManageChatResponse
+	(*PromptMessage)(nil),              // 19: jobshop.desk.v1.PromptMessage
+	(*SessionImage)(nil),               // 20: jobshop.desk.v1.SessionImage
+	(*ToolSummary)(nil),                // 21: jobshop.desk.v1.ToolSummary
+	(*Usage)(nil),                      // 22: jobshop.desk.v1.Usage
+	(*SessionEvent)(nil),               // 23: jobshop.desk.v1.SessionEvent
+	(*ListSessionEventsRequest)(nil),   // 24: jobshop.desk.v1.ListSessionEventsRequest
+	(*ListSessionEventsResponse)(nil),  // 25: jobshop.desk.v1.ListSessionEventsResponse
+	(*GetSessionJournalRequest)(nil),   // 26: jobshop.desk.v1.GetSessionJournalRequest
+	(*GetSessionJournalResponse)(nil),  // 27: jobshop.desk.v1.GetSessionJournalResponse
+	(*StreamSessionRequest)(nil),       // 28: jobshop.desk.v1.StreamSessionRequest
+	(*StreamSessionEnd)(nil),           // 29: jobshop.desk.v1.StreamSessionEnd
+	(*StreamSessionResponse)(nil),      // 30: jobshop.desk.v1.StreamSessionResponse
+	(*QuestionOption)(nil),             // 31: jobshop.desk.v1.QuestionOption
+	(*AttentionItem)(nil),              // 32: jobshop.desk.v1.AttentionItem
+	(*ListAttentionRequest)(nil),       // 33: jobshop.desk.v1.ListAttentionRequest
+	(*ListAttentionResponse)(nil),      // 34: jobshop.desk.v1.ListAttentionResponse
+	(*OpenAttentionChatRequest)(nil),   // 35: jobshop.desk.v1.OpenAttentionChatRequest
+	(*OpenAttentionChatResponse)(nil),  // 36: jobshop.desk.v1.OpenAttentionChatResponse
+	(*AnswerAttentionRequest)(nil),     // 37: jobshop.desk.v1.AnswerAttentionRequest
+	(*AnswerAttentionResponse)(nil),    // 38: jobshop.desk.v1.AnswerAttentionResponse
+	(*StreamLiveRequest)(nil),          // 39: jobshop.desk.v1.StreamLiveRequest
+	(*StreamLiveResponse)(nil),         // 40: jobshop.desk.v1.StreamLiveResponse
+	(*StreamEventsRequest)(nil),        // 41: jobshop.desk.v1.StreamEventsRequest
+	(*StreamEventsResponse)(nil),       // 42: jobshop.desk.v1.StreamEventsResponse
+	(*GetOverviewRequest)(nil),         // 43: jobshop.desk.v1.GetOverviewRequest
+	(*GetOverviewResponse)(nil),        // 44: jobshop.desk.v1.GetOverviewResponse
+	(*GetTraceRequest)(nil),            // 45: jobshop.desk.v1.GetTraceRequest
+	(*GetTraceResponse)(nil),           // 46: jobshop.desk.v1.GetTraceResponse
+	(*GetSystemRequest)(nil),           // 47: jobshop.desk.v1.GetSystemRequest
+	(*GetSystemResponse)(nil),          // 48: jobshop.desk.v1.GetSystemResponse
+	(*GetImprovementsRequest)(nil),     // 49: jobshop.desk.v1.GetImprovementsRequest
+	(*GetImprovementsResponse)(nil),    // 50: jobshop.desk.v1.GetImprovementsResponse
+	(*GetPushKeyRequest)(nil),          // 51: jobshop.desk.v1.GetPushKeyRequest
+	(*GetPushKeyResponse)(nil),         // 52: jobshop.desk.v1.GetPushKeyResponse
+	(*PushKeys)(nil),                   // 53: jobshop.desk.v1.PushKeys
+	(*SubscribePushRequest)(nil),       // 54: jobshop.desk.v1.SubscribePushRequest
+	(*SubscribePushResponse)(nil),      // 55: jobshop.desk.v1.SubscribePushResponse
+	(*UnsubscribePushRequest)(nil),     // 56: jobshop.desk.v1.UnsubscribePushRequest
+	(*UnsubscribePushResponse)(nil),    // 57: jobshop.desk.v1.UnsubscribePushResponse
+	(*ListAdminMethodsRequest)(nil),    // 58: jobshop.desk.v1.ListAdminMethodsRequest
+	(*ListAdminMethodsResponse)(nil),   // 59: jobshop.desk.v1.ListAdminMethodsResponse
+	(*CallAdminMethodRequest)(nil),     // 60: jobshop.desk.v1.CallAdminMethodRequest
+	(*CallAdminMethodResponse)(nil),    // 61: jobshop.desk.v1.CallAdminMethodResponse
+	(*MessageOrigin)(nil),              // 62: jobshop.desk.v1.MessageOrigin
+	(*RoomBinding)(nil),                // 63: jobshop.desk.v1.RoomBinding
+	(*RoomBindingInput)(nil),           // 64: jobshop.desk.v1.RoomBindingInput
+	(*ListRoomBindingsRequest)(nil),    // 65: jobshop.desk.v1.ListRoomBindingsRequest
+	(*ListRoomBindingsResponse)(nil),   // 66: jobshop.desk.v1.ListRoomBindingsResponse
+	(*BindRoomRequest)(nil),            // 67: jobshop.desk.v1.BindRoomRequest
+	(*BindRoomResponse)(nil),           // 68: jobshop.desk.v1.BindRoomResponse
+	(*UnbindRoomRequest)(nil),          // 69: jobshop.desk.v1.UnbindRoomRequest
+	(*UnbindRoomResponse)(nil),         // 70: jobshop.desk.v1.UnbindRoomResponse
+	(*GatewayRecord)(nil),              // 71: jobshop.desk.v1.GatewayRecord
+	(*ListGatewaysRequest)(nil),        // 72: jobshop.desk.v1.ListGatewaysRequest
+	(*ListGatewaysResponse)(nil),       // 73: jobshop.desk.v1.ListGatewaysResponse
+	(*UpsertGatewayRequest)(nil),       // 74: jobshop.desk.v1.UpsertGatewayRequest
+	(*UpsertGatewayResponse)(nil),      // 75: jobshop.desk.v1.UpsertGatewayResponse
+	(*DeleteGatewayRequest)(nil),       // 76: jobshop.desk.v1.DeleteGatewayRequest
+	(*DeleteGatewayResponse)(nil),      // 77: jobshop.desk.v1.DeleteGatewayResponse
+	(*GatewayState)(nil),               // 78: jobshop.desk.v1.GatewayState
+	(*GetGatewayStateRequest)(nil),     // 79: jobshop.desk.v1.GetGatewayStateRequest
+	(*GetGatewayStateResponse)(nil),    // 80: jobshop.desk.v1.GetGatewayStateResponse
+	(*SetGatewayStateRequest)(nil),     // 81: jobshop.desk.v1.SetGatewayStateRequest
+	(*SetGatewayStateResponse)(nil),    // 82: jobshop.desk.v1.SetGatewayStateResponse
+	(*ListGatewayStatesRequest)(nil),   // 83: jobshop.desk.v1.ListGatewayStatesRequest
+	(*ListGatewayStatesResponse)(nil),  // 84: jobshop.desk.v1.ListGatewayStatesResponse
+	(*DeleteGatewayStateRequest)(nil),  // 85: jobshop.desk.v1.DeleteGatewayStateRequest
+	(*DeleteGatewayStateResponse)(nil), // 86: jobshop.desk.v1.DeleteGatewayStateResponse
+	nil,                                // 87: jobshop.desk.v1.RoomBinding.MetaEntry
+	nil,                                // 88: jobshop.desk.v1.RoomBindingInput.MetaEntry
+	nil,                                // 89: jobshop.desk.v1.BindRoomRequest.MetaEntry
+	(*timestamppb.Timestamp)(nil),      // 90: google.protobuf.Timestamp
 }
 var file_jobshop_desk_v1_desk_proto_depIdxs = []int32{
 	3,  // 0: jobshop.desk.v1.ListEmbedsResponse.embeds:type_name -> jobshop.desk.v1.Embed
-	62, // 1: jobshop.desk.v1.GetFocusResponse.last_focus:type_name -> google.protobuf.Timestamp
-	62, // 2: jobshop.desk.v1.SetFocusResponse.last_focus:type_name -> google.protobuf.Timestamp
-	62, // 3: jobshop.desk.v1.ChatSession.updated_at:type_name -> google.protobuf.Timestamp
-	10, // 4: jobshop.desk.v1.ListChatsResponse.sessions:type_name -> jobshop.desk.v1.ChatSession
-	12, // 5: jobshop.desk.v1.SendChatRequest.attachments:type_name -> jobshop.desk.v1.Attachment
-	12, // 6: jobshop.desk.v1.ManageChatRequest.attachments:type_name -> jobshop.desk.v1.Attachment
-	10, // 7: jobshop.desk.v1.ManageChatResponse.session:type_name -> jobshop.desk.v1.ChatSession
-	62, // 8: jobshop.desk.v1.SessionEvent.time:type_name -> google.protobuf.Timestamp
-	20, // 9: jobshop.desk.v1.SessionEvent.images:type_name -> jobshop.desk.v1.SessionImage
-	19, // 10: jobshop.desk.v1.SessionEvent.messages:type_name -> jobshop.desk.v1.PromptMessage
-	21, // 11: jobshop.desk.v1.SessionEvent.tool:type_name -> jobshop.desk.v1.ToolSummary
-	22, // 12: jobshop.desk.v1.SessionEvent.usage:type_name -> jobshop.desk.v1.Usage
-	23, // 13: jobshop.desk.v1.ListSessionEventsResponse.events:type_name -> jobshop.desk.v1.SessionEvent
-	23, // 14: jobshop.desk.v1.StreamSessionResponse.event:type_name -> jobshop.desk.v1.SessionEvent
-	29, // 15: jobshop.desk.v1.StreamSessionResponse.end:type_name -> jobshop.desk.v1.StreamSessionEnd
-	62, // 16: jobshop.desk.v1.AttentionItem.since:type_name -> google.protobuf.Timestamp
-	31, // 17: jobshop.desk.v1.AttentionItem.options:type_name -> jobshop.desk.v1.QuestionOption
-	32, // 18: jobshop.desk.v1.ListAttentionResponse.items:type_name -> jobshop.desk.v1.AttentionItem
-	11, // 19: jobshop.desk.v1.StreamLiveResponse.chats:type_name -> jobshop.desk.v1.ListChatsResponse
-	34, // 20: jobshop.desk.v1.StreamLiveResponse.attention:type_name -> jobshop.desk.v1.ListAttentionResponse
-	4,  // 21: jobshop.desk.v1.StreamLiveResponse.embeds:type_name -> jobshop.desk.v1.ListEmbedsResponse
-	53, // 22: jobshop.desk.v1.SubscribePushRequest.keys:type_name -> jobshop.desk.v1.PushKeys
-	0,  // 23: jobshop.desk.v1.DeskService.GetWhoami:input_type -> jobshop.desk.v1.GetWhoamiRequest
-	2,  // 24: jobshop.desk.v1.DeskService.ListEmbeds:input_type -> jobshop.desk.v1.ListEmbedsRequest
-	5,  // 25: jobshop.desk.v1.DeskService.GetFocus:input_type -> jobshop.desk.v1.GetFocusRequest
-	7,  // 26: jobshop.desk.v1.DeskService.SetFocus:input_type -> jobshop.desk.v1.SetFocusRequest
-	9,  // 27: jobshop.desk.v1.DeskService.ListChats:input_type -> jobshop.desk.v1.ListChatsRequest
-	13, // 28: jobshop.desk.v1.DeskService.SendChat:input_type -> jobshop.desk.v1.SendChatRequest
-	15, // 29: jobshop.desk.v1.DeskService.CancelChat:input_type -> jobshop.desk.v1.CancelChatRequest
-	17, // 30: jobshop.desk.v1.DeskService.ManageChat:input_type -> jobshop.desk.v1.ManageChatRequest
-	24, // 31: jobshop.desk.v1.DeskService.ListSessionEvents:input_type -> jobshop.desk.v1.ListSessionEventsRequest
-	26, // 32: jobshop.desk.v1.DeskService.GetSessionJournal:input_type -> jobshop.desk.v1.GetSessionJournalRequest
-	28, // 33: jobshop.desk.v1.DeskService.StreamSession:input_type -> jobshop.desk.v1.StreamSessionRequest
-	39, // 34: jobshop.desk.v1.DeskService.StreamLive:input_type -> jobshop.desk.v1.StreamLiveRequest
-	41, // 35: jobshop.desk.v1.DeskService.StreamEvents:input_type -> jobshop.desk.v1.StreamEventsRequest
-	33, // 36: jobshop.desk.v1.DeskService.ListAttention:input_type -> jobshop.desk.v1.ListAttentionRequest
-	35, // 37: jobshop.desk.v1.DeskService.OpenAttentionChat:input_type -> jobshop.desk.v1.OpenAttentionChatRequest
-	37, // 38: jobshop.desk.v1.DeskService.AnswerAttention:input_type -> jobshop.desk.v1.AnswerAttentionRequest
-	43, // 39: jobshop.desk.v1.DeskService.GetOverview:input_type -> jobshop.desk.v1.GetOverviewRequest
-	45, // 40: jobshop.desk.v1.DeskService.GetTrace:input_type -> jobshop.desk.v1.GetTraceRequest
-	47, // 41: jobshop.desk.v1.DeskService.GetSystem:input_type -> jobshop.desk.v1.GetSystemRequest
-	49, // 42: jobshop.desk.v1.DeskService.GetImprovements:input_type -> jobshop.desk.v1.GetImprovementsRequest
-	51, // 43: jobshop.desk.v1.DeskService.GetPushKey:input_type -> jobshop.desk.v1.GetPushKeyRequest
-	54, // 44: jobshop.desk.v1.DeskService.SubscribePush:input_type -> jobshop.desk.v1.SubscribePushRequest
-	56, // 45: jobshop.desk.v1.DeskService.UnsubscribePush:input_type -> jobshop.desk.v1.UnsubscribePushRequest
-	58, // 46: jobshop.desk.v1.DeskService.ListAdminMethods:input_type -> jobshop.desk.v1.ListAdminMethodsRequest
-	60, // 47: jobshop.desk.v1.DeskService.CallAdminMethod:input_type -> jobshop.desk.v1.CallAdminMethodRequest
-	1,  // 48: jobshop.desk.v1.DeskService.GetWhoami:output_type -> jobshop.desk.v1.GetWhoamiResponse
-	4,  // 49: jobshop.desk.v1.DeskService.ListEmbeds:output_type -> jobshop.desk.v1.ListEmbedsResponse
-	6,  // 50: jobshop.desk.v1.DeskService.GetFocus:output_type -> jobshop.desk.v1.GetFocusResponse
-	8,  // 51: jobshop.desk.v1.DeskService.SetFocus:output_type -> jobshop.desk.v1.SetFocusResponse
-	11, // 52: jobshop.desk.v1.DeskService.ListChats:output_type -> jobshop.desk.v1.ListChatsResponse
-	14, // 53: jobshop.desk.v1.DeskService.SendChat:output_type -> jobshop.desk.v1.SendChatResponse
-	16, // 54: jobshop.desk.v1.DeskService.CancelChat:output_type -> jobshop.desk.v1.CancelChatResponse
-	18, // 55: jobshop.desk.v1.DeskService.ManageChat:output_type -> jobshop.desk.v1.ManageChatResponse
-	25, // 56: jobshop.desk.v1.DeskService.ListSessionEvents:output_type -> jobshop.desk.v1.ListSessionEventsResponse
-	27, // 57: jobshop.desk.v1.DeskService.GetSessionJournal:output_type -> jobshop.desk.v1.GetSessionJournalResponse
-	30, // 58: jobshop.desk.v1.DeskService.StreamSession:output_type -> jobshop.desk.v1.StreamSessionResponse
-	40, // 59: jobshop.desk.v1.DeskService.StreamLive:output_type -> jobshop.desk.v1.StreamLiveResponse
-	42, // 60: jobshop.desk.v1.DeskService.StreamEvents:output_type -> jobshop.desk.v1.StreamEventsResponse
-	34, // 61: jobshop.desk.v1.DeskService.ListAttention:output_type -> jobshop.desk.v1.ListAttentionResponse
-	36, // 62: jobshop.desk.v1.DeskService.OpenAttentionChat:output_type -> jobshop.desk.v1.OpenAttentionChatResponse
-	38, // 63: jobshop.desk.v1.DeskService.AnswerAttention:output_type -> jobshop.desk.v1.AnswerAttentionResponse
-	44, // 64: jobshop.desk.v1.DeskService.GetOverview:output_type -> jobshop.desk.v1.GetOverviewResponse
-	46, // 65: jobshop.desk.v1.DeskService.GetTrace:output_type -> jobshop.desk.v1.GetTraceResponse
-	48, // 66: jobshop.desk.v1.DeskService.GetSystem:output_type -> jobshop.desk.v1.GetSystemResponse
-	50, // 67: jobshop.desk.v1.DeskService.GetImprovements:output_type -> jobshop.desk.v1.GetImprovementsResponse
-	52, // 68: jobshop.desk.v1.DeskService.GetPushKey:output_type -> jobshop.desk.v1.GetPushKeyResponse
-	55, // 69: jobshop.desk.v1.DeskService.SubscribePush:output_type -> jobshop.desk.v1.SubscribePushResponse
-	57, // 70: jobshop.desk.v1.DeskService.UnsubscribePush:output_type -> jobshop.desk.v1.UnsubscribePushResponse
-	59, // 71: jobshop.desk.v1.DeskService.ListAdminMethods:output_type -> jobshop.desk.v1.ListAdminMethodsResponse
-	61, // 72: jobshop.desk.v1.DeskService.CallAdminMethod:output_type -> jobshop.desk.v1.CallAdminMethodResponse
-	48, // [48:73] is the sub-list for method output_type
-	23, // [23:48] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	90, // 1: jobshop.desk.v1.GetFocusResponse.last_focus:type_name -> google.protobuf.Timestamp
+	90, // 2: jobshop.desk.v1.SetFocusResponse.last_focus:type_name -> google.protobuf.Timestamp
+	90, // 3: jobshop.desk.v1.ChatSession.updated_at:type_name -> google.protobuf.Timestamp
+	63, // 4: jobshop.desk.v1.ChatSession.bindings:type_name -> jobshop.desk.v1.RoomBinding
+	10, // 5: jobshop.desk.v1.ListChatsResponse.sessions:type_name -> jobshop.desk.v1.ChatSession
+	12, // 6: jobshop.desk.v1.SendChatRequest.attachments:type_name -> jobshop.desk.v1.Attachment
+	62, // 7: jobshop.desk.v1.SendChatRequest.origin:type_name -> jobshop.desk.v1.MessageOrigin
+	12, // 8: jobshop.desk.v1.ManageChatRequest.attachments:type_name -> jobshop.desk.v1.Attachment
+	64, // 9: jobshop.desk.v1.ManageChatRequest.binding:type_name -> jobshop.desk.v1.RoomBindingInput
+	64, // 10: jobshop.desk.v1.ManageChatRequest.bindings:type_name -> jobshop.desk.v1.RoomBindingInput
+	10, // 11: jobshop.desk.v1.ManageChatResponse.session:type_name -> jobshop.desk.v1.ChatSession
+	62, // 12: jobshop.desk.v1.PromptMessage.origin:type_name -> jobshop.desk.v1.MessageOrigin
+	90, // 13: jobshop.desk.v1.SessionEvent.time:type_name -> google.protobuf.Timestamp
+	20, // 14: jobshop.desk.v1.SessionEvent.images:type_name -> jobshop.desk.v1.SessionImage
+	19, // 15: jobshop.desk.v1.SessionEvent.messages:type_name -> jobshop.desk.v1.PromptMessage
+	21, // 16: jobshop.desk.v1.SessionEvent.tool:type_name -> jobshop.desk.v1.ToolSummary
+	22, // 17: jobshop.desk.v1.SessionEvent.usage:type_name -> jobshop.desk.v1.Usage
+	23, // 18: jobshop.desk.v1.ListSessionEventsResponse.events:type_name -> jobshop.desk.v1.SessionEvent
+	23, // 19: jobshop.desk.v1.StreamSessionResponse.event:type_name -> jobshop.desk.v1.SessionEvent
+	29, // 20: jobshop.desk.v1.StreamSessionResponse.end:type_name -> jobshop.desk.v1.StreamSessionEnd
+	90, // 21: jobshop.desk.v1.AttentionItem.since:type_name -> google.protobuf.Timestamp
+	31, // 22: jobshop.desk.v1.AttentionItem.options:type_name -> jobshop.desk.v1.QuestionOption
+	32, // 23: jobshop.desk.v1.ListAttentionResponse.items:type_name -> jobshop.desk.v1.AttentionItem
+	11, // 24: jobshop.desk.v1.StreamLiveResponse.chats:type_name -> jobshop.desk.v1.ListChatsResponse
+	34, // 25: jobshop.desk.v1.StreamLiveResponse.attention:type_name -> jobshop.desk.v1.ListAttentionResponse
+	4,  // 26: jobshop.desk.v1.StreamLiveResponse.embeds:type_name -> jobshop.desk.v1.ListEmbedsResponse
+	53, // 27: jobshop.desk.v1.SubscribePushRequest.keys:type_name -> jobshop.desk.v1.PushKeys
+	87, // 28: jobshop.desk.v1.RoomBinding.meta:type_name -> jobshop.desk.v1.RoomBinding.MetaEntry
+	90, // 29: jobshop.desk.v1.RoomBinding.created_at:type_name -> google.protobuf.Timestamp
+	90, // 30: jobshop.desk.v1.RoomBinding.updated_at:type_name -> google.protobuf.Timestamp
+	88, // 31: jobshop.desk.v1.RoomBindingInput.meta:type_name -> jobshop.desk.v1.RoomBindingInput.MetaEntry
+	63, // 32: jobshop.desk.v1.ListRoomBindingsResponse.bindings:type_name -> jobshop.desk.v1.RoomBinding
+	89, // 33: jobshop.desk.v1.BindRoomRequest.meta:type_name -> jobshop.desk.v1.BindRoomRequest.MetaEntry
+	63, // 34: jobshop.desk.v1.BindRoomResponse.binding:type_name -> jobshop.desk.v1.RoomBinding
+	90, // 35: jobshop.desk.v1.GatewayRecord.last_seen_at:type_name -> google.protobuf.Timestamp
+	90, // 36: jobshop.desk.v1.GatewayRecord.updated_at:type_name -> google.protobuf.Timestamp
+	71, // 37: jobshop.desk.v1.ListGatewaysResponse.gateways:type_name -> jobshop.desk.v1.GatewayRecord
+	71, // 38: jobshop.desk.v1.UpsertGatewayResponse.gateway:type_name -> jobshop.desk.v1.GatewayRecord
+	90, // 39: jobshop.desk.v1.GatewayState.updated_at:type_name -> google.protobuf.Timestamp
+	78, // 40: jobshop.desk.v1.GetGatewayStateResponse.state:type_name -> jobshop.desk.v1.GatewayState
+	78, // 41: jobshop.desk.v1.SetGatewayStateResponse.state:type_name -> jobshop.desk.v1.GatewayState
+	78, // 42: jobshop.desk.v1.ListGatewayStatesResponse.states:type_name -> jobshop.desk.v1.GatewayState
+	0,  // 43: jobshop.desk.v1.DeskService.GetWhoami:input_type -> jobshop.desk.v1.GetWhoamiRequest
+	2,  // 44: jobshop.desk.v1.DeskService.ListEmbeds:input_type -> jobshop.desk.v1.ListEmbedsRequest
+	5,  // 45: jobshop.desk.v1.DeskService.GetFocus:input_type -> jobshop.desk.v1.GetFocusRequest
+	7,  // 46: jobshop.desk.v1.DeskService.SetFocus:input_type -> jobshop.desk.v1.SetFocusRequest
+	9,  // 47: jobshop.desk.v1.DeskService.ListChats:input_type -> jobshop.desk.v1.ListChatsRequest
+	13, // 48: jobshop.desk.v1.DeskService.SendChat:input_type -> jobshop.desk.v1.SendChatRequest
+	15, // 49: jobshop.desk.v1.DeskService.CancelChat:input_type -> jobshop.desk.v1.CancelChatRequest
+	17, // 50: jobshop.desk.v1.DeskService.ManageChat:input_type -> jobshop.desk.v1.ManageChatRequest
+	24, // 51: jobshop.desk.v1.DeskService.ListSessionEvents:input_type -> jobshop.desk.v1.ListSessionEventsRequest
+	26, // 52: jobshop.desk.v1.DeskService.GetSessionJournal:input_type -> jobshop.desk.v1.GetSessionJournalRequest
+	28, // 53: jobshop.desk.v1.DeskService.StreamSession:input_type -> jobshop.desk.v1.StreamSessionRequest
+	39, // 54: jobshop.desk.v1.DeskService.StreamLive:input_type -> jobshop.desk.v1.StreamLiveRequest
+	41, // 55: jobshop.desk.v1.DeskService.StreamEvents:input_type -> jobshop.desk.v1.StreamEventsRequest
+	65, // 56: jobshop.desk.v1.DeskService.ListRoomBindings:input_type -> jobshop.desk.v1.ListRoomBindingsRequest
+	67, // 57: jobshop.desk.v1.DeskService.BindRoom:input_type -> jobshop.desk.v1.BindRoomRequest
+	69, // 58: jobshop.desk.v1.DeskService.UnbindRoom:input_type -> jobshop.desk.v1.UnbindRoomRequest
+	72, // 59: jobshop.desk.v1.DeskService.ListGateways:input_type -> jobshop.desk.v1.ListGatewaysRequest
+	74, // 60: jobshop.desk.v1.DeskService.UpsertGateway:input_type -> jobshop.desk.v1.UpsertGatewayRequest
+	76, // 61: jobshop.desk.v1.DeskService.DeleteGateway:input_type -> jobshop.desk.v1.DeleteGatewayRequest
+	79, // 62: jobshop.desk.v1.DeskService.GetGatewayState:input_type -> jobshop.desk.v1.GetGatewayStateRequest
+	81, // 63: jobshop.desk.v1.DeskService.SetGatewayState:input_type -> jobshop.desk.v1.SetGatewayStateRequest
+	83, // 64: jobshop.desk.v1.DeskService.ListGatewayStates:input_type -> jobshop.desk.v1.ListGatewayStatesRequest
+	85, // 65: jobshop.desk.v1.DeskService.DeleteGatewayState:input_type -> jobshop.desk.v1.DeleteGatewayStateRequest
+	33, // 66: jobshop.desk.v1.DeskService.ListAttention:input_type -> jobshop.desk.v1.ListAttentionRequest
+	35, // 67: jobshop.desk.v1.DeskService.OpenAttentionChat:input_type -> jobshop.desk.v1.OpenAttentionChatRequest
+	37, // 68: jobshop.desk.v1.DeskService.AnswerAttention:input_type -> jobshop.desk.v1.AnswerAttentionRequest
+	43, // 69: jobshop.desk.v1.DeskService.GetOverview:input_type -> jobshop.desk.v1.GetOverviewRequest
+	45, // 70: jobshop.desk.v1.DeskService.GetTrace:input_type -> jobshop.desk.v1.GetTraceRequest
+	47, // 71: jobshop.desk.v1.DeskService.GetSystem:input_type -> jobshop.desk.v1.GetSystemRequest
+	49, // 72: jobshop.desk.v1.DeskService.GetImprovements:input_type -> jobshop.desk.v1.GetImprovementsRequest
+	51, // 73: jobshop.desk.v1.DeskService.GetPushKey:input_type -> jobshop.desk.v1.GetPushKeyRequest
+	54, // 74: jobshop.desk.v1.DeskService.SubscribePush:input_type -> jobshop.desk.v1.SubscribePushRequest
+	56, // 75: jobshop.desk.v1.DeskService.UnsubscribePush:input_type -> jobshop.desk.v1.UnsubscribePushRequest
+	58, // 76: jobshop.desk.v1.DeskService.ListAdminMethods:input_type -> jobshop.desk.v1.ListAdminMethodsRequest
+	60, // 77: jobshop.desk.v1.DeskService.CallAdminMethod:input_type -> jobshop.desk.v1.CallAdminMethodRequest
+	1,  // 78: jobshop.desk.v1.DeskService.GetWhoami:output_type -> jobshop.desk.v1.GetWhoamiResponse
+	4,  // 79: jobshop.desk.v1.DeskService.ListEmbeds:output_type -> jobshop.desk.v1.ListEmbedsResponse
+	6,  // 80: jobshop.desk.v1.DeskService.GetFocus:output_type -> jobshop.desk.v1.GetFocusResponse
+	8,  // 81: jobshop.desk.v1.DeskService.SetFocus:output_type -> jobshop.desk.v1.SetFocusResponse
+	11, // 82: jobshop.desk.v1.DeskService.ListChats:output_type -> jobshop.desk.v1.ListChatsResponse
+	14, // 83: jobshop.desk.v1.DeskService.SendChat:output_type -> jobshop.desk.v1.SendChatResponse
+	16, // 84: jobshop.desk.v1.DeskService.CancelChat:output_type -> jobshop.desk.v1.CancelChatResponse
+	18, // 85: jobshop.desk.v1.DeskService.ManageChat:output_type -> jobshop.desk.v1.ManageChatResponse
+	25, // 86: jobshop.desk.v1.DeskService.ListSessionEvents:output_type -> jobshop.desk.v1.ListSessionEventsResponse
+	27, // 87: jobshop.desk.v1.DeskService.GetSessionJournal:output_type -> jobshop.desk.v1.GetSessionJournalResponse
+	30, // 88: jobshop.desk.v1.DeskService.StreamSession:output_type -> jobshop.desk.v1.StreamSessionResponse
+	40, // 89: jobshop.desk.v1.DeskService.StreamLive:output_type -> jobshop.desk.v1.StreamLiveResponse
+	42, // 90: jobshop.desk.v1.DeskService.StreamEvents:output_type -> jobshop.desk.v1.StreamEventsResponse
+	66, // 91: jobshop.desk.v1.DeskService.ListRoomBindings:output_type -> jobshop.desk.v1.ListRoomBindingsResponse
+	68, // 92: jobshop.desk.v1.DeskService.BindRoom:output_type -> jobshop.desk.v1.BindRoomResponse
+	70, // 93: jobshop.desk.v1.DeskService.UnbindRoom:output_type -> jobshop.desk.v1.UnbindRoomResponse
+	73, // 94: jobshop.desk.v1.DeskService.ListGateways:output_type -> jobshop.desk.v1.ListGatewaysResponse
+	75, // 95: jobshop.desk.v1.DeskService.UpsertGateway:output_type -> jobshop.desk.v1.UpsertGatewayResponse
+	77, // 96: jobshop.desk.v1.DeskService.DeleteGateway:output_type -> jobshop.desk.v1.DeleteGatewayResponse
+	80, // 97: jobshop.desk.v1.DeskService.GetGatewayState:output_type -> jobshop.desk.v1.GetGatewayStateResponse
+	82, // 98: jobshop.desk.v1.DeskService.SetGatewayState:output_type -> jobshop.desk.v1.SetGatewayStateResponse
+	84, // 99: jobshop.desk.v1.DeskService.ListGatewayStates:output_type -> jobshop.desk.v1.ListGatewayStatesResponse
+	86, // 100: jobshop.desk.v1.DeskService.DeleteGatewayState:output_type -> jobshop.desk.v1.DeleteGatewayStateResponse
+	34, // 101: jobshop.desk.v1.DeskService.ListAttention:output_type -> jobshop.desk.v1.ListAttentionResponse
+	36, // 102: jobshop.desk.v1.DeskService.OpenAttentionChat:output_type -> jobshop.desk.v1.OpenAttentionChatResponse
+	38, // 103: jobshop.desk.v1.DeskService.AnswerAttention:output_type -> jobshop.desk.v1.AnswerAttentionResponse
+	44, // 104: jobshop.desk.v1.DeskService.GetOverview:output_type -> jobshop.desk.v1.GetOverviewResponse
+	46, // 105: jobshop.desk.v1.DeskService.GetTrace:output_type -> jobshop.desk.v1.GetTraceResponse
+	48, // 106: jobshop.desk.v1.DeskService.GetSystem:output_type -> jobshop.desk.v1.GetSystemResponse
+	50, // 107: jobshop.desk.v1.DeskService.GetImprovements:output_type -> jobshop.desk.v1.GetImprovementsResponse
+	52, // 108: jobshop.desk.v1.DeskService.GetPushKey:output_type -> jobshop.desk.v1.GetPushKeyResponse
+	55, // 109: jobshop.desk.v1.DeskService.SubscribePush:output_type -> jobshop.desk.v1.SubscribePushResponse
+	57, // 110: jobshop.desk.v1.DeskService.UnsubscribePush:output_type -> jobshop.desk.v1.UnsubscribePushResponse
+	59, // 111: jobshop.desk.v1.DeskService.ListAdminMethods:output_type -> jobshop.desk.v1.ListAdminMethodsResponse
+	61, // 112: jobshop.desk.v1.DeskService.CallAdminMethod:output_type -> jobshop.desk.v1.CallAdminMethodResponse
+	78, // [78:113] is the sub-list for method output_type
+	43, // [43:78] is the sub-list for method input_type
+	43, // [43:43] is the sub-list for extension type_name
+	43, // [43:43] is the sub-list for extension extendee
+	0,  // [0:43] is the sub-list for field type_name
 }
 
 func init() { file_jobshop_desk_v1_desk_proto_init() }
@@ -4522,13 +6453,16 @@ func file_jobshop_desk_v1_desk_proto_init() {
 		(*StreamEventsResponse_Lagged)(nil),
 		(*StreamEventsResponse_Error)(nil),
 	}
+	file_jobshop_desk_v1_desk_proto_msgTypes[64].OneofWrappers = []any{}
+	file_jobshop_desk_v1_desk_proto_msgTypes[67].OneofWrappers = []any{}
+	file_jobshop_desk_v1_desk_proto_msgTypes[74].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jobshop_desk_v1_desk_proto_rawDesc), len(file_jobshop_desk_v1_desk_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   62,
+			NumMessages:   90,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
