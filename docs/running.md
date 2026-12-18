@@ -147,6 +147,30 @@ limit keeps receiving every project's attention titles until it is
 removed from Desk's push state file. `whoami` lists her projects. Users
 not listed see every project; an admin cannot be listed.
 
+`desk.access.tags` assigns team or group tags to users (reported in
+`whoami`), and `prompt_rules[].match` can match chat message turns by
+`senders`, `roles`, and `tags` (each a glob list; all set fields must
+match the same sender):
+
+```yaml
+desk:
+  access:
+    users: {alice@example.com: admin, bob@example.com: operator}
+    tags: {alice@example.com: [retail, platform], bob@example.com: [retail]}
+prompt_rules:
+  - name: retail-team
+    match: {chat: true, tags: [retail]}
+    text: "Use retail conventions."
+  - name: retail-operator
+    match: {chat: true, roles: [operator], tags: [retail]}
+    text: "Confirm before deploying."
+```
+
+For Desk users (`desk:<user>`), `senders` matches `<user>`. Rule commands
+also receive `senders` (`name`, `role`, `tags`) on stdin JSON. Preview
+what a chat session would send to a given person with
+`jobshop session prompt <id> --sender <user>`.
+
 A run records the person it is for as `meta.requester.user` on the run
 and its steps:
 

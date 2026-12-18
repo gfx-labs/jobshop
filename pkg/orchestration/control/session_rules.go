@@ -73,26 +73,85 @@ type ruleCommandFunc func(ctx context.Context, pool, command string, in io.Reade
 
 // ruleEvent is the JSON a rule command reads on stdin.
 type ruleEvent struct {
-	Rule    string `json:"rule"`
-	At      string `json:"at"`
-	Session string `json:"session"`
-	Key     string `json:"key,omitempty"` // the session key, e.g. improve:<slug>
-	Pool    string `json:"pool,omitempty"`
-	Agent   string `json:"agent,omitempty"`
-	Project string `json:"project,omitempty"`
-	Turn    string `json:"turn"` // ticket or message
-	Ticket  string `json:"ticket,omitempty"`
-	Run     string `json:"run,omitempty"`
-	Step    string `json:"step,omitempty"`
-	Repo    string `json:"repo,omitempty"`
+	Rule    string              `json:"rule"`
+	At      string              `json:"at"`
+	Session string              `json:"session"`
+	Key     string              `json:"key,omitempty"` // the session key, e.g. improve:<slug>
+	Pool    string              `json:"pool,omitempty"`
+	Agent   string              `json:"agent,omitempty"`
+	Project string              `json:"project,omitempty"`
+	Turn    string              `json:"turn"` // ticket or message
+	Ticket  string              `json:"ticket,omitempty"`
+	Run     string              `json:"run,omitempty"`
+	Step    string              `json:"step,omitempty"`
+	Repo    string              `json:"repo,omitempty"`
+	Senders []config.RuleSender `json:"senders,omitempty"`
 }
 
 // promptTurn says which turn a prompt is assembled for.
 type promptTurn struct {
 	session, pool, agent, project, kind string
 	ticket                              *domain.Ticket // claimed ticket, for ticket turns only
+	senders                             []string       // MessageFields.From actors, for message turns only
 	system                              bool           // first turn of this host
 	poolPrompt                          bool           // also includes before and after rules
+}
+
+// resolveSenders turns raw MessageFields.From actor strings into deduplicated
+// RuleSenders. Desk users (desk:<user>) match by <user> and inherit their
+// desk.access role and tags; the unauthenticated admin socket gets RoleAdmin;
+// other actors (controller, sessions, gateways) keep their actor name with no
+// Desk role or tags.
+func resolveSenders(cfg *config.Config, froms []string) []config.RuleSender {
+	if len(froms) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(froms))
+	out := make([]config.RuleSender, 0, len(froms))
+	for _, from := range froms {
+		if from == "" || seen[from] {
+			continue
+		}
+		seen[from] = true
+		switch {
+		case strings.HasPrefix(from, rpc.DeskActorPrefix):
+			u := strings.TrimPrefix(from, rpc.DeskActorPrefix)
+			out = append(out, config.RuleSender{
+				Name: u,
+				Role: cfg.Desk.RoleOf(u),
+				Tags: slices.Clone(cfg.Desk.TagsOf(u)),
+			})
+		case from == "admin":
+			out = append(out, config.RuleSender{Name: from, Role: config.RoleAdmin})
+		default:
+			out = append(out, config.RuleSender{Name: from})
+		}
+	}
+	return out
+}
+
+// messageSenders collects the raw From actors of a batch of message tickets.
+func messageSenders(msgs []domain.Ticket) []string {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		if f, err := domain.DecodeFields[domain.MessageFields](m); err == nil && f.From != "" {
+			out = append(out, f.From)
+		}
+	}
+	return out
+}
+
+// previewSenderActor normalizes `session prompt --sender` into a From actor:
+// a bare user name (no ":" and not "admin" or "controller") is treated as a
+// Desk user so its desk.access role and tags apply.
+func previewSenderActor(sender string) string {
+	if sender == "" || sender == "admin" || sender == "controller" || strings.Contains(sender, ":") {
+		return sender
+	}
+	return rpc.DeskActorPrefix + sender
 }
 
 // ruleSubject fills the match subject for a turn. Run, workflow and step
@@ -105,6 +164,9 @@ func (c *Controller) ruleSubject(ctx context.Context, cfg *config.Config, ts pro
 		Packs: cfg.PoolPacks(ts.pool), Chat: p.Chat(),
 	}
 	ev := ruleEvent{Session: ts.session, Pool: ts.pool, Agent: ts.agent, Project: ts.project, Turn: ts.kind}
+	if senders := resolveSenders(cfg, ts.senders); len(senders) > 0 {
+		s.Senders, ev.Senders = senders, senders
+	}
 	if ts.session != "" {
 		if st, err := c.store.Get(ctx, ts.session); err == nil {
 			if f, err := domain.DecodeFields[domain.SessionFields](st); err == nil {

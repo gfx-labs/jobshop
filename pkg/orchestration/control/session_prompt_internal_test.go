@@ -118,6 +118,45 @@ func TestRuleCommand(t *testing.T) {
 	assert.Contains(t, out, `msg="prompt rule command output truncated" rule=big`)
 }
 
+func TestSenderPromptRules(t *testing.T) {
+	t.Parallel()
+	c, _ := rulesController(t, rulesBase)
+	cfg := *c.config()
+	cfg.Desk.Access = &config.DeskAccess{
+		Users: map[string]string{"alice@x": config.RoleAdmin, "bob@x": config.RoleOperator},
+		Tags:  map[string][]string{"alice@x": {"platform", "retail"}, "bob@x": {"retail"}},
+	}
+	var gotEv ruleEvent
+	c.ruleCmd = func(_ context.Context, _, _ string, stdin io.Reader, stdout, _ io.Writer) error {
+		b, err := io.ReadAll(stdin)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(b, &gotEv))
+		_, _ = io.WriteString(stdout, "CMD")
+		return nil
+	}
+	cfg.PromptRules = []config.PromptRule{
+		{Name: "retail", Text: "RETAIL", At: config.RuleTurn, Match: config.RuleMatch{Tags: []string{"retail"}}},
+		{Name: "retail-op", Text: "RETAIL-OP", At: config.RuleTurn, Match: config.RuleMatch{Roles: []string{config.RoleOperator}, Tags: []string{"retail"}}},
+		{Name: "admin-only", Text: "ADMIN", At: config.RuleTurn, Match: config.RuleMatch{Roles: []string{config.RoleAdmin}}},
+		{Name: "bob", Text: "BOB", At: config.RuleTurn, Match: config.RuleMatch{Senders: []string{"bob@x"}}},
+		{Name: "cmd", At: config.RuleTurn, Command: "hook", Match: config.RuleMatch{Chat: new(true)}},
+	}
+	body := rpc.PromptPart{Source: "messages", Text: "M"}
+
+	bob := c.assemblePrompt(t.Context(), &cfg, promptTurn{pool: "chat", kind: turnMessage, senders: []string{"desk:bob@x", "desk:bob@x"}}, body)
+	assert.Equal(t, []string{"rule:retail", "rule:retail-op", "rule:bob", "rule:cmd", "messages"}, partSources(bob))
+	assert.Equal(t, []config.RuleSender{{Name: "bob@x", Role: config.RoleOperator, Tags: []string{"retail"}}}, gotEv.Senders)
+
+	alice := c.assemblePrompt(t.Context(), &cfg, promptTurn{pool: "chat", kind: turnMessage, senders: []string{"desk:alice@x"}}, body)
+	assert.Equal(t, []string{"rule:retail", "rule:admin-only", "rule:cmd", "messages"}, partSources(alice))
+
+	localAdmin := c.assemblePrompt(t.Context(), &cfg, promptTurn{pool: "chat", kind: turnMessage, senders: []string{"admin"}}, body)
+	assert.Equal(t, []string{"rule:admin-only", "rule:cmd", "messages"}, partSources(localAdmin))
+
+	ctrl := c.assemblePrompt(t.Context(), &cfg, promptTurn{pool: "chat", kind: turnMessage, senders: []string{"controller"}}, body)
+	assert.Equal(t, []string{"rule:cmd", "messages"}, partSources(ctrl), "controller has no Desk role or tags")
+}
+
 func TestRuleMemory(t *testing.T) {
 	t.Parallel()
 	mem := t.TempDir()

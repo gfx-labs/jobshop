@@ -87,6 +87,20 @@ type RuleMatch struct {
 	// Keys match the session key (a chat thread such as matrix:<room>, or
 	// improve:<slug> for an improvement session, #249).
 	Keys []string `yaml:"keys,omitempty"`
+	// Senders, Roles and Tags match message senders (name, desk.access role
+	// and desk.access.tags) and never match a turn without messages. When
+	// more than one is set, a single sender must satisfy all of them.
+	Senders []string `yaml:"senders,omitempty"`
+	Roles   []string `yaml:"roles,omitempty"`
+	Tags    []string `yaml:"tags,omitempty"`
+}
+
+// RuleSender describes one message sender for prompt rule matching and
+// rule command events.
+type RuleSender struct {
+	Name string   `json:"name"`
+	Role string   `json:"role,omitempty"`
+	Tags []string `json:"tags,omitempty"`
 }
 
 // RuleSubject is what a rule matches against for one turn.
@@ -99,6 +113,8 @@ type RuleSubject struct {
 	Ticket               bool
 	Repo, Workflow, Step string
 	Labels               []string
+	// Senders is populated on message turns from the delivered messages.
+	Senders []RuleSender
 }
 
 // Matches reports whether the rule applies to s.
@@ -116,6 +132,11 @@ func (m RuleMatch) Matches(s RuleSubject) bool {
 	if len(m.Packs) > 0 && !anyOf(m.Packs, s.Packs) {
 		return false
 	}
+	if len(m.Senders) > 0 || len(m.Roles) > 0 || len(m.Tags) > 0 {
+		if !matchesSender(m, s.Senders) {
+			return false
+		}
+	}
 	ticketOnly := len(m.Repos) > 0 || len(m.Workflows) > 0 || len(m.Steps) > 0 || len(m.Labels) > 0
 	if !ticketOnly {
 		return true
@@ -127,6 +148,22 @@ func (m RuleMatch) Matches(s RuleSubject) bool {
 		return false
 	}
 	return len(m.Labels) == 0 || anyOf(m.Labels, s.Labels)
+}
+
+func matchesSender(m RuleMatch, senders []RuleSender) bool {
+	for _, s := range senders {
+		if len(m.Senders) > 0 && !globAny(m.Senders, s.Name) {
+			continue
+		}
+		if len(m.Roles) > 0 && !globAny(m.Roles, s.Role) {
+			continue
+		}
+		if len(m.Tags) > 0 && !anyOf(m.Tags, s.Tags) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func globAny(globs []string, v string) bool {
@@ -208,7 +245,7 @@ func (c *Config) checkRules() error {
 }
 
 func ruleGlobs(m RuleMatch) []string {
-	return slices.Concat(m.Pools, m.Agents, m.Packs, m.Projects, m.Repos, m.Workflows, m.Steps, m.Labels, m.Keys)
+	return slices.Concat(m.Pools, m.Agents, m.Packs, m.Projects, m.Repos, m.Workflows, m.Steps, m.Labels, m.Keys, m.Senders, m.Roles, m.Tags)
 }
 
 // PoolPacks returns the asset directory names of instances using pool,

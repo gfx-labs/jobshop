@@ -18,11 +18,11 @@ import (
 )
 
 func scopeOf(w rpc.Whoami) scope {
-	return scope{admin: w.Admin, actor: w.Actor, role: w.Role, session: w.Session, project: w.Project, pool: w.Pool, projects: w.Projects}
+	return scope{admin: w.Admin, actor: w.Actor, role: w.Role, session: w.Session, project: w.Project, pool: w.Pool, projects: w.Projects, tags: w.Tags}
 }
 
 func (sc scope) identity() rpc.Whoami {
-	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Role: sc.role, Session: sc.session, Project: sc.project, Pool: sc.pool, Projects: sc.projects}
+	return rpc.Whoami{Actor: sc.actor, Admin: sc.admin, Role: sc.role, Session: sc.session, Project: sc.project, Pool: sc.pool, Projects: sc.projects, Tags: sc.tags}
 }
 
 // sees reports whether the caller may read or act in project (rpc.Whoami.Sees).

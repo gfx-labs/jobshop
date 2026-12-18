@@ -70,7 +70,9 @@ func (r *runner) deliver(ctx context.Context, conn *acp.ClientSideConnection) er
 	// them; it leads their first message turn (again after a respawn).
 	cfg := r.c.config()
 	poolPrompt := cfg.Pools[r.pool].Chat() && r.delivered.IsZero()
-	parts := r.useSend(r.c.assemblePrompt(ctx, cfg, r.turnSpec(turnMessage, nil, poolPrompt), batch.body))
+	ts := r.turnSpec(turnMessage, nil, poolPrompt)
+	ts.senders = messageSenders(claimed)
+	parts := r.useSend(r.c.assemblePrompt(ctx, cfg, ts, batch.body))
 	prompt := batch.render(parts)
 	r.log.InfoContext(ctx, "delivering messages", "messages", ticketIDs(claimed))
 	// A message turn can be interrupted too (a chat user sending a

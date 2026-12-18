@@ -243,6 +243,9 @@ type DeskAccess struct {
 	// Projects limits a user to the listed projects. A user not listed
 	// sees every project. An admin spans every project and cannot be listed.
 	Projects map[string][]string `yaml:"projects,omitempty" json:"projects,omitempty"`
+	// Tags assigns arbitrary team or group tags to a user, matched by
+	// prompt_rules[].match.tags and reported in whoami.
+	Tags map[string][]string `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
 
 // RoleOf is the role of Desk proxy user u. Without an access block every
@@ -267,6 +270,14 @@ func (d Desk) ProjectsOf(u string) []string {
 		return nil
 	}
 	return d.Access.Projects[u]
+}
+
+// TagsOf returns the desk.access.tags assigned to Desk proxy user u.
+func (d Desk) TagsOf(u string) []string {
+	if d.Access == nil {
+		return nil
+	}
+	return d.Access.Tags[u]
 }
 
 // DeskRPC holds path.Match globs over admin method names.
@@ -302,6 +313,17 @@ func (d Desk) validate(projects map[string]Project) error {
 				if _, ok := projects[p]; !ok {
 					return fmt.Errorf("desk.access.projects.%s: unknown project %q", u, p)
 				}
+			}
+		}
+		for _, u := range slices.Sorted(maps.Keys(a.Tags)) {
+			if u == "" || strings.TrimSpace(u) != u {
+				return fmt.Errorf("desk.access.tags: invalid user %q", u)
+			}
+			if len(a.Tags[u]) == 0 {
+				return fmt.Errorf("desk.access.tags.%s: list at least one tag", u)
+			}
+			if err := checkLabels(a.Tags[u]); err != nil {
+				return fmt.Errorf("desk.access.tags.%s: %w", u, err)
 			}
 		}
 	}
