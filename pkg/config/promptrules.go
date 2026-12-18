@@ -87,6 +87,9 @@ type RuleMatch struct {
 	// Keys match the session key (a chat thread such as matrix:<room>, or
 	// improve:<slug> for an improvement session, #249).
 	Keys []string `yaml:"keys,omitempty"`
+	// Rooms match a room's display name or key (including threads forked
+	// from that room).
+	Rooms []string `yaml:"rooms,omitempty"`
 	// Senders, Roles and Tags match message senders (name, desk.access role
 	// and desk.access.tags) and never match a turn without messages. When
 	// more than one is set, a single sender must satisfy all of them.
@@ -109,6 +112,9 @@ type RuleSubject struct {
 	Packs                []string // pack dir names that declared the pool
 	Chat                 bool
 	Key                  string // the session key, "" for none
+	Room                 string // room display name (or parent room's for threads)
+	RoomKey              string // room key (or parent room's for threads)
+	RoomPrompt           string // optional per-room prompt (or parent room's for threads)
 	// Ticket is false for system and message turns.
 	Ticket               bool
 	Repo, Workflow, Step string
@@ -127,6 +133,9 @@ func (m RuleMatch) Matches(s RuleSubject) bool {
 		return false
 	}
 	if len(m.Keys) > 0 && !globAny(m.Keys, s.Key) {
+		return false
+	}
+	if len(m.Rooms) > 0 && !globAny(m.Rooms, s.Room) && !globAny(m.Rooms, s.RoomKey) {
 		return false
 	}
 	if len(m.Packs) > 0 && !anyOf(m.Packs, s.Packs) {
@@ -245,7 +254,7 @@ func (c *Config) checkRules() error {
 }
 
 func ruleGlobs(m RuleMatch) []string {
-	return slices.Concat(m.Pools, m.Agents, m.Packs, m.Projects, m.Repos, m.Workflows, m.Steps, m.Labels, m.Keys, m.Senders, m.Roles, m.Tags)
+	return slices.Concat(m.Pools, m.Agents, m.Packs, m.Projects, m.Repos, m.Workflows, m.Steps, m.Labels, m.Keys, m.Rooms, m.Senders, m.Roles, m.Tags)
 }
 
 // PoolPacks returns the asset directory names of instances using pool,

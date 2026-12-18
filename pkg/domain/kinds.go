@@ -55,6 +55,9 @@ type SessionFields struct {
 	// wakes on every message unless no_reply is set; "mention" only wakes when
 	// the message mentions the agent or sets reply.
 	ReplyMode string `json:"reply_mode,omitempty"`
+	// Prompt is optional room-specific guidance injected alongside the pool
+	// prompt for this room and any threads forked from it.
+	Prompt string `json:"prompt,omitempty"`
 	// ParentSession, RootSeq and RootMessage anchor a forked thread session to
 	// a specific message or turn in its parent room.
 	ParentSession string `json:"parent_session,omitempty"`

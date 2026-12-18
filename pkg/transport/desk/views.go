@@ -24,8 +24,14 @@ func (s *Server) chatManage(r *http.Request) (any, error) {
 		return nil, err
 	}
 	p.Context += context
-	if p.Pool == "" && p.Action != conversation.ActionThread {
+	if p.Pool == "" && p.Action != conversation.ActionThread && s.cfg.ChatPool != "" {
 		p.Pool = s.cfg.ChatPool
+		var who rpc.Whoami
+		if err := s.ctl.Call(r.Context(), rpc.MethodWhoami, struct{}{}, &who); err == nil && len(who.ChatPools) > 0 {
+			if !slices.Contains(who.ChatPools, p.Pool) {
+				p.Pool = who.ChatPools[0]
+			}
+		}
 	}
 	return rpc.Call[rpc.SessionInfo](r.Context(), s.ctl, rpc.MethodChatManage, p.ChatManageParams)
 }

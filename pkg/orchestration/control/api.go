@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,7 +204,15 @@ func (c *Controller) sessionBusy(id string) bool {
 }
 
 func (c *Controller) whoami(_ context.Context, sc scope, _ struct{}) (any, error) {
-	return sc.identity(), nil
+	w := sc.identity()
+	cfg := c.config()
+	for _, name := range slices.Sorted(maps.Keys(cfg.Pools)) {
+		p := cfg.Pools[name]
+		if p.Chat() && sc.sees(p.Project) {
+			w.ChatPools = append(w.ChatPools, name)
+		}
+	}
+	return w, nil
 }
 
 // version is open to every caller: post-merge sessions check the deploy

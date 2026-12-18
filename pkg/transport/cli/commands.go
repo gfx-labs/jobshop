@@ -242,9 +242,10 @@ func (c undrainCmd) Run(g *Globals) error {
 }
 
 type sendCmd struct {
-	To        string `arg:"" help:"Session id, session key, or pool:<name>."`
+	To        string `arg:"" help:"Session id, session key, room:<name>, or pool:<name>."`
 	Text      string `arg:"" help:"Message text. Use - to read stdin."`
 	Interrupt bool   `help:"Cancel the recipient's running turn and deliver now."`
+	NoReply   bool   `help:"Post as a passive room note without waking or triggering the room's agent."`
 	Project   string `help:"Project (admin only; sessions use their own)."`
 	// Key with pool:<name> sends by pool and key (session.send), starting
 	// the chat pool's session for the key, e.g. improve:<slug> (#249).
@@ -262,13 +263,13 @@ func (c sendCmd) Run(g *Globals) error {
 			return errors.New("--key needs pool:<name> as the recipient")
 		}
 		var res rpc.SessionSendResult
-		if err := g.call(rpc.MethodSessionSend, rpc.SessionSendParams{Pool: pool, Key: c.Key, Text: text, Interrupt: c.Interrupt}, &res); err != nil {
+		if err := g.call(rpc.MethodSessionSend, rpc.SessionSendParams{Pool: pool, Key: c.Key, Text: text, Interrupt: c.Interrupt && !c.NoReply, NoReply: c.NoReply}, &res); err != nil {
 			return err
 		}
 		fmt.Println(res.Session)
 		return nil
 	}
-	fields, err := json.Marshal(domain.MessageFields{To: c.To, Interrupt: c.Interrupt})
+	fields, err := json.Marshal(domain.MessageFields{To: c.To, Interrupt: c.Interrupt && !c.NoReply, Passive: c.NoReply})
 	if err != nil {
 		return err
 	}

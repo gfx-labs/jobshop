@@ -186,12 +186,19 @@ desk:
 ```
 
 Chat pools also support long-running **rooms** (`chat.manage` `action:
-room`, optional initial message, `reply_mode: always|mention`),
-message-anchored **threads** (`action: thread` with `parent_session` and
-`root_seq`, seeding the new thread with the anchored message and recent
-room excerpt), and human-only **passive notes** (`no_reply: true` or
-unmentioned messages in a `mention` room, streamed as `note` events and
-delivered to the agent on the next triggering turn).
+room`, optional initial message, `reply_mode: always|mention`, optional
+per-room `prompt` updatable via `action: prompt`), message-anchored
+**threads** (`action: thread` with `parent_session` and
+`root_seq`/`root_message`, seeding the new thread with the anchored
+message and recent room excerpt), and non-triggering **passive notes**
+(`no_reply: true`, `jobshop send --no-reply "room:<name>" "..."` from
+any worker session, or unmentioned messages in a `mention` room,
+streamed as `note` events so users can reply to start a thread without
+waking the room's agent). Regular chats and rooms are tied to a chosen
+`type: chat` pool (`whoami.chat_pools` lists accessible chat pools), and
+`prompt_rules[].match.rooms` matches room display names or keys (for
+both the room and its forked threads) alongside `pools`, `senders`,
+`roles`, and `tags`.
 
 A run records the person it is for as `meta.requester.user` on the run
 and its steps:

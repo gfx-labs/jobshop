@@ -92,24 +92,37 @@ func TestChatList(t *testing.T) {
 		f, _ := json.Marshal(domain.SessionFields{Key: key, Agent: "a"})
 		return rpc.SessionInfo{ID: id, Alive: true, Ticket: &domain.Ticket{ID: id, Pool: pool, Fields: f}}
 	}
-	ctl := &fakeCtl{results: map[string]any{rpc.MethodSessionList: []rpc.SessionInfo{
-		sess("s1", "operator", "matrix:!r:$e"), sess("s2", "dev", ""), sess("s3", "operator", "desk:abc"),
-		sess("s4", "esc-chat", "escalation:js-e"),
-	}}}
+	ctl := &fakeCtl{results: map[string]any{
+		rpc.MethodSessionList: []rpc.SessionInfo{
+			sess("s1", "operator", "matrix:!r:$e"), sess("s2", "dev", ""), sess("s3", "operator", "desk:abc"),
+			sess("s4", "esc-chat", "escalation:js-e"),
+		},
+		rpc.MethodWhoami: rpc.Whoami{Actor: "admin", Admin: true, ChatPools: []string{"operator", "retail-chat"}},
+	}}
 	h := New(Config{ChatPool: "operator", ChatHistory: time.Hour}, ctl, nil).Handler()
 	var out struct {
 		Pool     string        `json:"pool"`
+		Pools    []string      `json:"pools"`
 		Sessions []ChatSession `json:"sessions"`
 	}
 	get(t, h, "/api/chat", &out)
 	assert.Equal(t, []string{
 		rpc.MethodSessionList + " {}",
 		rpc.MethodSessionList + ` {"since":3600000000000}`,
+		rpc.MethodWhoami + " {}",
 	}, ctl.calls, "closed chats are bounded by ChatHistory, never the full history")
 	assert.Equal(t, "operator", out.Pool)
+	assert.Equal(t, []string{"operator", "retail-chat"}, out.Pools)
 	require.Len(t, out.Sessions, 2)
 	assert.Equal(t, "desk:abc", out.Sessions[0].Key)
 	assert.Equal(t, "escalation:js-e", out.Sessions[1].Key, "managed chats include escalations but exclude gateway sessions")
+
+	// When a project-limited user cannot see Desk's default ChatPool, fall back
+	// to their first accessible chat pool.
+	ctl.results[rpc.MethodWhoami] = rpc.Whoami{Actor: "desk:hed@x", Admin: true, ChatPools: []string{"hed-chat"}}
+	get(t, h, "/api/chat", &out)
+	assert.Equal(t, "hed-chat", out.Pool)
+	assert.Equal(t, []string{"hed-chat"}, out.Pools)
 }
 
 func TestChatListRoomsAndThreads(t *testing.T) {
@@ -119,7 +132,7 @@ func TestChatListRoomsAndThreads(t *testing.T) {
 		return rpc.SessionInfo{ID: id, Alive: !f.Suspended, Ticket: &domain.Ticket{ID: id, Pool: pool, Status: status, Fields: raw}}
 	}
 	ctl := &fakeCtl{results: map[string]any{rpc.MethodSessionList: []rpc.SessionInfo{
-		mk("r1", "retail", domain.StatusOpen, domain.SessionFields{Key: "discord:chan-1", DisplayName: "Retail", Room: true, ReplyMode: "mention", Suspended: true}),
+		mk("r1", "retail", domain.StatusOpen, domain.SessionFields{Key: "discord:chan-1", DisplayName: "Retail", Room: true, ReplyMode: "mention", Prompt: "Summarize deploys.", Suspended: true}),
 		mk("th1", "retail", domain.StatusOpen, domain.SessionFields{Key: "thread:r1:5:a1", DisplayName: "Fix chart", ParentSession: "r1", RootSeq: 5, RootMessage: "m-5"}),
 		mk("th2", "retail", domain.StatusClosed, domain.SessionFields{Key: "thread:r1:6:b2", DisplayName: "Old thread", ParentSession: "r1", RootSeq: 6}),
 	}}}
@@ -132,6 +145,7 @@ func TestChatListRoomsAndThreads(t *testing.T) {
 	assert.True(t, out.Sessions[0].Room)
 	assert.Equal(t, "retail", out.Sessions[0].Pool)
 	assert.Equal(t, "mention", out.Sessions[0].ReplyMode)
+	assert.Equal(t, "Summarize deploys.", out.Sessions[0].Prompt)
 	assert.Equal(t, "suspended", out.Sessions[0].State)
 	assert.Equal(t, 1, out.Sessions[0].ThreadCount, "only open child threads count")
 	assert.Equal(t, "r1", out.Sessions[1].ParentSession)

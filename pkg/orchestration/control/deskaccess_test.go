@@ -479,3 +479,153 @@ desk:
 		return roomEv.has(rpc.EventNote, "side note only")
 	}, controltest.DialWait, 10*time.Millisecond)
 }
+
+// TestWorkerPassiveRoomPostAndPoolPrompts verifies that:
+//  1. A non-admin worker session can post passive run results into a room
+//     (by room:<DisplayName> or session id) without waking the room's agent,
+//     even in an always-mode room; a human can reply to that post to fork a
+//     thread that anchors the worker's message.
+//  2. Chats and rooms are tied to their chat pool, whoami.chat_pools is scoped
+//     by project, and pool + room + user prompt rules and per-room prompts all
+//     compose into both the room and its forked threads.
+func TestWorkerPassiveRoomPostAndPoolPrompts(t *testing.T) {
+	t.Parallel()
+	root := newConfig().projects("js", "retail").defaultProject("js").
+		chatPool("ops-chat", "project: js\nprompt: POOL-OPS-BASE").
+		chatPool("retail-chat", "project: retail\nprompt: POOL-RETAIL-BASE").
+		idlePool("dev", "project: js").
+		with(`
+desk:
+  access:
+    users: {alice@x: admin, retail@x: operator}
+    projects: {retail@x: [retail]}
+    tags: {alice@x: [release], retail@x: [retail]}
+prompt_rules:
+  - name: releases-room-rule
+    match: {pools: [ops-chat], rooms: ["Releases"]}
+    text: "RULE-RELEASES-ROOM"
+  - name: alice-in-releases
+    match: {pools: [ops-chat], rooms: ["Releases"], senders: ["alice@x"]}
+    text: "RULE-ALICE-RELEASES"
+  - name: retail-chat-rule
+    match: {pools: [retail-chat], tags: [retail]}
+    text: "RULE-RETAIL-USER"
+`).root(t)
+	c := startPool(t, root)
+	ctx := t.Context()
+	admin := c.Admin
+
+	// 1. whoami.chat_pools is scoped to projects the caller can see.
+	var adminWho, retailWho rpc.Whoami
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodWhoami, struct{}{}, &adminWho))
+	assert.Equal(t, []string{"ops-chat", "retail-chat"}, adminWho.ChatPools)
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:retail@x"), rpc.MethodWhoami, struct{}{}, &retailWho))
+	assert.Equal(t, []string{"retail-chat"}, retailWho.ChatPools)
+
+	// 2. Create an always-mode room in ops-chat with a per-room prompt, and a
+	// mention-mode room in retail-chat. Both start suspended.
+	var opsRoom, retailRoom rpc.SessionInfo
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "room", Pool: "ops-chat", Name: "Releases", ReplyMode: "always",
+		Prompt: "ROOM-CUSTOM-RELEASE-GUIDE",
+	}, &opsRoom))
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:retail@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "room", Pool: "retail-chat", Name: "Retail Ops", ReplyMode: "mention",
+	}, &retailRoom))
+
+	// Subscribe to Releases to verify live passive note streaming.
+	roomEv := &events{}
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		_, _ = c.Dial(root.AdminSocket()).Subscribe(subCtx, rpc.SessionSubscribeParams{ID: opsRoom.ID}, roomEv.add)
+	}()
+
+	// 3. A non-admin worker session posts run results to "room:Releases" with
+	// Passive: true (what `jobshop send --no-reply "room:Releases" "..."` does).
+	worker := newSession(t, admin, rpc.SessionNewParams{Agent: "external", Pool: "dev"})
+	workerCli := c.Dial(worker.Socket)
+	passiveFields, err := json.Marshal(domain.MessageFields{To: "room:Releases", Passive: true})
+	require.NoError(t, err)
+	var post domain.Ticket
+	require.NoError(t, workerCli.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{
+		Kind: domain.KindMessage, Title: "Run #42 passed", Body: "Deployed commit abc1234", Fields: passiveFields,
+	}, &post))
+	pf, err := domain.DecodeFields[domain.MessageFields](post)
+	require.NoError(t, err)
+	assert.Equal(t, opsRoom.ID, pf.To, "room:<name> resolves to the room session id")
+	assert.Equal(t, worker.Ticket.ID, pf.From)
+	assert.True(t, pf.Passive)
+
+	// Also verify a worker posting without Passive to a mention-mode room stays passive.
+	mentionFields, err := json.Marshal(domain.MessageFields{To: "room:Retail Ops"})
+	require.NoError(t, err)
+	var mentionPost domain.Ticket
+	require.NoError(t, workerCli.Call(ctx, rpc.MethodTicketCreate, rpc.CreateParams{
+		Kind: domain.KindMessage, Title: "Daily sync complete", Fields: mentionFields,
+	}, &mentionPost))
+	mpf, err := domain.DecodeFields[domain.MessageFields](mentionPost)
+	require.NoError(t, err)
+	assert.Equal(t, retailRoom.ID, mpf.To)
+	assert.True(t, mpf.Passive, "mention-mode room keeps non-mention worker post passive")
+
+	require.Eventually(t, func() bool {
+		return roomEv.has(rpc.EventNote, "Run #42 passed")
+	}, controltest.DialWait, 10*time.Millisecond, "worker passive note streams live to room")
+	assert.False(t, roomEv.has(rpc.EventTurnStart, ""), "worker passive post does not wake always-mode room")
+
+	// 4. Human replies to the worker's room post to start a thread.
+	var thread rpc.SessionInfo
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "thread", ParentSession: opsRoom.ID, RootMessage: post.ID, Text: "Can we roll forward to prod?",
+	}, &thread))
+	assert.Equal(t, "ops-chat", thread.Ticket.Pool, "thread inherits room pool")
+
+	threadEv := &events{}
+	go func() {
+		_, _ = c.Dial(root.AdminSocket()).Subscribe(subCtx, rpc.SessionSubscribeParams{ID: thread.ID}, threadEv.add)
+	}()
+	c.PassEventually(func() bool {
+		return threadEv.has(rpc.EventText, "echo: Can we roll forward to prod?") && threadEv.has(rpc.EventTurnEnd, "end_turn")
+	}, "thread receives agent reply")
+
+	var threadPrompt string
+	for _, e := range threadEv.get() {
+		if e.Type == rpc.EventTurnStart {
+			threadPrompt = e.Context + "\n" + e.RawPrompt
+		}
+	}
+	assert.Contains(t, threadPrompt, "POOL-OPS-BASE")
+	assert.Contains(t, threadPrompt, "ROOM-CUSTOM-RELEASE-GUIDE")
+	assert.Contains(t, threadPrompt, "RULE-RELEASES-ROOM")
+	assert.Contains(t, threadPrompt, "RULE-ALICE-RELEASES")
+	assert.Contains(t, threadPrompt, "["+worker.Ticket.ID+" — anchored message]")
+	assert.Contains(t, threadPrompt, "Run #42 passed")
+	assert.False(t, roomEv.has(rpc.EventTurnStart, ""), "starting a thread leaves parent room unwoken")
+
+	// 5. Updating the room prompt via action: prompt is reflected in session.prompt.
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:alice@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "prompt", ID: opsRoom.ID, Prompt: "ROOM-UPDATED-GUIDE",
+	}, nil))
+	var preview rpc.SessionPromptResult
+	require.NoError(t, admin.Call(ctx, rpc.MethodSessionPrompt, rpc.SessionPromptParams{
+		ID: opsRoom.ID, Sender: "alice@x",
+	}, &preview))
+	assert.Contains(t, preview.Text, "POOL-OPS-BASE")
+	assert.Contains(t, preview.Text, "ROOM-UPDATED-GUIDE")
+	assert.Contains(t, preview.Text, "RULE-RELEASES-ROOM")
+	assert.Contains(t, preview.Text, "RULE-ALICE-RELEASES")
+
+	// 6. Regular chats created with action: new can target a specific chat pool.
+	var retailChat rpc.SessionInfo
+	require.NoError(t, admin.Call(rpc.WithActor(ctx, "desk:retail@x"), rpc.MethodChatManage, rpc.ChatManageParams{
+		Action: "new", Pool: "retail-chat", Name: "Retail Triage", Text: "check retail queue",
+	}, &retailChat))
+	assert.Equal(t, "retail-chat", retailChat.Ticket.Pool)
+	var retailPreview rpc.SessionPromptResult
+	require.NoError(t, admin.Call(ctx, rpc.MethodSessionPrompt, rpc.SessionPromptParams{
+		ID: retailChat.ID, Sender: "retail@x",
+	}, &retailPreview))
+	assert.Contains(t, retailPreview.Text, "RULE-RETAIL-USER")
+	assert.NotContains(t, retailPreview.Text, "RULE-RELEASES-ROOM")
+}

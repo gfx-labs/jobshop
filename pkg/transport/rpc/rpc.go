@@ -171,6 +171,8 @@ type Whoami struct {
 	Projects []string `json:"projects,omitempty"`
 	// Tags are the Desk user's desk.access.tags.
 	Tags []string `json:"tags,omitempty"`
+	// ChatPools lists enabled type: chat pools the caller can access.
+	ChatPools []string `json:"chat_pools,omitempty"`
 }
 
 // Sees reports whether the caller may read or act in project: a session

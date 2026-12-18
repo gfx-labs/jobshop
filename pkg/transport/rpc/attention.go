@@ -85,6 +85,7 @@ type ChatManageParams struct {
 	Name          string              `json:"name,omitempty"`
 	Text          string              `json:"text,omitempty"`
 	Context       string              `json:"context,omitempty"`
+	Prompt        string              `json:"prompt,omitempty"`
 	ReplyMode     string              `json:"reply_mode,omitempty"`
 	ParentSession string              `json:"parent_session,omitempty"`
 	RootSeq       int64               `json:"root_seq,omitempty"`
