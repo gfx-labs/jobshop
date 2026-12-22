@@ -1,8 +1,10 @@
 package packs_test
 
 import (
+	"bytes"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,11 +30,24 @@ import (
 type fakeGitHub struct {
 	mu       sync.Mutex
 	ciFailed bool
+	// down answers the scan reads with a 503 error object; reads counts
+	// requests by path.
+	down  bool
+	reads map[string]int
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.reads == nil {
+		f.reads = map[string]int{}
+	}
+	f.reads[r.URL.Path]++
+	if f.down && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widget/") {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"message":"Service Unavailable"}`)
+		return
+	}
 	var body string
 	switch {
 	case r.URL.Path == "/repos/acme/widget/actions/runs":
@@ -456,4 +471,57 @@ func TestPlanPromptsLinearProject(t *testing.T) {
 	assert.Contains(t, cfg.Pools["lnoff-plan"].Prompt, "Comment progress on the target")
 	assert.NotContains(t, cfg.Pools["ghon-plan"].Prompt, "Comment progress on the target")
 	assert.NotContains(t, cfg.Pools["lnon-plan"].Prompt, "Comment progress on the target")
+}
+
+// syncBuffer is a log sink the controller writes while the test reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A GitHub error object (503, rate limit) where a listing is expected
+// is no findings for that scan: the signals do not raise, and no scan
+// trigger logs an error. Once GitHub answers again the findings appear.
+func TestScansSurviveGitHubError(t *testing.T) {
+	gh := &fakeGitHub{down: true}
+	server := httptest.NewServer(gh)
+	defer server.Close()
+	logs := &syncBuffer{}
+	c := controltest.Start(t, packRoot(t, server.URL), control.Options{Log: slog.New(slog.NewTextHandler(logs, nil))})
+	read := func(path string) int {
+		gh.mu.Lock()
+		defer gh.mu.Unlock()
+		return gh.reads[path]
+	}
+	c.PassUntil(func() bool {
+		return read("/repos/acme/widget/issues") > 0 && read("/repos/acme/widget/commits/master") > 0
+	}, "the scans did not read GitHub")
+	c.Pass(1)
+	assert.Empty(t, runKeys(t, c, "github-triage"))
+	// The unprefixed selfdev copy scans a repo without an identity here:
+	// that error is the setup's, not the one under test.
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR msg=\"scan trigger\"") && !strings.Contains(line, "no GitHub identity") {
+			t.Errorf("a GitHub error is not a script error: %s", line)
+		}
+	}
+
+	gh.mu.Lock()
+	gh.down = false
+	gh.mu.Unlock()
+	c.Clock.Advance(6 * 60e9)
+	c.PassUntil(func() bool { return len(runKeys(t, c, "github-triage")) > 0 }, "issue_no_run did not recover")
+	assert.Equal(t, []string{"scan:issue_no_run:7"}, runKeys(t, c, "github-triage"))
 }
