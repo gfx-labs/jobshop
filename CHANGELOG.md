@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.7](https://github.com/gfx-labs/jobshop/compare/v0.12.6...v0.12.7) (2026-12-22)
+
+
+### Bug fixes
+
+* **packs/github:** scans return no findings on a GitHub error body ([#1508](https://github.com/gfx-labs/jobshop/issues/1508)) ([#1509](https://github.com/gfx-labs/jobshop/issues/1509)) ([3021c7b](https://github.com/gfx-labs/jobshop/commit/3021c7b8937f747db8f86a5534553be45b5e5e86))
+
 ## [0.12.6](https://github.com/gfx-labs/jobshop/compare/v0.12.5...v0.12.6) (2026-12-18)
 
 
