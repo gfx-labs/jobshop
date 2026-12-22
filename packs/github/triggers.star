@@ -1,4 +1,4 @@
-load("lib.star", "green", "listed", "older_than")
+load("lib.star", "green", "listed", "older_than", "read_json")
 
 # Trigger handlers. args carry the pack vars each one needs; they return
 # actions and never write to GitHub themselves.
@@ -22,10 +22,13 @@ def replan(event, args):
 # master_red starts ci-repair for the newest completed run of the CI
 # workflow on the CI branch when it failed, keyed by its head SHA.
 def master_red(event, args):
-    runs = github.get(
+    data = read_json(github.get(
         "/repos/" + args["repo"] + "/actions/runs",
         params = {"branch": args["ci_branch"], "status": "completed", "per_page": "30"},
-    ).json()["workflow_runs"]
+    ))
+    if type(data) != "dict" or "workflow_runs" not in data:
+        return []  # GitHub error: look again next time
+    runs = data["workflow_runs"]
     runs = [r for r in runs if r["name"] == args["ci_workflow"]]
     if not runs or runs[0]["conclusion"] != "failure":
         return []
@@ -54,7 +57,9 @@ def issue_no_run(args):
     ok = listed(args["human"] + "," + args["authors"])
     skip = ["target", "needs-decision", "needs-human", "tracking", "proposed"]
     out = {}
-    issues = github.get("/repos/" + args["repo"] + "/issues", params = {"state": "open", "per_page": "100"}, pages = 2).json()
+    issues = read_json(github.get("/repos/" + args["repo"] + "/issues", params = {"state": "open", "per_page": "100"}, pages = 2))
+    if type(issues) != "list":
+        return {}  # GitHub error (503, rate limit): no findings this scan
     for issue in issues:
         if "pull_request" in issue:
             continue
@@ -75,7 +80,9 @@ def issue_no_run(args):
 # PR, a draft and a PR with a skip label are not work waiting to merge, as
 # in pr_unmerged, so they do not count as open.
 def no_merge(args):
-    commit = github.get("/repos/" + args["repo"] + "/commits/" + args["ci_branch"]).json()
+    commit = read_json(github.get("/repos/" + args["repo"] + "/commits/" + args["ci_branch"]))
+    if type(commit) != "dict" or "commit" not in commit:
+        return {}  # GitHub error: no findings this scan
     date = commit["commit"]["committer"]["date"]
     if not older_than(date, "6h"):
         return {}
