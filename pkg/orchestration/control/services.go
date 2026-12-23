@@ -122,6 +122,7 @@ func (c *Controller) trackers() *issuetracker.Registry {
 		return issuetracker.NewRegistry(
 			&linearTracker{c: c},
 			&githubIssueTracker{c: c},
+			&azdoTracker{c: c},
 		)
 	})
 }

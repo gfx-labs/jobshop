@@ -146,3 +146,104 @@ func TestTokenIdentityValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestAzDOConfig(t *testing.T) {
+	t.Parallel()
+	c := config.MustParseConfig(t, `
+default_project: p
+projects:
+  p: {prefix: p}
+agents:
+  a: {command: fake}
+pools:
+  dev: {agent: a, dir: /tmp}
+identities:
+  boards:
+    kind: azdo
+    organization: myorg
+    projects: ["Alpha", "Platform-*"]
+    token_file: /etc/azdo-pat
+    webhook_secret_file: /etc/azdo-hook
+  onprem:
+    kind: azdo
+    api_url: https://devops.corp.internal/tfs/DefaultCollection
+    projects: ["*"]
+    token_file: /etc/azdo-bearer
+    auth_scheme: bearer
+workflows:
+  azdo-work:
+    tracker: azdo
+    azdo_project: myorg/Alpha
+    vars: [issue]
+    issue: issue
+    steps:
+      - id: work
+        title: "Work {{.issue}}"
+        pool: dev
+        prompt: "Do {{.issue}}"
+triggers:
+  azdo-intake:
+    when:
+      scan:
+        - signal: azdo_issue_no_run
+          project: myorg/Alpha
+          states: "New, Ready"
+          labels: "agent"
+          skip_labels: "blocked"
+          work_item_types: "User Story, Bug"
+          area_path: "Alpha\\Backend"
+          poll: 2m
+          start: azdo-work
+    run:
+      workflow: azdo-work
+      vars: {issue: "{{.subject}}"}
+`)
+	boards := c.Identities["boards"]
+	assert.Equal(t, config.IdentityAzDO, boards.Kind)
+	assert.Equal(t, "https://dev.azure.com/myorg", boards.AzDOBaseURL())
+	assert.Equal(t, "Basic", boards.AzDOAuthScheme())
+	assert.True(t, boards.CoversAzDOProject("myorg/Alpha"))
+	assert.True(t, boards.CoversAzDOProject("Alpha"))
+	assert.True(t, boards.CoversAzDOProject("myorg/platform-api"))
+	assert.False(t, boards.CoversAzDOProject("otherorg/Alpha"))
+	assert.False(t, boards.CoversAzDOProject("myorg/Beta"))
+
+	onprem := c.Identities["onprem"]
+	assert.Equal(t, "https://devops.corp.internal/tfs/DefaultCollection", onprem.AzDOBaseURL())
+	assert.Equal(t, "Bearer", onprem.AzDOAuthScheme())
+	assert.True(t, onprem.CoversAzDOProject("Anything"))
+
+	name, ok := c.IdentityFor([]string{"boards", "onprem"}, "myorg/Alpha")
+	assert.True(t, ok)
+	assert.Equal(t, "boards", name)
+
+	eps := c.IngestEndpoints()
+	require.Len(t, eps, 1)
+	assert.Equal(t, config.IngestEndpoint{
+		Name: "azdo-boards", Source: config.IngestAzDO, Identity: "boards",
+		Path: config.AzDOWebhookPath, Implicit: true,
+	}, eps[0])
+
+	assert.Equal(t, "azdo-work", c.Triggers["azdo-intake"].ScanStart(config.SignalAzDOIssueNoRun))
+}
+
+func TestAzDOValidationErrors(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		yaml    string
+		wantErr string
+	}{
+		"missing token_file":   {`identities: {b: {kind: azdo, organization: o, projects: [P]}}`, "token_file is required"},
+		"missing org and url":  {`identities: {b: {kind: azdo, token_file: /t, projects: [P]}}`, "organization or api_url is required"},
+		"missing projects":     {`identities: {b: {kind: azdo, organization: o, token_file: /t}}`, "projects is required"},
+		"bad auth_scheme":      {`identities: {b: {kind: azdo, organization: o, projects: [P], token_file: /t, auth_scheme: Raw}}`, "basic or bearer"},
+		"azdo fields on token": {`identities: {b: {kind: token, token_file: /t, api_url: https://x.test, organization: o}}`, "for kind azdo"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Parse([]byte(tc.yaml))
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

@@ -270,7 +270,15 @@ identities:
     workspace: acme
     teams: [ENG]
     webhook_secret_file: /secrets/linear-webhook   # optional workspace webhook
+  boards:
+    kind: azdo
+    organization: myorg
+    projects: [Alpha]
+    token_file: /secrets/azdo-pat                  # PAT (default basic) or Entra ID (auth_scheme: bearer)
+    webhook_secret_file: /secrets/azdo-webhook     # optional Service Hook secret (/azdo/webhook)
 ```
+
+For Azure DevOps Server (on-prem), set `api_url` to the collection URL instead of `organization`. Workflows use `tracker: azdo` and `azdo_project: myorg/Alpha`, intake scans use `signal: azdo_issue_no_run`, and sessions use `jobshop azdo` (`show`, `context`, `list`, `comment`, `state`, `tag`, `create`, `update`, `eligible`, `states`, `api`).
 
 Associate these service identities with a project in `pack.cue`:
 

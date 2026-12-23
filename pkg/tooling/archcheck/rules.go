@@ -82,7 +82,7 @@ func rules() []Rule {
 				"./pkg/storage/store", "./pkg/storage/store/sqlite", "./pkg/storage/store/postgres",
 				"./pkg/storage/store/writekey", "./pkg/knowledge", "./pkg/knowledge/memory",
 				"./pkg/config", "./pkg/ids", "./pkg/pack", "./pkg/pack/cue", "./pkg/pack/tmpl",
-				"./pkg/integrations/apicall", "./pkg/integrations/issuetracker", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/identity",
+				"./pkg/integrations/apicall", "./pkg/integrations/issuetracker", "./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/azdo", "./pkg/integrations/identity",
 				"./pkg/support/clock", "./pkg/support/redact", "./pkg/support/logctx", "./pkg/support/telemetry",
 				"./pkg/execution/automation",
 			},
@@ -266,8 +266,8 @@ func onlyRules() []Only {
 		},
 		{
 			Name: "provider-clients-stay-small",
-			Why:  "The GitHub and Linear clients are used by automation, the CLI, ingest and the controller. Each takes a token source and sends requests: it imports apicall, the family's shared transport and telemetry, and no config, store or other subsystem.",
-			From: []string{"./pkg/integrations/github", "./pkg/integrations/linear"},
+			Why:  "The GitHub, Linear and Azure DevOps clients are used by automation, the CLI, ingest and the controller. Each takes a token source and sends requests: it imports apicall, the family's shared transport and telemetry, and no config, store or other subsystem.",
+			From: []string{"./pkg/integrations/github", "./pkg/integrations/linear", "./pkg/integrations/azdo"},
 			Allow: []string{
 				"./pkg/integrations/apicall",
 				"./pkg/integrations/internal/transport",

@@ -16,6 +16,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/azdo"
 	"github.com/gfx-labs/jobshop/pkg/integrations/github"
 	"github.com/gfx-labs/jobshop/pkg/integrations/identity"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
@@ -32,12 +33,14 @@ import (
 type apiClients struct {
 	mu     sync.Mutex
 	linear map[string]*linear.Client
+	azdo   map[string]*azdo.Client
 	// github is keyed by identity and, for a github-app, the installation
 	// owner: each installation has its own token.
 	github map[string]*github.Client
 	// host is the gh CLI's token, for repos no identity covers.
 	host      *github.Client
 	hostToken identity.HostToken
+	azdoScan  azdoScanCache
 }
 
 // linearFor returns identity name's shared Linear client under cfg.
@@ -76,6 +79,46 @@ func (c *Controller) linearClientIn(cfg *config.Config, key string) (*linear.Cli
 		return nil, fmt.Errorf("bad Linear issue key %q", key)
 	}
 	return c.linearForTeam(cfg, team)
+}
+
+// azdoFor returns identity name's shared Azure DevOps Boards client under cfg.
+func (c *Controller) azdoFor(cfg *config.Config, name string) *azdo.Client {
+	id := cfg.Identities[name]
+	base := id.AzDOBaseURL()
+	scheme := id.AzDOAuthScheme()
+	c.clients.mu.Lock()
+	defer c.clients.mu.Unlock()
+	if cl, ok := c.clients.azdo[name]; ok && cl.BaseURL == base && cl.AuthScheme == scheme {
+		return cl
+	}
+	if c.clients.azdo == nil {
+		c.clients.azdo = map[string]*azdo.Client{}
+	}
+	cl := azdo.New(base, identitySource{c: c, name: name}, scheme)
+	c.clients.azdo[name] = cl
+	return cl
+}
+
+// azdoForScope resolves the Azure DevOps identity covering scope ("org/project"
+// or "project") and returns its shared client together with the project name.
+func (c *Controller) azdoForScope(cfg *config.Config, scope string) (*azdo.Client, string, error) {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return nil, "", errors.New("azdo: project scope is required")
+	}
+	name, ok := cfg.IdentityFor(cfg.IdentityNames(), scope)
+	if !ok {
+		return nil, "", fmt.Errorf("no Azure DevOps identity covers %q", scope)
+	}
+	id := cfg.Identities[name]
+	if !config.IsAzDO(id.Kind) {
+		return nil, "", fmt.Errorf("identity %s is kind %q, not azdo", name, id.Kind)
+	}
+	_, project := azdo.ParseScope(scope, id.Organization)
+	if project == "" {
+		return nil, "", fmt.Errorf("azdo: bad project scope %q", scope)
+	}
+	return c.azdoFor(cfg, name), project, nil
 }
 
 // githubFor returns identity name's shared GitHub client for repo: a
@@ -248,7 +291,11 @@ func (c *Controller) identityList(_ context.Context, sc scope, _ struct{}) (any,
 	out := []rpc.IdentityInfo{}
 	for _, n := range cfg.IdentityNames() {
 		i := cfg.Identities[n]
-		info := rpc.IdentityInfo{Name: n, Kind: i.Kind, AppID: i.AppID, Repos: i.Repos, Workspace: i.Workspace, Teams: i.Teams}
+		info := rpc.IdentityInfo{
+			Name: n, Kind: i.Kind, AppID: i.AppID, Repos: i.Repos,
+			Workspace: i.Workspace, Teams: i.Teams,
+			Organization: i.Organization, AzDOProjects: i.Projects,
+		}
 		for o := range i.Installations {
 			info.Owners = append(info.Owners, o)
 		}
@@ -295,6 +342,13 @@ func (c *Controller) identityCheck(ctx context.Context, sc scope, p rpc.Identity
 		}
 		res.Viewer = v.Name
 	}
+	if config.IsAzDO(id.Kind) {
+		v, err := c.azdoFor(cfg, name).Viewer(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("identity %s: %w", name, err)
+		}
+		res.Viewer = v.DisplayName
+	}
 	if id.Kind == config.IdentityGitHubToken {
 		l, err := c.minter.Login(ctx, name, id)
 		if err != nil {
@@ -328,7 +382,15 @@ func (c *Controller) identityToken(ctx context.Context, sc scope, p rpc.Identity
 		c.log.WarnContext(ctx, "linear token refused for a session, renewed", "identity", name, "target", p.Target, "actor", sc.actor)
 	}
 	c.log.InfoContext(ctx, "identity token", "identity", name, "target", p.Target, "actor", sc.actor)
-	return rpc.IdentityTokenResult{Identity: name, Kind: id.Kind, Token: t.Token, Expires: t.Expires}, nil
+	res := rpc.IdentityTokenResult{Identity: name, Kind: id.Kind, Token: t.Token, Expires: t.Expires}
+	if config.IsAzDO(id.Kind) {
+		res.APIURL = id.AzDOBaseURL()
+		res.AuthScheme = id.AzDOAuthScheme()
+	} else if id.Kind == config.IdentityToken {
+		res.APIURL = id.APIURL
+		res.AuthScheme = id.TokenAuthScheme()
+	}
+	return res, nil
 }
 
 const (
@@ -424,6 +486,11 @@ func (c *Controller) probeIdentity(ctx context.Context, cfg *config.Config, name
 	}
 	if config.IsLinear(id.Kind) {
 		if _, err := c.linearFor(cfg, name).Viewer(ctx); err != nil {
+			return err
+		}
+	}
+	if config.IsAzDO(id.Kind) {
+		if _, err := c.azdoFor(cfg, name).Viewer(ctx); err != nil {
 			return err
 		}
 	}

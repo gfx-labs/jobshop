@@ -529,6 +529,20 @@ func (c *Controller) decisionResolve(ctx context.Context, sc scope, p rpc.Decisi
 		if err != nil {
 			return nil, err
 		}
+	} else if !plan.Ref.External.IsZero() {
+		switch p.Action {
+		case rpc.DecisionApprove:
+			intakeState := ""
+			if plan.Ref.External.Provider == config.TrackerAzDO {
+				intakeState = attention.AzDOIntakeState(c.config(), plan.Ref.External.Scope)
+			}
+			err = c.approveIssue(ctx, plan.Ref.External, intakeState, plan.IssueComment)
+		case rpc.DecisionReject:
+			err = c.rejectIssue(ctx, plan.Ref.External, plan.IssueComment)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, change := range plan.GitHubChanges() {
 		if err := c.githubWrite(ctx, plan.Ref.Repo, change); err != nil && (!change.AllowMissing || !github.IsNotFound(err)) {

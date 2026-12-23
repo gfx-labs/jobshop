@@ -17,15 +17,20 @@ import (
 // TargetLabel replaces ProposedLabel when a planner proposal is approved.
 const TargetLabel = "target"
 
-// Proposal is a decision ticket's proposal issue: a GitHub issue, or a
-// Linear issue key (meta.linear.issue, JOB-17), which wins when set.
+// Proposal is a decision ticket's proposal issue: a GitHub issue, a Linear
+// issue key (meta.linear.issue, JOB-17), or a provider-neutral meta.issue
+// reference (such as Azure DevOps Boards).
 type Proposal struct {
-	Repo   string
-	Issue  int
-	Linear string
+	Repo     string
+	Issue    int
+	Linear   string
+	External domain.IssueRef
 }
 
 func (r Proposal) String() string {
+	if !r.External.IsZero() {
+		return r.External.String()
+	}
 	if r.Linear != "" {
 		return r.Linear
 	}
@@ -33,6 +38,17 @@ func (r Proposal) String() string {
 }
 
 func proposalOf(t domain.Ticket, issueNumber func(any) int) (Proposal, bool) {
+	if ref, ok := domain.DecodeMeta[domain.IssueRef](t.Meta, domain.MetaIssue); ok && !ref.IsZero() {
+		switch ref.Provider {
+		case "linear":
+			return Proposal{Linear: ref.Key}, true
+		case "github":
+			n := issueNumber(ref.Key)
+			return Proposal{Repo: ref.Scope, Issue: n}, ref.Scope != "" && n > 0
+		default:
+			return Proposal{External: ref}, true
+		}
+	}
 	if issue := domain.MetaString(t.Meta, "linear", "issue"); issue != "" {
 		return Proposal{Linear: issue}, true
 	}
@@ -99,10 +115,10 @@ type IssueChange struct {
 	AllowMissing bool
 }
 
-// GitHubChanges plans the ordered writes. A dismissal and a Linear
-// proposal never change a GitHub issue.
+// GitHubChanges plans the ordered writes. A dismissal, Linear, or external
+// tracker proposal never changes a GitHub issue directly here.
 func (d Decision) GitHubChanges() []IssueChange {
-	if !d.HasIssue || d.Ref.Linear != "" {
+	if !d.HasIssue || d.Ref.Linear != "" || !d.Ref.External.IsZero() {
 		return nil
 	}
 	base := fmt.Sprintf("/repos/%s/issues/%d", d.Ref.Repo, d.Ref.Issue)
@@ -145,10 +161,13 @@ func (d Decision) Waiting(t domain.Ticket, now time.Time) bool {
 		return false
 	}
 	ref := d.Ref
-	if r, ok := proposalOf(t, d.issueNumber); ok && strings.EqualFold(r.Repo, ref.Repo) && r.Issue == ref.Issue && strings.EqualFold(r.Linear, ref.Linear) {
+	if r, ok := proposalOf(t, d.issueNumber); ok && strings.EqualFold(r.Repo, ref.Repo) && r.Issue == ref.Issue && strings.EqualFold(r.Linear, ref.Linear) && strings.EqualFold(r.External.CanonicalKey(), ref.External.CanonicalKey()) {
 		return true
 	}
 	text := t.Title + "\n" + t.Body
+	if !ref.External.IsZero() {
+		return strings.Contains(strings.ToLower(text), strings.ToLower(ref.External.CanonicalKey())) || ContainsKey(text, "#"+ref.External.Key)
+	}
 	if ref.Linear != "" {
 		return ContainsKey(text, ref.Linear)
 	}
@@ -188,4 +207,20 @@ func LinearIntakeState(cfg *config.Config, team string) string {
 		}
 	}
 	return "Todo"
+}
+
+// AzDOIntakeState returns the first configured intake state for project from
+// any azdo_issue_no_run scan signal, or "" when none is configured.
+func AzDOIntakeState(cfg *config.Config, project string) string {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Triggers)) {
+		for _, sig := range cfg.Triggers[name].When.Scan {
+			if sig.Signal != config.SignalAzDOIssueNoRun || !strings.EqualFold(sig.Project, project) {
+				continue
+			}
+			if s := config.SplitList(sig.States); len(s) > 0 {
+				return s[0]
+			}
+		}
+	}
+	return ""
 }

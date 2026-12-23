@@ -55,8 +55,17 @@ func (c *Config) checkScanTrigger(tr *Trigger) error {
 			}
 			continue
 		}
-		if s.Team != "" || s.States != "" || s.Labels != "" || s.SkipLabels != "" {
-			return fmt.Errorf("when.scan: team, states, labels and skip_labels are only for %s", SignalLinearIssueNoRun)
+		if s.Signal == SignalAzDOIssueNoRun {
+			if err := checkAzDOSignal(s); err != nil {
+				return err
+			}
+			if err := c.checkAzDOStart(tr, s); err != nil {
+				return err
+			}
+			continue
+		}
+		if s.Team != "" || s.Project != "" || s.WorkItemTypes != "" || s.AreaPath != "" || s.States != "" || s.Labels != "" || s.SkipLabels != "" {
+			return fmt.Errorf("when.scan: team, project, work_item_types, area_path, states, labels and skip_labels are only for %s or %s", SignalLinearIssueNoRun, SignalAzDOIssueNoRun)
 		}
 		builtin := slices.Contains(StoreSignals, s.Signal)
 		switch {
@@ -158,8 +167,8 @@ func checkLinearSignal(s ScanSignal) error {
 	if s.Script != "" || len(s.Args) > 0 {
 		return fmt.Errorf("when.scan: %s takes no script or args", s.Signal)
 	}
-	if s.Check != "" || s.Repo != "" || s.After != "" {
-		return fmt.Errorf("when.scan: %s takes team, states, labels, skip_labels, poll and grace, not check, repo or after", s.Signal)
+	if s.Check != "" || s.Repo != "" || s.After != "" || s.Project != "" || s.WorkItemTypes != "" || s.AreaPath != "" {
+		return fmt.Errorf("when.scan: %s takes team, states, labels, skip_labels, poll and grace, not check, repo, after or azdo fields", s.Signal)
 	}
 	if s.Team != "" && !linearTeamPattern.MatchString(s.Team) {
 		return fmt.Errorf("when.scan: %s team %q is not a Linear team key like ENG", s.Signal, s.Team)
@@ -193,11 +202,47 @@ func (c *Config) checkLinearStart(tr *Trigger, s ScanSignal) error {
 	return nil
 }
 
+// checkAzDOSignal validates an azdo_issue_no_run entry.
+func checkAzDOSignal(s ScanSignal) error {
+	if s.Script != "" || len(s.Args) > 0 {
+		return fmt.Errorf("when.scan: %s takes no script or args", s.Signal)
+	}
+	if s.Check != "" || s.Repo != "" || s.After != "" || s.Team != "" {
+		return fmt.Errorf("when.scan: %s takes project, states, labels, skip_labels, work_item_types, area_path, poll and grace, not check, repo, after or team", s.Signal)
+	}
+	return cmp.Or(s.Poll.check("when.scan: "+s.Signal+" poll"), s.Grace.checkNonNeg("when.scan: "+s.Signal+" grace"))
+}
+
+// checkAzDOStart validates start of an azdo_issue_no_run entry: a workflow
+// of an Azure DevOps work item the controller can start from its id alone.
+func (c *Config) checkAzDOStart(tr *Trigger, s ScanSignal) error {
+	if s.Start == "" {
+		return nil
+	}
+	if tr.Handler != "" {
+		return fmt.Errorf("when.scan: %s start is for a trigger with run, not handler", s.Signal)
+	}
+	wf, ok := c.Workflows[s.Start]
+	if !ok {
+		return fmt.Errorf("when.scan: %s start: unknown workflow %q", s.Signal, s.Start)
+	}
+	if wf.Tracker != TrackerAzDO || wf.Issue == "" || wf.PR != "" {
+		return fmt.Errorf("when.scan: %s start: workflow %s must have tracker azdo and an issue var", s.Signal, s.Start)
+	}
+	for _, k := range wf.Vars {
+		if _, packed := wf.PackVars[k]; k != wf.Issue && !packed {
+			return fmt.Errorf("when.scan: %s start: workflow %s needs var %s besides the issue", s.Signal, s.Start, k)
+		}
+	}
+	return nil
+}
+
 // ScanStart is the workflow a scan trigger starts directly for findings
-// of signal (linear_issue_no_run start), "" when the trigger's run does.
+// of signal (linear_issue_no_run or azdo_issue_no_run start), "" when the
+// trigger's run does.
 func (tr Trigger) ScanStart(signal string) string {
 	for _, s := range tr.When.Scan {
-		if s.Signal == signal && signal == SignalLinearIssueNoRun {
+		if s.Signal == signal && (signal == SignalLinearIssueNoRun || signal == SignalAzDOIssueNoRun) {
 			return s.Start
 		}
 	}

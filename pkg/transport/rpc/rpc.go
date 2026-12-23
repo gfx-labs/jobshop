@@ -117,13 +117,15 @@ type IdentityParams struct {
 
 // IdentityInfo describes one identity, without secrets.
 type IdentityInfo struct {
-	Name      string   `json:"name"`
-	Kind      string   `json:"kind"`
-	AppID     int64    `json:"app_id,omitempty"`
-	Owners    []string `json:"owners,omitempty"`
-	Repos     []string `json:"repos,omitempty"`
-	Workspace string   `json:"workspace,omitempty"`
-	Teams     []string `json:"teams,omitempty"`
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	AppID        int64    `json:"app_id,omitempty"`
+	Owners       []string `json:"owners,omitempty"`
+	Repos        []string `json:"repos,omitempty"`
+	Workspace    string   `json:"workspace,omitempty"`
+	Teams        []string `json:"teams,omitempty"`
+	Organization string   `json:"organization,omitempty"`
+	AzDOProjects []string `json:"azdo_projects,omitempty"`
 	// Projects and Pools that may act as the identity.
 	Projects []string `json:"projects,omitempty"`
 	Pools    []string `json:"pools,omitempty"`
@@ -142,10 +144,12 @@ type IdentityCheckResult struct {
 
 // IdentityTokenResult is a credential for a target.
 type IdentityTokenResult struct {
-	Identity string    `json:"identity"`
-	Kind     string    `json:"kind"`
-	Token    string    `json:"token"`
-	Expires  time.Time `json:"expires,omitzero"`
+	Identity   string    `json:"identity"`
+	Kind       string    `json:"kind"`
+	Token      string    `json:"token"`
+	APIURL     string    `json:"api_url,omitempty"`
+	AuthScheme string    `json:"auth_scheme,omitempty"`
+	Expires    time.Time `json:"expires,omitzero"`
 }
 
 // ShutdownParams stops the controller. All also ends every session; without

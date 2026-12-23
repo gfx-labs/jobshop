@@ -94,8 +94,15 @@ func PlanFinding(cfg *config.Config, name string, tr config.Trigger, s Finding, 
 		if !ok {
 			return rpc.RunStartParams{}, nil, fmt.Errorf("start: unknown workflow %q", workflow)
 		}
-		issue := strings.ToUpper(s.Subject)
-		p := rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{w.Issue: issue}, Key: "linear-" + issue}
+		var issue, runKey string
+		if w.Tracker == config.TrackerAzDO {
+			issue = strings.TrimPrefix(strings.TrimSpace(s.Subject), "#")
+			runKey = "azdo-" + issue
+		} else {
+			issue = strings.ToUpper(s.Subject)
+			runKey = "linear-" + issue
+		}
+		p := rpc.RunStartParams{Workflow: workflow, Vars: map[string]string{w.Issue: issue}, Key: runKey}
 		m[FindingMetaKey] = s.ID()
 		return p, m, nil
 	}
