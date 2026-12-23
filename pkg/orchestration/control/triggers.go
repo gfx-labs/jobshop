@@ -127,6 +127,14 @@ func (h triggerHost) LinearIssueBusy(ctx context.Context, key string) (bool, err
 	return h.c.linearSvc().HasOpenRun(ctx, key)
 }
 
+func (h triggerHost) AzDOIssues(ctx context.Context, cfg *config.Config, sig config.ScanSignal) ([]triggers.Finding, error) {
+	return h.c.signalAzDOIssues(ctx, cfg, sig)
+}
+
+func (h triggerHost) AzDOIssueBusy(ctx context.Context, scope, key string) (bool, error) {
+	return h.c.azdoIssueBusy(ctx, scope, key)
+}
+
 func (h triggerHost) Script(ctx context.Context, cfg *config.Config, name, entry string, timeout time.Duration, args map[string]any) (map[string]any, error) {
 	res, err := h.c.callHookSync(ctx, cfg, name, entry, timeout, args)
 	return res.Output, err

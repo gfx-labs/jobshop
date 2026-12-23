@@ -237,6 +237,7 @@ const (
 	runSourceIssue  = "issue"
 	runSourcePR     = "pr"
 	runSourceLinear = "linear"
+	runSourceAzDO   = "azdo"
 )
 
 // runSourceOf is the source of a run of w with vars, if w has one.
@@ -251,6 +252,16 @@ func runSourceOf(w config.Workflow, vars map[string]any) (runSource, bool) {
 	ref := strings.TrimSpace(fmt.Sprint(vars[name]))
 	if w.Tracker == config.TrackerLinear && kind == runSourceIssue {
 		return runSource{kind: runSourceLinear, ref: strings.ToUpper(ref)}, ref != ""
+	}
+	if w.Tracker == config.TrackerAzDO && kind == runSourceIssue {
+		if parsed, ok := domain.ParseIssueRef(config.TrackerAzDO, w.AzDOProject, ref); ok {
+			ref = parsed.Key
+		}
+		ref = strings.TrimPrefix(ref, "#")
+		if n, err := strconv.Atoi(ref); err != nil || n <= 0 || strings.TrimSpace(w.AzDOProject) == "" {
+			return runSource{}, false
+		}
+		return runSource{kind: runSourceAzDO, repo: strings.TrimSpace(w.AzDOProject), ref: ref}, true
 	}
 	ref = strings.TrimPrefix(ref, "#")
 	if n, err := strconv.Atoi(ref); err != nil || n <= 0 || w.Repo == "" {
@@ -274,6 +285,10 @@ func findingSource(tr config.Trigger, s triggers.Finding) (runSource, bool) {
 			}
 		case config.SignalLinearIssueNoRun:
 			return runSource{kind: runSourceLinear, ref: strings.ToUpper(s.Subject)}, true
+		case config.SignalAzDOIssueNoRun:
+			if n, err := strconv.Atoi(strings.TrimPrefix(s.Subject, "#")); err == nil && n > 0 && sig.Project != "" {
+				return runSource{kind: runSourceAzDO, repo: sig.Project, ref: strconv.Itoa(n)}, true
+			}
 		}
 	}
 	return runSource{}, false
@@ -284,6 +299,8 @@ func (s runSource) label() string {
 	switch s.kind {
 	case runSourceLinear:
 		return "Linear " + s.ref
+	case runSourceAzDO:
+		return "Azure Boards " + s.repo + "#" + s.ref
 	case runSourcePR:
 		return "PR " + s.repo + "#" + s.ref
 	}
@@ -324,6 +341,21 @@ func (c *Controller) readSourceTitle(ctx context.Context, cfg *config.Config, sr
 			return "", err
 		}
 		return cl.IssueTitle(ctx, src.ref)
+	}
+	if src.kind == runSourceAzDO {
+		cl, project, err := c.azdoForScope(cfg, src.repo)
+		if err != nil {
+			return "", err
+		}
+		n, err := strconv.Atoi(src.ref)
+		if err != nil || n <= 0 {
+			return "", fmt.Errorf("bad Azure DevOps work item id %q", src.ref)
+		}
+		wi, err := cl.GetWorkItem(ctx, project, n)
+		if err != nil {
+			return "", err
+		}
+		return wi.Title, nil
 	}
 	cl, err := c.githubForRepo(cfg, "", src.repo)
 	if err != nil {

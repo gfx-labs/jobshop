@@ -10,6 +10,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/azdo"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 )
 
@@ -185,6 +186,30 @@ func RunMeta(w config.Workflow, vars map[string]any) (json.RawMessage, error) {
 			"linear": lm,
 			"github": {"repo": w.Repo},
 		})
+	}
+	if w.Tracker == config.TrackerAzDO {
+		if strings.TrimSpace(w.AzDOProject) == "" {
+			return nil, fmt.Errorf("%w: workflow has tracker azdo but no azdo_project", domain.ErrInvalid)
+		}
+		raw := strings.TrimSpace(fmt.Sprint(vars[name]))
+		if ref, ok := domain.ParseIssueRef(config.TrackerAzDO, w.AzDOProject, raw); ok {
+			raw = ref.Key
+		}
+		id, err := azdo.ParseID(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s %q is not an Azure DevOps work item id", domain.ErrInvalid, name, vars[name])
+		}
+		meta := map[string]any{
+			domain.MetaIssue: domain.IssueRef{
+				Provider: config.TrackerAzDO,
+				Scope:    strings.TrimSpace(w.AzDOProject),
+				Key:      strconv.Itoa(id),
+			},
+		}
+		if w.Repo != "" {
+			meta["github"] = map[string]any{"repo": w.Repo}
+		}
+		return json.Marshal(meta)
 	}
 	var ref any = strings.TrimPrefix(fmt.Sprint(vars[name]), "#")
 	if n, err := strconv.Atoi(ref.(string)); err == nil {

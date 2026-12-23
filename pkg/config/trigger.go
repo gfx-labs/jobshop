@@ -116,10 +116,18 @@ const (
 	// (#287): open issues of Team matching States and Labels, minus
 	// SkipLabels, that no open run carries in meta.linear.issue.
 	SignalLinearIssueNoRun = "linear_issue_no_run"
+	// SignalAzDOIssueNoRun is computed by the controller from Azure DevOps
+	// Boards: open work items of Project matching States, Labels,
+	// WorkItemTypes, and AreaPath, minus SkipLabels, that no open run
+	// carries in meta.issue.
+	SignalAzDOIssueNoRun = "azdo_issue_no_run"
 )
 
 // DefaultLinearPoll is how often linear_issue_no_run reads Linear.
 const DefaultLinearPoll = 5 * time.Minute
+
+// DefaultAzDOPoll is how often azdo_issue_no_run reads Azure DevOps Boards.
+const DefaultAzDOPoll = 5 * time.Minute
 
 // StoreSignals lists the signals the controller computes itself.
 var StoreSignals = []string{SignalReadyUnclaimed, SignalPoolQuarantined, SignalStepIdle, SignalSessionSilent, SignalNeedsHuman, SignalBlocked, SignalResourceWait, SignalIngestWorker, SignalIngestBacklog}
@@ -146,16 +154,19 @@ type ScanSignal struct {
 	// Repo (owner/name) is the repo an issue_no_run check lists; only
 	// runs whose meta.github.repo matches hide an issue (#183).
 	Repo string `yaml:"repo"`
-	// linear_issue_no_run only (#287). Team is a Linear team key; empty
-	// turns the signal off, so a pack can list it unconditionally.
-	// States, Labels and SkipLabels are comma-separated names, matched
-	// case-insensitively; empty States or Labels match any. Poll is how
-	// often Linear is read (Go duration, default DefaultLinearPoll).
-	Team       string `yaml:"team"`
-	States     string `yaml:"states"`
-	Labels     string `yaml:"labels"`
-	SkipLabels string `yaml:"skip_labels"`
-	Poll       Dur    `yaml:"poll"`
+	// linear_issue_no_run and azdo_issue_no_run fields. Team is a Linear
+	// team key; Project is an Azure DevOps scope ("org/project" or
+	// "project"); empty turns the signal off so a pack can list it
+	// unconditionally. States, Labels, SkipLabels and WorkItemTypes are
+	// comma-separated names matched case-insensitively.
+	Team          string `yaml:"team"`
+	Project       string `yaml:"project,omitempty"`
+	WorkItemTypes string `yaml:"work_item_types,omitempty"`
+	AreaPath      string `yaml:"area_path,omitempty"`
+	States        string `yaml:"states"`
+	Labels        string `yaml:"labels"`
+	SkipLabels    string `yaml:"skip_labels"`
+	Poll          Dur    `yaml:"poll"`
 	// Grace skips issues updated (moved to Todo, edited) within it (JOB-26).
 	// Go duration; empty is off, so a fresh Todo issue starts at once. The
 	// fire-time store recheck already covers a run the planner just started.

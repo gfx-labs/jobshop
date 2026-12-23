@@ -112,6 +112,7 @@ func owners() []Owner {
 		{Pkg: "./pkg/integrations/issuetracker", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/github", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/linear", Target: "stay", Family: "integrations", Child: "-"},
+		{Pkg: "./pkg/integrations/azdo", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/identity", Target: "stay", Family: "integrations", Child: "-"},
 		{Pkg: "./pkg/integrations/internal/transport", Target: "stay (token renewal and body limit both clients share)", Family: "integrations", Child: "-"},
 

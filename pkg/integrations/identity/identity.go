@@ -110,7 +110,7 @@ func (m *Minter) Token(ctx context.Context, name string, id config.Identity, tar
 		t.Identity, t.Kind = name, id.Kind
 		m.cache[key] = t
 		return t, nil
-	case config.IdentityLinear, config.IdentityGitHubToken, config.IdentityToken:
+	case config.IdentityLinear, config.IdentityGitHubToken, config.IdentityToken, config.IdentityAzDO:
 		b, err := config.ReadSecret(ctx, id.TokenFile)
 		if err != nil {
 			return Token{}, fmt.Errorf("identity %s: %w", name, err)

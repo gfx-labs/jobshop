@@ -20,6 +20,7 @@ import (
 const (
 	SourceGitHub = "github"
 	SourceLinear = "linear"
+	SourceAzDO   = "azdo"
 )
 
 // Delivery is one spooled webhook delivery.
@@ -41,7 +42,7 @@ var ErrBadDelivery = errors.New("ingest: bad delivery")
 // schemaVersion is PRAGMA user_version once schema is applied. One
 // table needs no migration tool; a later change bumps this and adds a
 // step in OpenSpool.
-const schemaVersion = 4
+const schemaVersion = 5
 
 const schema = `
 CREATE TABLE IF NOT EXISTS spool (
@@ -104,6 +105,26 @@ UPDATE spool_bad SET received_at = received_at * 1000000, moved_at = moved_at * 
 PRAGMA user_version = 4;
 `
 
+// schemaV5 allows additional webhook sources (such as azdo) in spool
+// without rebuilding the table for each new tracker.
+const schemaV5 = `
+CREATE TABLE spool_new (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint    TEXT NOT NULL,
+  source      TEXT NOT NULL CHECK (source <> ''),
+  delivery_id TEXT NOT NULL,
+  kind        TEXT NOT NULL DEFAULT '',
+  received_at INTEGER NOT NULL,
+  headers     TEXT NOT NULL DEFAULT '{}',
+  payload     TEXT NOT NULL,
+  UNIQUE (source, delivery_id)
+);
+INSERT INTO spool_new SELECT id, endpoint, source, delivery_id, kind, received_at, headers, payload FROM spool;
+DROP TABLE spool;
+ALTER TABLE spool_new RENAME TO spool;
+PRAGMA user_version = 5;
+`
+
 // Spool is the receiver's own SQLite database (#339). Only the receiver
 // writes rows and only the drain deletes them, so the main jobshop.db
 // keeps one writer and the receiver works while the controller is down.
@@ -155,6 +176,12 @@ func OpenSpool(ctx context.Context, path string) (*Spool, error) {
 			return nil, fmt.Errorf("ingest spool %s: %w", path, err)
 		}
 	}
+	if v < 5 {
+		if err := migrateTx(ctx, db, schemaV5); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("ingest spool %s: %w", path, err)
+		}
+	}
 	return &Spool{db: db}, nil
 }
 
@@ -178,7 +205,7 @@ func (s *Spool) Close() error { return s.db.Close() }
 // Write stores d. It returns false when a delivery with the same source
 // and delivery id is already spooled; nothing changes then.
 func (s *Spool) Write(ctx context.Context, d Delivery) (bool, error) {
-	if (d.Source != SourceGitHub && d.Source != SourceLinear && d.Source != SourceGeneric) || d.DeliveryID == "" || d.Endpoint == "" {
+	if (d.Source != SourceGitHub && d.Source != SourceLinear && d.Source != SourceAzDO && d.Source != SourceGeneric) || d.DeliveryID == "" || d.Endpoint == "" {
 		return false, fmt.Errorf("%w: endpoint %q source %q id %q", ErrBadDelivery, d.Endpoint, d.Source, d.DeliveryID)
 	}
 	hdr, err := json.Marshal(d.Headers)

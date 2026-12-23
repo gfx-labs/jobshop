@@ -39,11 +39,12 @@ func VerifyHMACSHA256(sig string, key, body []byte) bool {
 }
 
 // DefaultWebhookSources returns the built-in webhook sources keyed by
-// endpoint source name ("github", "linear", "generic").
+// endpoint source name ("github", "linear", "azdo", "generic").
 func DefaultWebhookSources() map[string]WebhookSource {
 	return map[string]WebhookSource{
 		config.IngestGitHub:  githubWebhookSource{},
 		config.IngestLinear:  linearWebhookSource{},
+		config.IngestAzDO:    azdoWebhookSource{},
 		config.IngestGeneric: genericWebhookSource{},
 	}
 }

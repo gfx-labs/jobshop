@@ -231,6 +231,14 @@ func (h *stubHost) LinearIssueBusy(ctx context.Context, key string) (bool, error
 	return h.linearBusy(ctx, key)
 }
 
+func (h *stubHost) AzDOIssues(context.Context, *config.Config, config.ScanSignal) ([]Finding, error) {
+	return nil, nil
+}
+
+func (h *stubHost) AzDOIssueBusy(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func (h *stubHost) Script(context.Context, *config.Config, string, string, time.Duration, map[string]any) (map[string]any, error) {
 	return nil, nil
 }

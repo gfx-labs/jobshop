@@ -74,7 +74,7 @@ func InboxItem(r Row) (domain.InboxItem, error) {
 	if err != nil {
 		return domain.InboxItem{}, err
 	}
-	if d.Source != SourceGitHub && d.Source != SourceLinear && d.Source != SourceGeneric {
+	if d.Source != SourceGitHub && d.Source != SourceLinear && d.Source != SourceAzDO && d.Source != SourceGeneric {
 		return domain.InboxItem{}, fmt.Errorf("unknown source %q", d.Source)
 	}
 	it := domain.InboxItem{
@@ -84,6 +84,8 @@ func InboxItem(r Row) (domain.InboxItem, error) {
 	switch d.Source {
 	case SourceGitHub:
 		err = githubSubject(&it, d.Payload)
+	case SourceAzDO:
+		err = azdoSubject(&it, d.Payload)
 	case SourceGeneric:
 		err = genericSubject(&it, d)
 	default:
@@ -208,4 +210,9 @@ func GitHubKey(repo, kind, id string, at time.Time) string {
 // LinearKey is the natural key of a Linear comment.
 func LinearKey(id string, created time.Time) string {
 	return fmt.Sprintf("linear:comment:%s:%s", id, created.UTC().Format(time.RFC3339))
+}
+
+// AzDOKey is the natural key of an Azure DevOps work item comment.
+func AzDOKey(scope string, workItemID int64, commentID string, at time.Time) string {
+	return fmt.Sprintf("azdo:comment:%s#%d:%s:%s", strings.ToLower(scope), workItemID, commentID, at.UTC().Format(time.RFC3339))
 }

@@ -63,6 +63,10 @@ type Signals interface {
 	// rechecks one issue just before its run starts.
 	LinearIssues(ctx context.Context, cfg *config.Config, sig config.ScanSignal) ([]Finding, error)
 	LinearIssueBusy(ctx context.Context, key string) (bool, error)
+	// AzDOIssues are the azdo_issue_no_run findings; AzDOIssueBusy
+	// rechecks one work item just before its run starts.
+	AzDOIssues(ctx context.Context, cfg *config.Config, sig config.ScanSignal) ([]Finding, error)
+	AzDOIssueBusy(ctx context.Context, scope, key string) (bool, error)
 	// Script calls a signal script (name is for logs and spans) and returns
 	// its dict.
 	Script(ctx context.Context, cfg *config.Config, name, entry string, timeout time.Duration, args map[string]any) (map[string]any, error)
@@ -90,6 +94,24 @@ func (e *Engine) runScan(ctx context.Context, cfg *config.Config, name string, t
 			}
 			if busy {
 				e.log().InfoContext(ctx, "finding skipped: issue got a run during the scan", "trigger", name, "key", key)
+				continue
+			}
+		}
+		if s.Signal == config.SignalAzDOIssueNoRun {
+			scope := ""
+			for _, sig := range tr.When.Scan {
+				if sig.Signal == config.SignalAzDOIssueNoRun {
+					scope = sig.Project
+					break
+				}
+			}
+			busy, err := e.host.AzDOIssueBusy(ctx, scope, s.Subject)
+			if err != nil {
+				e.log().ErrorContext(ctx, "finding recheck", "trigger", name, "key", key, "err", err)
+				continue
+			}
+			if busy {
+				e.log().InfoContext(ctx, "finding skipped: work item got a run during the scan", "trigger", name, "key", key)
 				continue
 			}
 		}
@@ -304,6 +326,8 @@ func (e *Engine) detect(ctx context.Context, rd *scanReads, cfg *config.Config, 
 			found, err = e.host.Ingest(ctx, cfg, sig.Signal)
 		case config.SignalLinearIssueNoRun:
 			found, err = e.host.LinearIssues(ctx, cfg, sig)
+		case config.SignalAzDOIssueNoRun:
+			found, err = e.host.AzDOIssues(ctx, cfg, sig)
 		default:
 			if sig.Script != "" {
 				found, err = e.signalScript(ctx, cfg, sig)

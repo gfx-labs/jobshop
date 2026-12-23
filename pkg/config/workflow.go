@@ -22,6 +22,7 @@ var OutcomePattern = pack.NamePattern
 const (
 	TrackerGitHub = "github"
 	TrackerLinear = "linear"
+	TrackerAzDO   = "azdo"
 )
 
 // Workflow is an ordered list of steps started as one run (docs/plan.md
@@ -48,15 +49,22 @@ type Workflow struct {
 	// Repo is the GitHub repo (owner/name) the issue or PR lives in,
 	// copied into meta.github.repo. Required with issue or pr (#183).
 	Repo string `yaml:"repo"`
-	// Tracker is where the issue var's issue lives: "github" (default)
-	// or "linear" (#201). With linear, the issue var holds a key such as
-	// ENG-123, runs get meta.linear = {workspace, issue}, and Repo is the
-	// code repo for PRs (meta.github.repo).
+	// Tracker is where the issue var's issue lives: "github" (default),
+	// "linear" (#201), or "azdo" (Azure DevOps Boards). With linear, the
+	// issue var holds a key such as ENG-123, runs get meta.linear =
+	// {workspace, issue}, and Repo is the code repo for PRs. With azdo,
+	// the issue var holds a work item id, runs get meta.issue =
+	// {provider: "azdo", scope: azdo_project, key: "<id>"}, and Repo is
+	// optional for PRs.
 	Tracker string `yaml:"tracker"`
 	// LinearWorkspace names the Linear workspace. With linear it may be
 	// empty at load (a github instance whose Linear vars are unset, #652);
 	// starting a run of the workflow then fails.
 	LinearWorkspace string `yaml:"linear_workspace"`
+	// AzDOProject names the Azure DevOps scope ("org/project" or "project")
+	// for tracker: azdo workflows. May be empty at load; starting a run
+	// then fails until set.
+	AzDOProject string `yaml:"azdo_project,omitempty"`
 	// EscalatePool gets the escalation ticket when a run needs a human.
 	EscalatePool string `yaml:"escalate_pool"`
 	// Escalate opens an escalation chat for the run's escalation tickets
@@ -379,7 +387,7 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 	if w.Issue != "" && w.PR != "" {
 		return errors.New("set issue or pr, not both")
 	}
-	if (w.Issue != "" || w.PR != "") && w.Repo == "" {
+	if (w.Issue != "" || w.PR != "") && w.Repo == "" && w.Tracker != TrackerAzDO {
 		return errors.New("repo (owner/name) is required with issue or pr")
 	}
 	if w.Repo != "" && !RepoPattern.MatchString(w.Repo) {
@@ -390,12 +398,25 @@ func (c *Config) checkWorkflow(name string, w *Workflow) error {
 		if w.LinearWorkspace != "" {
 			return errors.New("linear_workspace needs tracker: linear")
 		}
+		if w.AzDOProject != "" {
+			return errors.New("azdo_project needs tracker: azdo")
+		}
 	case TrackerLinear:
 		if w.Issue == "" {
 			return errors.New("tracker linear needs issue")
 		}
+		if w.AzDOProject != "" {
+			return errors.New("azdo_project needs tracker: azdo")
+		}
+	case TrackerAzDO:
+		if w.Issue == "" {
+			return errors.New("tracker azdo needs issue")
+		}
+		if w.LinearWorkspace != "" {
+			return errors.New("linear_workspace needs tracker: linear")
+		}
 	default:
-		return fmt.Errorf("tracker %q must be %q or %q", w.Tracker, TrackerGitHub, TrackerLinear)
+		return fmt.Errorf("tracker %q must be %q, %q or %q", w.Tracker, TrackerGitHub, TrackerLinear, TrackerAzDO)
 	}
 	if w.EscalatePool != "" {
 		if _, ok := c.Pools[w.EscalatePool]; !ok {

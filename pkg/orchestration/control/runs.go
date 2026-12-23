@@ -12,6 +12,7 @@ import (
 
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/integrations/azdo"
 	"github.com/gfx-labs/jobshop/pkg/integrations/linear"
 	"github.com/gfx-labs/jobshop/pkg/orchestration/workflow"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
@@ -42,8 +43,14 @@ func (c *Controller) runStart(ctx context.Context, sc scope, p rpc.RunStartParam
 func (c *Controller) eligibleRun(ctx context.Context, p rpc.RunStartParams) error {
 	cfg := c.config()
 	w, ok := cfg.Workflows[p.Workflow]
-	if !ok || w.Tracker != config.TrackerLinear || w.Issue == "" || w.PR != "" {
+	if !ok || w.Issue == "" || w.PR != "" {
 		return nil // planRun reports an unknown workflow
+	}
+	if w.Tracker == config.TrackerAzDO {
+		return c.eligibleAzDORun(ctx, cfg, w, p)
+	}
+	if w.Tracker != config.TrackerLinear {
+		return nil
 	}
 	key := strings.ToUpper(strings.TrimSpace(p.Vars[w.Issue]))
 	if !linear.KeyPattern.MatchString(key) {
@@ -84,6 +91,49 @@ func (c *Controller) eligibleRun(ctx context.Context, p rpc.RunStartParams) erro
 	e := linear.Eligible(is, linearSkipLabels(cfg, key), open)
 	if !e.Eligible {
 		return fmt.Errorf("%w: %s is not eligible: %s (--force starts it anyway)", domain.ErrInvalid, key, e.Reason)
+	}
+	return nil
+}
+
+func (c *Controller) eligibleAzDORun(ctx context.Context, cfg *config.Config, w config.Workflow, p rpc.RunStartParams) error {
+	scope := strings.TrimSpace(w.AzDOProject)
+	if scope == "" {
+		return nil // planRun reports missing azdo_project
+	}
+	raw := strings.TrimSpace(p.Vars[w.Issue])
+	if ref, ok := domain.ParseIssueRef(config.TrackerAzDO, scope, raw); ok {
+		raw = ref.Key
+	}
+	id, err := azdo.ParseID(raw)
+	if err != nil {
+		return nil // planRun reports bad id
+	}
+	if p.Key != "" {
+		if _, err := store.OpenRun(ctx, c.store, p.Workflow, p.Key); err == nil {
+			return nil
+		}
+	}
+	cl, project, err := c.azdoForScope(cfg, scope)
+	if err != nil {
+		return fmt.Errorf("%w: intake gate for %s#%d: %w (--force skips the gate)", domain.ErrInvalid, scope, id, err)
+	}
+	actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	wi, err := cl.GetContext(actx, project, id)
+	if err != nil {
+		return fmt.Errorf("%w: intake gate for %s#%d: %w (--force skips the gate)", domain.ErrInvalid, scope, id, err)
+	}
+	openMap, err := c.openAzDORunKeys(ctx)
+	if err != nil {
+		return err
+	}
+	open := openAzDORunID(openMap, scope, fmt.Sprint(id))
+	if len(p.After) > 0 {
+		wi.Blockers = nil
+	}
+	e := azdo.Eligible(wi, azdoSkipLabels(cfg, scope), open)
+	if !e.Eligible {
+		return fmt.Errorf("%w: %s#%d is not eligible: %s (--force starts it anyway)", domain.ErrInvalid, scope, id, e.Reason)
 	}
 	return nil
 }

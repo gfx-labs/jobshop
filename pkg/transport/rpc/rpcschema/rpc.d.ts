@@ -759,6 +759,8 @@ export interface IdentityInfo {
   repos?: string[];
   workspace?: string;
   teams?: string[];
+  organization?: string;
+  azdo_projects?: string[];
   projects?: string[];
   pools?: string[];
 }
@@ -772,6 +774,8 @@ export interface IdentityTokenResult {
   identity: string;
   kind: string;
   token: string;
+  api_url?: string;
+  auth_scheme?: string;
   expires?: string;
 }
 

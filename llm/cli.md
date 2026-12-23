@@ -455,6 +455,41 @@ Commands:
     Raw GraphQL call: LINEAR_API_KEY if set, else the team's identity. Mutations
     ask the guard (linear-api-mutation).
 
+  azdo show (issue) <ref> [flags]
+    Print an Azure DevOps work item and its comments as JSON.
+
+  azdo context <ref> [flags]
+    Print a work item with tags, blockers, children, state, assignee and
+    comments as JSON.
+
+  azdo list [flags]
+    Query work items via WIQL as JSON.
+
+  azdo comment <ref> <body> [flags]
+    Add a markdown comment to a work item.
+
+  azdo state <ref> <state> [flags]
+    Move a work item to a new state (e.g. Active or Closed).
+
+  azdo tag <ref> <action> <tags> ... [flags]
+    Add or remove tags: azdo tag <REF> add|remove <tag>...
+
+  azdo create --title=STRING [flags]
+    Create a work item in Azure DevOps Boards.
+
+  azdo update <ref> [flags]
+    Update title, description, state, assignee or tags on a work item.
+
+  azdo eligible <ref> [flags]
+    Intake gate: print whether a work item may start a run. Exits 1 when not
+    eligible.
+
+  azdo states [flags]
+    List workflow states and categories for a work item type.
+
+  azdo api <method> <path> [flags]
+    Raw authenticated REST call against the Azure DevOps organization API.
+
   recall <query> ... [flags]
     Search past comments, session journals and learnings. Run it on a failure
     and before asking a human.
@@ -714,7 +749,7 @@ Flags:
 ```
 Usage: jobshop ingest <command> [flags]
 
-Receive GitHub and Linear webhooks into the ingest spool.
+Receive GitHub, Linear and Azure DevOps webhooks into the ingest spool.
 
 Flags:
   -h, --help             Show context-sensitive help.
@@ -3998,8 +4033,8 @@ Flags:
 ```
 Usage: jobshop identity <command> [flags]
 
-GitHub App and Linear identities: list, check, tokens and the git credential
-helper.
+GitHub App, Linear and Azure DevOps identities: list, check, tokens and the git
+credential helper.
 
 Flags:
   -h, --help             Show context-sensitive help.
@@ -4642,6 +4677,389 @@ Flags:
                                  @file reads the file).
       --input=STRING             Request body file, - for stdin: a JSON request
                                  or bare GraphQL.
+```
+
+## jobshop azdo
+
+```
+Usage: jobshop azdo <command> [flags]
+
+Read, comment on, tag and move Azure DevOps Boards work items as the identity
+for their project.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+Commands:
+  azdo show (issue) <ref> [flags]
+    Print an Azure DevOps work item and its comments as JSON.
+
+  azdo context <ref> [flags]
+    Print a work item with tags, blockers, children, state, assignee and
+    comments as JSON.
+
+  azdo list [flags]
+    Query work items via WIQL as JSON.
+
+  azdo comment <ref> <body> [flags]
+    Add a markdown comment to a work item.
+
+  azdo state <ref> <state> [flags]
+    Move a work item to a new state (e.g. Active or Closed).
+
+  azdo tag <ref> <action> <tags> ... [flags]
+    Add or remove tags: azdo tag <REF> add|remove <tag>...
+
+  azdo create --title=STRING [flags]
+    Create a work item in Azure DevOps Boards.
+
+  azdo update <ref> [flags]
+    Update title, description, state, assignee or tags on a work item.
+
+  azdo eligible <ref> [flags]
+    Intake gate: print whether a work item may start a run. Exits 1 when not
+    eligible.
+
+  azdo states [flags]
+    List workflow states and categories for a work item type.
+
+  azdo api <method> <path> [flags]
+    Raw authenticated REST call against the Azure DevOps organization API.
+```
+
+## jobshop azdo show
+
+```
+Usage: jobshop azdo show (issue) <ref> [flags]
+
+Print an Azure DevOps work item and its comments as JSON.
+
+Arguments:
+  <ref>    Work item reference: <id>, <org/project>#<id> or
+           azdo:<org/project>#<id>.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+```
+
+## jobshop azdo context
+
+```
+Usage: jobshop azdo context <ref> [flags]
+
+Print a work item with tags, blockers, children, state, assignee and comments as
+JSON.
+
+Arguments:
+  <ref>    Work item reference.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+```
+
+## jobshop azdo list
+
+```
+Usage: jobshop azdo list [flags]
+
+Query work items via WIQL as JSON.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+      --state=STATE,...          Filter by state name (repeatable).
+      --tag=TAG,...              Require tag (repeatable).
+      --skip-tag=SKIP-TAG,...    Exclude work items carrying tag (repeatable).
+      --type=TYPE,...            Filter by work item type, e.g. Bug, User Story
+                                 (repeatable).
+      --area=STRING              Filter by AreaPath UNDER prefix.
+      --iteration=STRING         Filter by IterationPath UNDER prefix.
+      --limit=50                 Maximum work items to return.
+```
+
+## jobshop azdo comment
+
+```
+Usage: jobshop azdo comment <ref> <body> [flags]
+
+Add a markdown comment to a work item.
+
+Arguments:
+  <ref>     Work item reference.
+  <body>    Markdown comment text. Use - to read stdin.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+```
+
+## jobshop azdo state
+
+```
+Usage: jobshop azdo state <ref> <state> [flags]
+
+Move a work item to a new state (e.g. Active or Closed).
+
+Arguments:
+  <ref>      Work item reference.
+  <state>    Target state name, e.g. Active, Resolved, Closed.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+```
+
+## jobshop azdo tag
+
+```
+Usage: jobshop azdo tag <ref> <action> <tags> ... [flags]
+
+Add or remove tags: azdo tag <REF> add|remove <tag>...
+
+Arguments:
+  <ref>         Work item reference.
+  <action>      add or remove.
+  <tags> ...    Tags to add or remove.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+```
+
+## jobshop azdo create
+
+```
+Usage: jobshop azdo create --title=STRING [flags]
+
+Create a work item in Azure DevOps Boards.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+      --type="Task"              Work item type (e.g. Task, Bug, User Story).
+      --title=STRING             Work item title.
+      --description=STRING       Description text. Use - to read stdin.
+      --state=STRING             Initial state name.
+      --tag=TAG,...              Tag to add (repeatable).
+      --assignee=STRING          Assignee display name or email.
+      --area=STRING              AreaPath.
+      --iteration=STRING         IterationPath.
+      --parent=INT               Optional parent work item id.
+```
+
+## jobshop azdo update
+
+```
+Usage: jobshop azdo update <ref> [flags]
+
+Update title, description, state, assignee or tags on a work item.
+
+Arguments:
+  <ref>    Work item reference.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+      --title=STRING             New title.
+      --description=STRING       New description. Use - to read stdin.
+      --state=STRING             New state.
+      --assignee=STRING          New assignee display name or email.
+      --add-tag=ADD-TAG,...      Tag to add (repeatable).
+      --remove-tag=REMOVE-TAG,...
+                                 Tag to remove (repeatable).
+```
+
+## jobshop azdo eligible
+
+```
+Usage: jobshop azdo eligible <ref> [flags]
+
+Intake gate: print whether a work item may start a run. Exits 1 when not
+eligible.
+
+Arguments:
+  <ref>    Work item reference.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+      --skip-tag=SKIP-TAG,...    Tag that disqualifies the work item
+                                 (repeatable).
+```
+
+## jobshop azdo states
+
+```
+Usage: jobshop azdo states [flags]
+
+List workflow states and categories for a work item type.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+      --type="User Story"        Work item type (e.g. User Story, Bug, Task).
+```
+
+## jobshop azdo api
+
+```
+Usage: jobshop azdo api <method> <path> [flags]
+
+Raw authenticated REST call against the Azure DevOps organization API.
+
+Arguments:
+  <method>    HTTP method.
+  <path>      Path relative to the Azure DevOps organization base URL.
+
+Flags:
+  -h, --help                     Show context-sensitive help.
+      --root=STRING              Jobshop root directory (holds jobshop.yaml,
+                                 the database, sockets and sessions). Default:
+                                 nearest ancestor of the cwd containing
+                                 jobshop.yaml ($JOBSHOP_ROOT).
+      --socket=STRING            Socket to talk to. Defaults to the session
+                                 CLI socket, else the root's admin socket
+                                 ($JOBSHOP_SOCKET).
+
+  -p, --project=STRING           Azure DevOps scope (org/project or project)
+                                 ($JOBSHOP_AZDO_PROJECT).
+      --allow-secret-findings    Send writes that hold a secret finding (admin
+                                 callers only).
+
+      --query=STRING             Optional raw query string (e.g.
+                                 api-version=7.1).
+      --body=STRING              Optional request body. Use - to read stdin.
+      --content-type="application/json"
+                                 Request Content-Type header.
 ```
 
 ## jobshop recall

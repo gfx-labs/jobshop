@@ -44,7 +44,10 @@ func (h queueHost) Clock() clock.Clock               { return h.c.clk() }
 func (h queueHost) Store() store.Store               { return h.c.store }
 func (h queueHost) SpoolPath() string                { return h.c.config().Ingest.SpoolPath(h.c.root) }
 func (h queueHost) WakeWaits(its []domain.InboxItem) { h.c.waits.Items(its) }
-func (h queueHost) Drained(its []domain.InboxItem)   { h.c.linearSvc().Delivered(its) }
+func (h queueHost) Drained(its []domain.InboxItem) {
+	h.c.linearSvc().Delivered(its)
+	h.c.azdoWebhookDelivered(its)
+}
 
 // Ingest split mode (#443, docs/notes/443-ingest-workers.md). With
 // ingest.workers external the controller does not admit; `jobshop ingest
@@ -443,12 +446,35 @@ func (c *Controller) intakeIssue(ctx context.Context, cfg *config.Config, projec
 	return c.intake(ctx, cfg, project, "intake/"+key, x)
 }
 
-// intakeRun gates a run start for a Linear workflow. Started from a pass
-// (a trigger), the Linear read and the hooks run outside the tick like a
+// intakeRun gates a run start for a Linear or Azure DevOps workflow. Started
+// from a pass (a trigger), the read and hooks run outside the tick like a
 // check (JOB-103): the start returns triggers.ErrCheckPending and the replay has
 // the answer.
 func (c *Controller) intakeRun(ctx context.Context, cfg *config.Config, plan workflow.RunPlan) error {
-	if plan.Workflow.Tracker != config.TrackerLinear || !hasIntakeHooks(cfg) {
+	if !hasIntakeHooks(cfg) {
+		return nil
+	}
+	if plan.Workflow.Tracker == config.TrackerAzDO {
+		ref, ok := domain.TicketIssueRef(plan.Meta)
+		if !ok {
+			return nil
+		}
+		res, err := triggers.OffTick(ctx, triggers.Need{
+			Key: "intake\x00" + plan.Project + "\x00" + ref.CanonicalKey(), Poller: "intake", Timeout: intakeTimeout,
+			Run: func(ctx context.Context) triggers.Result {
+				return triggers.Result{Val: c.intakeExternalIssue(ctx, cfg, plan.Project, ref)}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		a, _ := res.Val.(hooks.Answer)
+		if a.Decision == domain.GuardAllow {
+			return nil
+		}
+		return fmt.Errorf("%w: intake hook %s for %s: %s", rpc.ErrForbidden, a.Decision, ref.CanonicalKey(), a.Reason)
+	}
+	if plan.Workflow.Tracker != config.TrackerLinear {
 		return nil
 	}
 	key := domain.MetaString(plan.Meta, "linear", "issue")
@@ -480,6 +506,83 @@ func (c *Controller) linearIssue(ctx context.Context, cfg *config.Config, key st
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	return cl.GetIssue(ctx, key)
+}
+
+func (c *Controller) intakeExternalIssue(ctx context.Context, cfg *config.Config, project string, ref domain.IssueRef) hooks.Answer {
+	key := ref.CanonicalKey()
+	x := intakeExtra{Source: "run_start", Issue: key}
+	tr, ok := c.trackers().Get(ref.Provider)
+	if !ok {
+		a := hooks.Answer{Decision: domain.GuardDeny, Reason: "intake: unknown tracker " + ref.Provider}
+		c.refuseExternalIntake(ctx, cfg, project, "intake/"+key, ref, x, a)
+		return a
+	}
+	tctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	is, err := tr.GetIssue(tctx, ref)
+	cancel()
+	if err != nil {
+		a := hooks.Answer{Decision: domain.GuardDeny, Reason: "intake: read " + key + ": " + err.Error()}
+		c.refuseExternalIntake(ctx, cfg, project, "intake/"+key, ref, x, a)
+		return a
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n%s\n", is.Title, is.Description)
+	for _, cm := range is.Comments {
+		if cm.Self {
+			continue
+		}
+		fmt.Fprintf(&b, "\n[%s] %s:\n%s\n", cm.At.UTC().Format(time.RFC3339), cm.Author, cm.Body)
+	}
+	x.Text = b.String()
+	if r, ok := c.askedHuman(ctx, "intake/"+key); ok {
+		return hooks.Answer{Decision: r.Decision, Reason: r.Reason}
+	}
+	raw, err := json.Marshal(x)
+	if err != nil {
+		return hooks.Answer{Decision: domain.GuardDeny, Reason: "intake event: " + err.Error()}
+	}
+	a := c.runHooks(ctx, cfg, hooks.GuardEvent{On: config.HookIntake, Target: x.Issue, Project: project, Extra: raw})
+	if a.Decision != domain.GuardAllow {
+		c.refuseExternalIntake(ctx, cfg, project, "intake/"+key, ref, x, a)
+	}
+	return a
+}
+
+func (c *Controller) refuseExternalIntake(ctx context.Context, cfg *config.Config, project, key string, ref domain.IssueRef, x intakeExtra, a hooks.Answer) {
+	c.log.InfoContext(ctx, "intake refused", "issue", x.Issue, "source", x.Source, "decision", a.Decision, "reason", a.Reason)
+	if w, ok := c.trackers().Writer(ref.Provider); ok {
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err := w.AddLabel(lctx, ref, triggers.NeedsHumanLabel)
+		cancel()
+		if err != nil {
+			c.log.WarnContext(ctx, "intake: label", "issue", x.Issue, "err", err)
+		}
+	}
+	open, err := c.store.List(ctx, store.Filter{MetaPack: hookMetaPack, MetaKey: "key", MetaValue: key, Order: store.OrderNewest, Limit: 1})
+	if err == nil && len(open) > 0 && open[0].Status != domain.StatusClosed {
+		return
+	}
+	meta, err := json.Marshal(map[string]any{hookMetaPack: map[string]string{"key": key}, domain.MetaIssue: ref})
+	if err != nil {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "An intake hook refused %s issue %s text (%s): %s\n\nReason: %s\n", ref.Provider, ref.String(), x.Source, a.Decision, a.Reason)
+	labels := []string{triggers.NeedsHumanLabel}
+	if a.Decision == domain.GuardAskHuman {
+		labels = append(labels, attention.QuestionLabel)
+		b.WriteString("\nQuestion: may this text reach an agent prompt?")
+	}
+	b.WriteString("\nClose done to allow it, close with any other resolution to keep it out.")
+	if project == "" {
+		project = cfg.DefaultProject
+	}
+	if _, err := store.Create(ctx, c.store, "controller", store.NewTicket{
+		Project: project, Kind: domain.KindTask, Title: "Intake refused: " + ref.String(),
+		Body: b.String(), Labels: labels, Meta: meta,
+	}); err != nil {
+		c.log.WarnContext(ctx, "intake: ticket", "issue", x.Issue, "err", err)
+	}
 }
 
 // refuseIntake labels the Linear issue needs-human and files one

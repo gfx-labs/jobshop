@@ -59,12 +59,13 @@ type Ingest struct {
 const (
 	IngestGitHub = "github"
 	IngestLinear = "linear"
+	IngestAzDO   = "azdo"
 	// IngestGeneric is any other HMAC-signed JSON sender (#399).
 	IngestGeneric = "generic"
 )
 
 // IngestSources are the endpoint sources.
-var IngestSources = []string{IngestGitHub, IngestLinear, IngestGeneric}
+var IngestSources = []string{IngestGitHub, IngestLinear, IngestAzDO, IngestGeneric}
 
 // IngestEndpoint is one webhook endpoint (#339).
 type IngestEndpoint struct {
@@ -79,6 +80,9 @@ type IngestEndpoint struct {
 	// Repos, GitHub only, allows deliveries for these owner/name repos.
 	// Empty allows all, including deliveries with no repository.
 	Repos []string `yaml:"repos"`
+	// Projects, Azure DevOps only, allows deliveries for these project names.
+	// Empty allows all projects.
+	Projects []string `yaml:"projects,omitempty"`
 	// SignatureHeader, generic only, is the request header holding the
 	// hex HMAC-SHA256 of the raw body, after SignaturePrefix (e.g.
 	// "sha256=") is cut. DeliveryIDHeader, if set, names the sender's
@@ -107,15 +111,17 @@ type IngestMap struct {
 	NaturalKey string `yaml:"natural_key" json:"natural_key,omitempty"`
 }
 
-// LinearWebhookPath is the shared path of implicit identity endpoints.
+// LinearWebhookPath is the shared path of implicit Linear identity endpoints.
 const LinearWebhookPath = "/linear/webhook"
+
+// AzDOWebhookPath is the shared path of implicit Azure DevOps identity endpoints.
+const AzDOWebhookPath = "/azdo/webhook"
 
 var endpointName = regexp.MustCompile(`^[a-z0-9-]+$`)
 
-// IngestEndpoints is ingest.endpoints plus an implicit endpoint
-// linear-<identity> at /linear/webhook for every Linear identity
-// with a webhook secret that no endpoint names, so #300 setups keep
-// working.
+// IngestEndpoints is ingest.endpoints plus implicit identity endpoints for
+// Linear (/linear/webhook) and Azure DevOps (/azdo/webhook) identities with
+// webhook_secret_file that no explicit endpoint names.
 func (c *Config) IngestEndpoints() []IngestEndpoint {
 	out := slices.Clone(c.Ingest.Endpoints)
 	named := map[string]bool{}
@@ -126,13 +132,21 @@ func (c *Config) IngestEndpoints() []IngestEndpoint {
 	}
 	for _, name := range c.IdentityNames() {
 		id := c.Identities[name]
-		if !IsLinear(id.Kind) || id.WebhookSecretFile.IsZero() || named[name] {
+		if id.WebhookSecretFile.IsZero() || named[name] {
 			continue
 		}
-		out = append(out, IngestEndpoint{
-			Name: "linear-" + name, Source: IngestLinear, Identity: name,
-			Path: LinearWebhookPath, Implicit: true,
-		})
+		switch {
+		case IsLinear(id.Kind):
+			out = append(out, IngestEndpoint{
+				Name: "linear-" + name, Source: IngestLinear, Identity: name,
+				Path: LinearWebhookPath, Implicit: true,
+			})
+		case IsAzDO(id.Kind):
+			out = append(out, IngestEndpoint{
+				Name: "azdo-" + name, Source: IngestAzDO, Identity: name,
+				Path: AzDOWebhookPath, Implicit: true,
+			})
+		}
 	}
 	return out
 }
@@ -173,7 +187,7 @@ func (c *Config) validateIngest() error {
 		}
 		names[e.Name] = true
 		if !slices.Contains(IngestSources, e.Source) {
-			return fmt.Errorf("%s: source must be github, linear or generic", where)
+			return fmt.Errorf("%s: source must be github, linear, azdo or generic", where)
 		}
 		if e.Source == IngestGeneric {
 			if e.SignatureHeader == "" {
@@ -187,12 +201,17 @@ func (c *Config) validateIngest() error {
 		}
 		if e.Identity != "" {
 			id, ok := c.Identities[e.Identity]
-			if !ok || !IsLinear(id.Kind) || id.WebhookSecretFile.IsZero() || e.Source != IngestLinear {
-				return fmt.Errorf("%s: identity %q must be a Linear identity with webhook_secret_file, on a linear endpoint", where, e.Identity)
+			validLinear := ok && IsLinear(id.Kind) && !id.WebhookSecretFile.IsZero() && e.Source == IngestLinear
+			validAzDO := ok && IsAzDO(id.Kind) && !id.WebhookSecretFile.IsZero() && e.Source == IngestAzDO
+			if !validLinear && !validAzDO {
+				return fmt.Errorf("%s: identity %q must be a Linear or Azure DevOps identity with webhook_secret_file matching source %q", where, e.Identity, e.Source)
 			}
 		}
 		if len(e.Repos) > 0 && e.Source != IngestGitHub {
 			return fmt.Errorf("%s: repos is for github endpoints", where)
+		}
+		if len(e.Projects) > 0 && e.Source != IngestAzDO {
+			return fmt.Errorf("%s: projects is for azdo endpoints", where)
 		}
 		for _, r := range e.Repos {
 			if !RepoPattern.MatchString(r) {
@@ -211,14 +230,14 @@ func (c *Config) validateIngest() error {
 	if err := c.validatePollers(names); err != nil {
 		return err
 	}
-	// Implicit endpoints share /linear/webhook; an explicit endpoint
-	// there would shadow them.
+	// Implicit endpoints share /linear/webhook or /azdo/webhook; an
+	// explicit endpoint there would shadow them.
 	for _, e := range c.IngestEndpoints() {
-		if e.Implicit {
-			if other, ok := paths[LinearWebhookPath]; ok {
-				return fmt.Errorf("%s: ingest.endpoints %q uses %s, which identity %q's webhook secret also serves; name the identity in that endpoint instead", FileName, other, LinearWebhookPath, e.Identity)
-			}
-			break
+		if !e.Implicit {
+			continue
+		}
+		if other, ok := paths[e.EndpointPath()]; ok {
+			return fmt.Errorf("%s: ingest.endpoints %q uses %s, which identity %q's webhook secret also serves; name the identity in that endpoint instead", FileName, other, e.EndpointPath(), e.Identity)
 		}
 	}
 	return nil

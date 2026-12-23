@@ -76,7 +76,7 @@ type root struct {
 	Reload   reloadCmd   `cmd:"" help:"Re-read jobshop.yaml and packs; keeps the old config if invalid (admin)."`
 	Gateway  gatewayCmd  `cmd:"" help:"Run an A2A gateway from jobshop.yaml (admin socket client)."`
 	Desk     deskCmd     `cmd:"" help:"Serve Jobshop Desk, the read-only dashboard (admin socket client)."`
-	Ingest   ingestCmd   `cmd:"" help:"Receive GitHub and Linear webhooks into the ingest spool."`
+	Ingest   ingestCmd   `cmd:"" help:"Receive GitHub, Linear and Azure DevOps webhooks into the ingest spool."`
 	Admin    adminCmd    `cmd:"" help:"Offline maintenance with the controller stopped (store migrate)."`
 
 	Ticket    ticketCmd    `cmd:"" help:"Create, show, list, update and close tickets."`
@@ -112,8 +112,9 @@ type root struct {
 	Config    configCmd    `cmd:"" help:"Inspect the active config (admin)."`
 	Memory    memoryCmd    `cmd:"" help:"Local memory files and skills under <root>/memory (#266, #592)."`
 	Events    eventsCmd    `cmd:"" help:"Print the change stream as JSON lines (admin, for debugging)."`
-	Identity  identityCmd  `cmd:"" help:"GitHub App and Linear identities: list, check, tokens and the git credential helper."`
+	Identity  identityCmd  `cmd:"" help:"GitHub App, Linear and Azure DevOps identities: list, check, tokens and the git credential helper."`
 	Linear    linearCmd    `cmd:"" help:"Read, comment on and move Linear issues as the identity for their team."`
+	AzDO      azdoCmd      `cmd:"" name:"azdo" help:"Read, comment on, tag and move Azure DevOps Boards work items as the identity for their project."`
 	Recall    recallCmd    `cmd:"" help:"Search past comments, session journals and learnings. Run it on a failure and before asking a human."`
 	Journal   journalCmd   `cmd:"" help:"Search every session's journal with LogsQL on VictoriaLogs (journal.victorialogs), and backfill it."`
 	System    systemCmd    `cmd:"" help:"Controller status: supervisor pass timings (any session)."`
