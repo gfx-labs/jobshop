@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.8](https://github.com/gfx-labs/jobshop/compare/v0.12.7...v0.12.8) (2026-12-23)
+
+
+### Features
+
+* **tracker:** add Azure DevOps Boards work tracker support ([#1511](https://github.com/gfx-labs/jobshop/issues/1511)) ([e389f1c](https://github.com/gfx-labs/jobshop/commit/e389f1cd0a0de1876a39791a5742c3817fc51975))
+
 ## [0.12.7](https://github.com/gfx-labs/jobshop/compare/v0.12.6...v0.12.7) (2026-12-22)
 
 
