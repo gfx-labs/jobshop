@@ -98,14 +98,15 @@ func TestExpireWithoutDueLeaseSkipsWriter(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestWriterCallsCheckpoint (#1489): a commit that pushes the WAL past
+// TestWriterCallsCheckpoint (#1489): with SQLite checkpointing on the writer
+// (WALCheckpointBytes < 0), a commit that pushes the WAL past
 // the automatic checkpoint size copies pages into the database file; the
 // writer log marks that call and keeps it however short it was, so a slow
 // tick can tell commit cost from statement cost.
 func TestWriterCallsCheckpoint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s := openTest(t, sqlite.Options{})
+	s := openTest(t, sqlite.Options{WALCheckpointBytes: -1})
 	require.NoError(t, s.WriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "CREATE TABLE blob_t (b BLOB)")
 		return err

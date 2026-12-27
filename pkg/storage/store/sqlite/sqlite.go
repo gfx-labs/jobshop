@@ -41,9 +41,21 @@ func Open(ctx context.Context, path string, opt Options) (*Store, error) {
 		lock, conns = "deferred", 8
 	}
 	seed(ctx, path)
+	// Checkpoints run on their own connection (#1517) for a database file
+	// of its own; an in-memory one has no WAL to move.
+	var soft int64
+	if fileBacked(path) && opt.WALCheckpointBytes >= 0 {
+		soft = opt.WALCheckpointBytes
+		if soft == 0 {
+			soft = defaultWALBytes
+		}
+	}
 	dsn := "file:" + path + "?_txlock=" + lock +
 		"&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)" +
 		"&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	if soft > 0 {
+		dsn += walPragmas(soft)
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -76,16 +88,32 @@ func Open(ctx context.Context, path string, opt Options) (*Store, error) {
 			return nil, err
 		}
 	}
+	var cdb *sql.DB
+	if soft > 0 {
+		if cdb, err = openCheckpointDB(path); err != nil {
+			if rdb != nil {
+				_ = rdb.Close()
+			}
+			_ = db.Close()
+			return nil, err
+		}
+	}
 	s, err := newStore(db, rdb, opt)
 	if err != nil {
 		if rdb != nil {
 			_ = rdb.Close()
+		}
+		if cdb != nil {
+			_ = cdb.Close()
 		}
 		_ = db.Close()
 		return nil, err
 	}
 	if fileBacked(path) {
 		s.dbPath = path
+	}
+	if soft > 0 {
+		s.cp, s.cdb = newCheckpointer(path, soft, opt.Log), cdb
 	}
 	return s, nil
 }

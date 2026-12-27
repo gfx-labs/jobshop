@@ -48,3 +48,16 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
    the hold is the checkpoint, the fix is to run it off the writer connection
    (disable `wal_autocheckpoint` there and `PRAGMA wal_checkpoint(PASSIVE)`
    from a reader connection).
+8. **The checkpoint was the hold (#1517, 2026-12-27).** Two `slow tick`
+   records (22:14:52Z, 22:47:53Z, server 0.12.9) had `longest_hold_call=Update`,
+   `longest_hold_seconds=1.218`, `longest_hold_checkpoint=true`,
+   `checkpoint_commit_seconds=1.2127`, `wal_bytes=6439592`, no PSI stalls, and
+   five other writers each waited 0.73 to 1.27s behind it. Same shape as item 7,
+   so the SQLite store no longer checkpoints on the writer: the writer
+   connection has `wal_autocheckpoint=0`, and a commit that leaves the WAL
+   over 4 MiB wakes a loop that runs `PRAGMA wal_checkpoint(PASSIVE)` on its
+   own connection (`TRUNCATE` once past 64 MiB, which only happens when a
+   reader pins the WAL). The `wal_checkpoint` hint now means a checkpoint ran
+   on the writer, which should not appear; a commit that overlaps a background
+   checkpoint is not marked. Check: no `longest_hold_checkpoint=true` in
+   `jobshop report incidents` after the deploy.
