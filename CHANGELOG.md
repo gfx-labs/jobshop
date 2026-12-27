@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.9](https://github.com/gfx-labs/jobshop/compare/v0.12.8...v0.12.9) (2026-12-27)
+
+
+### Performance
+
+* **control:** bound store reads in sweep_attention_chats ([#1514](https://github.com/gfx-labs/jobshop/issues/1514)) ([#1515](https://github.com/gfx-labs/jobshop/issues/1515)) ([7e9960f](https://github.com/gfx-labs/jobshop/commit/7e9960fca954eb9b02fd8a40039b9644f8d5de48))
+
 ## [0.12.8](https://github.com/gfx-labs/jobshop/compare/v0.12.7...v0.12.8) (2026-12-23)
 
 
