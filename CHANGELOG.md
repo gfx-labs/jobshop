@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.10](https://github.com/gfx-labs/jobshop/compare/v0.12.9...v0.12.10) (2026-12-27)
+
+
+### Performance
+
+* **store:** checkpoint the sqlite WAL off the writer connection ([#1517](https://github.com/gfx-labs/jobshop/issues/1517)) ([#1518](https://github.com/gfx-labs/jobshop/issues/1518)) ([a8affd2](https://github.com/gfx-labs/jobshop/commit/a8affd215d6c0224402ac20b0edd16fe33c6aa61))
+
 ## [0.12.9](https://github.com/gfx-labs/jobshop/compare/v0.12.8...v0.12.9) (2026-12-27)
 
 
