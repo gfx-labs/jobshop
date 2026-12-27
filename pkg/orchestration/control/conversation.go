@@ -399,7 +399,8 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 		return
 	}
 	// Only a chat that actually starts needs action choices for its prompt.
-	items, err := attention.BuildRows(ctx, attentionSource{c: c, cfg: cfg})
+	src := &sweepSource{attentionSource: attentionSource{c: c, cfg: cfg}, tickets: map[string]domain.Ticket{}}
+	items, err := attention.BuildRows(ctx, src)
 	if err != nil {
 		return
 	}
@@ -409,8 +410,10 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 	}
 	// Answered is not settled: a question's chat follows the asker (JOB-52).
 	left, prestarted := conversation.Sweep(items, open, func(s domain.Ticket, f domain.SessionFields) bool { return c.questionChatOpen(ctx, s, f) })
+	closed := map[string]bool{}
 	for _, l := range left {
 		c.closeAttentionChat(ctx, cfg, l.Session, l.Item)
+		closed[l.Session.ID] = true
 	}
 	if !cfg.PrestartOn() {
 		return
@@ -421,18 +424,37 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 		_, _, _, ok := c.escalationChat(ctx, cfg, t)
 		return ok
 	}
+	// One read of the open sessions answers every item below: which keys
+	// already have a chat, and how many slots the chat pool uses. A chat
+	// started in the loop adds a slot. Without this each item cost a pool
+	// list, a ticket Get and a keyed lookup every tick (#1514).
+	keys := map[string]bool{}
+	var inPool []domain.Ticket
+	for _, s := range open {
+		if closed[s.ID] {
+			continue
+		}
+		if f, err := domain.DecodeFields[domain.SessionFields](s); err == nil && f.Key != "" {
+			keys[f.Key] = true
+		}
+		if s.Pool == pool {
+			inPool = append(inPool, s)
+		}
+	}
+	slots := countedSessions(inPool)
+	chats := src.chatSource()
 	for _, it := range items {
 		if prestarted >= limit {
 			return
 		}
-		if p.MaxSessions > 0 {
-			// Pre-started chats take pool slots, never the human one.
-			n, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Pool: pool})
-			if err != nil || countedSessions(n) >= p.MaxSessions {
-				return
-			}
+		if keys[src.chatKey(it)] {
+			continue
 		}
-		if !conversation.Prestartable(ctx, c.store, it, hasEscalation) {
+		// Pre-started chats take pool slots, never the human one.
+		if p.MaxSessions > 0 && slots >= p.MaxSessions {
+			return
+		}
+		if !conversation.Prestartable(ctx, chats, it, hasEscalation) {
 			continue
 		}
 		res, err := c.ensureAttentionChat(ctx, cfg, it, "", true)
@@ -442,8 +464,71 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 		}
 		if res.Started {
 			prestarted++
+			slots++
 		}
 	}
+}
+
+// sweepSource is attentionSource that remembers the tickets it listed, so
+// the sweep reads each item's ticket from the list instead of one Get per
+// item.
+type sweepSource struct {
+	attentionSource
+	tickets map[string]domain.Ticket
+}
+
+func (s *sweepSource) note(ts ...domain.Ticket) {
+	for _, t := range ts {
+		s.tickets[t.ID] = t
+	}
+}
+
+func (s *sweepSource) LabeledOpen(ctx context.Context, label string) ([]domain.Ticket, error) {
+	ts, err := s.attentionSource.LabeledOpen(ctx, label)
+	s.note(ts...)
+	return ts, err
+}
+
+func (s *sweepSource) NeedsHumanRuns(ctx context.Context) ([]domain.Ticket, error) {
+	ts, err := s.attentionSource.NeedsHumanRuns(ctx)
+	s.note(ts...)
+	return ts, err
+}
+
+func (s *sweepSource) TimedOut(ctx context.Context) ([]attention.Waiting, error) {
+	ws, err := s.attentionSource.TimedOut(ctx)
+	for _, w := range ws {
+		s.note(w.Ticket)
+	}
+	return ws, err
+}
+
+// chatKey is the key of the chat that resolves it: the default key, or the
+// one recorded on its ticket (a threaded question).
+func (s *sweepSource) chatKey(it rpc.AttentionItem) string {
+	if t, ok := s.tickets[it.ID]; ok && slices.Contains(attention.TicketKinds, it.Kind) {
+		if k := domain.MetaString(t.Meta, domain.MetaDesk, attention.MetaChat); k != "" {
+			return k
+		}
+	}
+	return attention.Key(it.Kind, it.ID)
+}
+
+// chatSource reads tickets the sweep already listed from memory.
+func (s *sweepSource) chatSource() conversation.ChatSource {
+	return listedTickets{ChatSource: s.c.store, tickets: s.tickets}
+}
+
+type listedTickets struct {
+	conversation.ChatSource
+	tickets map[string]domain.Ticket
+}
+
+func (l listedTickets) Get(ctx context.Context, id string) (domain.Ticket, error) {
+	if t, ok := l.tickets[id]; ok {
+		return t, nil
+	}
+	return l.ChatSource.Get(ctx, id)
 }
 
 // closeAttentionChat ends the chat of an item that left attention.
