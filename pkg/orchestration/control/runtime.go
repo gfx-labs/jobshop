@@ -156,6 +156,7 @@ func Run(ctx context.Context, root config.Root, opt Options) error {
 	st, err := openStore(ctx, c.root, cfg.Store, storeOptions{
 		Now:      opt.Clock.Now,
 		OnCommit: c.events.Kick,
+		Log:      opt.Log,
 		Prefix: func(p string) string {
 			// Follows reloads, so a project added later gets its prefix.
 			return c.config().Prefix(p)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/nullism/bqb"
@@ -29,6 +30,13 @@ type Options struct {
 	// use it to check claims do not depend on a single-writer database.
 	// Only these databases rerun a transaction on SQLITE_BUSY.
 	Concurrent bool
+	// WALCheckpointBytes is the WAL size past which a background
+	// checkpoint runs off the writer connection (#1517). 0 is 4 MiB,
+	// SQLite's own automatic checkpoint size; negative leaves SQLite's
+	// automatic checkpoint on the writer. In-memory databases always do.
+	WALCheckpointBytes int64
+	// Log receives background checkpoint failures. Default: discarded.
+	Log *slog.Logger
 }
 
 // Store is the SQLite ticket store (JOB-42). In production writes run
@@ -50,6 +58,10 @@ type Store struct {
 	// dbPath is the database file, for noticing a checkpoint in COMMIT
 	// (#1489); empty for a database with no file of its own.
 	dbPath string
+	// cp and cdb run WAL checkpoints off the writer (#1517); nil when
+	// SQLite checkpoints on the writer.
+	cp  *checkpointer
+	cdb *sql.DB
 	// wlog records who queues for and holds the writer (#1273).
 	wlog writerLog
 }
@@ -127,6 +139,10 @@ func (s *Store) WriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 
 // Close closes the database.
 func (s *Store) Close() error {
+	if s.cp != nil {
+		s.cp.stop()
+		_ = s.cdb.Close()
+	}
 	if s.rdb != s.db {
 		_ = s.rdb.Close()
 	}
@@ -177,10 +193,23 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	before, start := stampDB(s.dbPath), h.log.now()
+	var gen int64
+	if s.cp != nil {
+		gen = s.cp.gen.Load()
+	}
 	err = tx.Commit()
-	h.committed(start, s.dbPath != "" && stampDB(s.dbPath) != before)
+	// A file change while the background checkpoint ran is its work, not
+	// this commit's.
+	ckpt := s.dbPath != "" && stampDB(s.dbPath) != before
+	if s.cp != nil && overlapped(gen, s.cp.gen.Load()) {
+		ckpt = false
+	}
+	h.committed(start, ckpt)
 	if err != nil {
 		return err
+	}
+	if s.cp != nil {
+		s.cp.notify(s.cdb)
 	}
 	if s.commit != nil {
 		s.commit()

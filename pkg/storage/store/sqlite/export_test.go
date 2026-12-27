@@ -80,3 +80,22 @@ func ReaderCacheKiB(ctx context.Context, s *Store) (int, error) {
 	err := s.rdb.QueryRowContext(ctx, "PRAGMA cache_size").Scan(&n)
 	return -n, err
 }
+
+// WALSize is the size of the write-ahead log file.
+func WALSize(s *Store) int64 { return s.cp.walSize() }
+
+// CheckpointRuns counts the background checkpoints that finished.
+func CheckpointRuns(s *Store) int64 { return s.cp.runs.Load() }
+
+// WaitCheckpoint blocks until more than after background checkpoints have
+// finished.
+func WaitCheckpoint(ctx context.Context, s *Store, after int64) error {
+	for s.cp.runs.Load() <= after {
+		select {
+		case <-s.cp.ran:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}

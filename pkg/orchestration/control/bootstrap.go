@@ -71,13 +71,14 @@ type storeOptions struct {
 	Prefix   func(string) string
 	IDs      func(string) idgen.Spec
 	OnCommit func()
+	Log      *slog.Logger
 }
 
 // openStore opens the configured ticket store (#493): SQLite at
 // root.DB() unless store.driver is postgres.
 func openStore(ctx context.Context, root config.Root, sc config.Store, opt storeOptions) (store.Store, error) {
 	if sc.DriverName() != config.StorePostgres {
-		return sqlite.Open(ctx, root.DB(), sqlite.Options{Now: opt.Now, Prefix: opt.Prefix, IDs: opt.IDs, OnCommit: opt.OnCommit})
+		return sqlite.Open(ctx, root.DB(), sqlite.Options{Now: opt.Now, Prefix: opt.Prefix, IDs: opt.IDs, OnCommit: opt.OnCommit, Log: opt.Log})
 	}
 	dsn, err := sc.DSN(ctx, root.Dir)
 	if err != nil {
