@@ -100,6 +100,7 @@ func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 	s.rdb, s.rc = db, s.wc
 	if rdb != nil {
 		s.rdb, s.rc = rdb, newStmtCache(rdb)
+		s.rc.reads = &readCounts{}
 	}
 	var err error
 	s.Core, err = ticketstore.New(db, ticketstore.Backend{

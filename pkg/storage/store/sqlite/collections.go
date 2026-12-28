@@ -155,6 +155,8 @@ func (s *Store) collectionDialect() ticketstore.CollectionDialect {
 			return s.WriteTx(withWriteTag(ctx, name, key), fn)
 		},
 		Read: func(ctx context.Context, fn func(ticketstore.DBTX) error) error {
+			// One count per read, not per query: this DB is not cached.
+			s.rc.reads.add(ctx)
 			return s.readRetry(ctx, s.rdb, fn)
 		},
 	}

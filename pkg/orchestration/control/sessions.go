@@ -212,12 +212,23 @@ func (c *Controller) supervise(ctx context.Context, cfg *config.Config, lease ti
 			}
 		}
 	}
-	if c.metricsServing {
-		c.recordGauges(ctx, cfg, held)
-	}
 	// A nil set means the read failed. Scaling then would see every session idle.
-	if !c.draining.Load() && held != nil {
-		c.reconcile(ctx, cfg, held)
+	scale := !c.draining.Load() && held != nil
+	if !scale && !c.metricsServing {
+		return
+	}
+	// One list of the open sessions serves the gauges and every pool's
+	// scale plan, not one per pool (#1523). It is read after the
+	// in-progress set, as each used to be.
+	open, err := c.openSessions(ctx)
+	if err != nil {
+		return
+	}
+	if c.metricsServing {
+		c.recordGauges(ctx, cfg, held, open)
+	}
+	if scale {
+		c.reconcile(ctx, cfg, held, open)
 	}
 }
 
@@ -234,17 +245,14 @@ func holders(ts []domain.Ticket) map[string]bool {
 
 // recordGauges sets the session and ready-ticket gauges for each pool.
 // Session state is backoff, working (holds a ticket) or idle. held is the
-// holders of the in-progress tickets; nil skips the session gauges.
-func (c *Controller) recordGauges(ctx context.Context, cfg *config.Config, held map[string]bool) {
+// holders of the in-progress tickets; nil skips the session gauges. open is
+// the open sessions.
+func (c *Controller) recordGauges(ctx context.Context, cfg *config.Config, held map[string]bool, open []domain.Ticket) {
 	backoff := map[string]bool{}
 	for id, r := range c.super.liveRunners() {
 		if !r.backoff().IsZero() {
 			backoff[id] = true
 		}
-	}
-	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
-	if err != nil {
-		return
 	}
 	counts := map[[2]string]int64{}
 	for name := range cfg.Pools {

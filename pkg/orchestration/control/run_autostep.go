@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/gfx-labs/acphost/pkg/proc"
@@ -38,29 +39,88 @@ func (c *Controller) runAutoSteps(ctx context.Context, cfg *config.Config) {
 	if err != nil {
 		return
 	}
+	held = slices.DeleteFunc(held, func(t domain.Ticket) bool { return c.auto.Active(t.ID) })
+	wf := c.newRunWorkflows(ctx, held)
 	for _, t := range held {
-		c.startAutoStep(ctx, cfg, t, true)
+		c.startAutoStep(ctx, cfg, t, true, wf)
 	}
 	if c.draining.Load() {
 		return
 	}
+	var todo []domain.Ticket
 	for proj := range cfg.Projects {
-		ready, err := c.store.List(ctx, store.Filter{Project: proj, Ready: true})
+		ready, err := c.store.List(ctx, store.Filter{Project: proj, Kind: domain.KindStep, Ready: true})
 		if err != nil {
 			continue
 		}
 		for _, t := range ready {
-			if t.Kind != domain.KindStep || t.Pool != "" || t.Holder != "" {
-				continue
+			if t.Pool == "" && t.Holder == "" {
+				todo = append(todo, t)
 			}
-			c.startAutoStep(ctx, cfg, t, false)
 		}
 	}
+	// Ready steps that wait for a free slot stay ready, so their runs are
+	// read once per pass, not once per step (#1523).
+	wf = c.newRunWorkflows(ctx, todo)
+	for _, t := range todo {
+		c.startAutoStep(ctx, cfg, t, false, wf)
+	}
+}
+
+// runWorkflows names the workflow of the runs that steps belong to.
+type runWorkflows struct {
+	c  *Controller
+	by map[string]string
+}
+
+// newRunWorkflows reads the runs of steps that need their workflow for
+// their config. Two or more runs come from one list of open runs, one run
+// from a Get; a run missing from the list is read when asked for.
+func (c *Controller) newRunWorkflows(ctx context.Context, steps []domain.Ticket) *runWorkflows {
+	w := &runWorkflows{c: c, by: map[string]string{}}
+	need := map[string]bool{}
+	for _, t := range steps {
+		if sf, err := domain.DecodeFields[domain.StepFields](t); err == nil && sf.Auto() && sf.Type != domain.StepScript {
+			if _, ok := stepexec.CommandConfig(sf); !ok {
+				need[sf.Run] = true
+			}
+		}
+	}
+	if len(need) < 2 {
+		return w
+	}
+	runs, err := c.store.List(ctx, store.Filter{
+		Kind: domain.KindRun, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: store.NoLimit,
+	})
+	if err != nil {
+		return w
+	}
+	for _, r := range runs {
+		if need[r.ID] {
+			if rf, err := domain.DecodeFields[domain.RunFields](r); err == nil {
+				w.by[r.ID] = rf.Workflow
+			}
+		}
+	}
+	return w
+}
+
+// name is the workflow of run id.
+func (w *runWorkflows) name(ctx context.Context, id string) (string, bool) {
+	if n, ok := w.by[id]; ok {
+		return n, true
+	}
+	_, rf, err := w.c.loadRun(ctx, id)
+	if err != nil {
+		return "", false
+	}
+	w.by[id] = rf.Workflow
+	return rf.Workflow, true
 }
 
 // autoStepConfig finds the step's config: in its fields for a script or
 // callback command step, else through its run's workflow.
-func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config.Step, domain.StepFields, bool) {
+func (c *Controller) autoStepConfig(ctx context.Context, cfg *config.Config, t domain.Ticket, wf *runWorkflows) (config.Step, domain.StepFields, bool) {
 	sf, err := domain.DecodeFields[domain.StepFields](t)
 	if err != nil || !sf.Auto() {
 		return config.Step{}, sf, false
@@ -71,11 +131,11 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 	if s, ok := stepexec.CommandConfig(sf); ok {
 		return s, sf, true
 	}
-	_, rf, err := c.loadRun(c.ctx, sf.Run)
-	if err != nil {
+	name, ok := wf.name(ctx, sf.Run)
+	if !ok {
 		return config.Step{}, sf, false
 	}
-	for _, s := range cfg.Workflows[rf.Workflow].Steps {
+	for _, s := range cfg.Workflows[name].Steps {
 		if s.ID == sf.Step && s.Type == sf.Type {
 			return s, sf, true
 		}
@@ -84,11 +144,11 @@ func (c *Controller) autoStepConfig(cfg *config.Config, t domain.Ticket) (config
 }
 
 // startAutoStep claims t (unless held already) and runs one attempt.
-func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket, held bool) {
+func (c *Controller) startAutoStep(ctx context.Context, cfg *config.Config, t domain.Ticket, held bool, wf *runWorkflows) {
 	if held && c.auto.Active(t.ID) {
 		return
 	}
-	s, sf, ok := c.autoStepConfig(cfg, t)
+	s, sf, ok := c.autoStepConfig(ctx, cfg, t, wf)
 	if !ok {
 		return
 	}

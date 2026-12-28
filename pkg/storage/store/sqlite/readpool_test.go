@@ -155,3 +155,32 @@ func TestListWideRowsSortedPastCache(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("%03d%s", i, body), got[k].Body)
 	}
 }
+
+// TestReadCountsByStep (#1523): reader-pool queries are counted under the
+// supervisor step of the calling context.
+func TestReadCountsByStep(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := sqlite.Open(ctx, testPath(t), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	a, err := store.Create(ctx, s, "test", store.NewTicket{Project: "p", Kind: domain.KindTask, Title: "a"})
+	require.NoError(t, err)
+
+	step := store.WithStep(ctx, "supervise")
+	_, err = s.Get(step, a.ID)
+	require.NoError(t, err)
+	perGet := s.ReadCounts()["supervise"]
+	require.Positive(t, perGet)
+
+	before := s.ReadCounts()
+	for range 3 {
+		_, err = s.Get(step, a.ID)
+		require.NoError(t, err)
+	}
+	_, err = s.List(ctx, store.Filter{Project: "p"})
+	require.NoError(t, err)
+	after := s.ReadCounts()
+	require.Equal(t, 3*perGet, after["supervise"]-before["supervise"])
+	require.Positive(t, after[""]-before[""], "a call outside a step counts under the empty name")
+}

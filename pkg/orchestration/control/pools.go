@@ -67,7 +67,11 @@ func (c *Controller) saveScale(st scaleplan.Overrides) error {
 
 // reconcile is the desired-state loop: per ticket pool, compute desired,
 // cordon or uncordon, then start sessions within the brakes and host cap.
-func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map[string]bool) {
+//
+// open is every open session, read once by the pass (#1523): each pool's
+// sessions and the host count come from it, not from a list per pool. It
+// is read again after a resume, the only change to it in the loop.
+func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map[string]bool, open []domain.Ticket) {
 	now := c.now()
 	backingOff := c.super.backingOffPools()
 	var starts scaleplan.Starts
@@ -76,22 +80,21 @@ func (c *Controller) reconcile(ctx context.Context, cfg *config.Config, held map
 		if p.Chat() {
 			continue // chat sessions are started by session.send
 		}
-		sessions, working, parked, err := c.scaleSessions(ctx, name, held)
-		if err != nil {
-			continue
-		}
+		sessions, working, parked := scaleplan.Classify(poolSessions(open, name), held)
+		var err error
 		// Suspended single-use sessions (JOB-189) have no host and take no
 		// slot. Resume the ready ones, oldest first. A resume may take the
 		// pool one over max_sessions, never past the host limit.
 		if len(parked) > 0 && !c.sched.Drained(name) {
 			hostFree := -1
 			if cfg.Limits.MaxSessions > 0 {
-				hostFree = max(cfg.Limits.MaxSessions-c.hostCounted(ctx, cfg), 0)
+				hostFree = max(cfg.Limits.MaxSessions-scaleplan.HostCounted(cfg, open), 0)
 			}
 			if c.resumeReady(ctx, name, p, len(sessions), hostFree, parked) > 0 {
-				if sessions, working, parked, err = c.scaleSessions(ctx, name, held); err != nil {
+				if open, err = c.openSessions(ctx); err != nil {
 					continue
 				}
+				sessions, working, parked = scaleplan.Classify(poolSessions(open, name), held)
 			}
 		}
 		starts.Open += len(sessions)
