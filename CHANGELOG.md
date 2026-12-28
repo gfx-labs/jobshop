@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.13](https://github.com/gfx-labs/jobshop/compare/v0.12.12...v0.12.13) (2026-12-28)
+
+
+### Features
+
+* **store:** record WAL restart and truncate of a slow commit ([#1526](https://github.com/gfx-labs/jobshop/issues/1526)) ([#1527](https://github.com/gfx-labs/jobshop/issues/1527)) ([5ec952f](https://github.com/gfx-labs/jobshop/commit/5ec952f544be4a0a790a218947fcd2e2a38b754d))
+
 ## [0.12.12](https://github.com/gfx-labs/jobshop/compare/v0.12.11...v0.12.12) (2026-12-28)
 
 
