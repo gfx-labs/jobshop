@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.14](https://github.com/gfx-labs/jobshop/compare/v0.12.13...v0.12.14) (2026-12-28)
+
+
+### Features
+
+* **store:** name the caller of slow-tick reads made outside a step ([#1529](https://github.com/gfx-labs/jobshop/issues/1529)) ([#1530](https://github.com/gfx-labs/jobshop/issues/1530)) ([04f57bb](https://github.com/gfx-labs/jobshop/commit/04f57bb432e6b286733adce3e5cc94a2d33b02f3))
+
 ## [0.12.13](https://github.com/gfx-labs/jobshop/compare/v0.12.12...v0.12.13) (2026-12-28)
 
 
