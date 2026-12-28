@@ -262,3 +262,20 @@ func TestTickProbeBackgroundCheckpoint(t *testing.T) {
 	assert.NotContains(t, r.Hints, "wal_checkpoint")
 	assert.Contains(t, r.Attrs(), attribute.Bool("jobshop.tick.longest_hold_bg_checkpoint", true))
 }
+
+// TestTickProbeStepReads (#1523): a slow tick lists the reader-pool queries
+// each step made, so pool_reader_waits can be traced to a step.
+func TestTickProbeStepReads(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	p.reads = func() map[string]int64 { return map[string]int64{"supervise": 10, "sweep": 2} }
+	a := p.Snap()
+	p.reads = func() map[string]int64 { return map[string]int64{"supervise": 40, "sweep": 2, "": 7} }
+	b := p.Snap()
+	b.at = a.at.Add(2 * time.Second)
+	r := p.Report(a, b, map[string]float64{"supervise": 2})
+	assert.Equal(t, map[string]int64{"supervise": 30, "": 7}, r.StepReads, "unchanged steps are left out")
+	assert.Contains(t, r.Attrs(), attribute.String("jobshop.tick.step_reads", `{"(none)":7,"supervise":30}`))
+}

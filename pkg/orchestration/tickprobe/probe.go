@@ -65,6 +65,7 @@ type Snapshot struct {
 	dbSize   int64
 	walSize  int64
 	pool     map[string]sqlite.PoolWait
+	reads    map[string]int64
 }
 
 // cpuThrottle is the cgroup cpu.stat throttling counters.
@@ -81,6 +82,9 @@ type Probe struct {
 	cgroupDir string
 	dbPath    string                            // "" for a store that is not a file
 	pool      func() map[string]sqlite.PoolWait // nil for Postgres
+	// reads counts reader-pool queries by tick step (#1523); nil for
+	// Postgres.
+	reads func() map[string]int64
 	// writers lists the recent uses of the SQLite writer (#1273); nil for
 	// Postgres.
 	writers func() []sqlite.WriterCall
@@ -97,7 +101,7 @@ func New(slow time.Duration, dbPath string, db *sqlite.Store) *Probe {
 	}
 	p := &Probe{Threshold: slow, proc: "/proc", dbPath: dbPath}
 	if db != nil {
-		p.pool, p.writers = db.PoolWaits, db.WriterCalls
+		p.pool, p.writers, p.reads = db.PoolWaits, db.WriterCalls, db.ReadCounts
 	}
 	p.cgroupDir = cgroupDirOf(p.proc)
 	return p
@@ -195,6 +199,9 @@ func (p *Probe) Snap() Snapshot {
 	if p.pool != nil {
 		s.pool = p.pool()
 	}
+	if p.reads != nil {
+		s.reads = p.reads()
+	}
 	return s
 }
 
@@ -270,6 +277,10 @@ type Report struct {
 	WALDelta  int64
 	// Pool is the connection wait during the tick, per pool.
 	Pool map[string]sqlite.PoolWait
+	// StepReads is the reader-pool queries the tick made, per tick step
+	// ("" for calls outside a step: Desk, CLI, hook workers). It names the
+	// step behind pool_reader_waits (#1523).
+	StepReads map[string]int64
 	// Housekeeping names the steps that ran during the tick.
 	Housekeeping []string
 	// SlowestTrigger and TriggerSeconds name the trigger that took longest
@@ -355,6 +366,14 @@ func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 		for k, v := range b.pool {
 			w := a.pool[k]
 			r.Pool[k] = sqlite.PoolWait{Count: v.Count - w.Count, Duration: v.Duration - w.Duration}
+		}
+	}
+	for k, v := range b.reads {
+		if n := v - a.reads[k]; n > 0 {
+			if r.StepReads == nil {
+				r.StepReads = map[string]int64{}
+			}
+			r.StepReads[k] = n
 		}
 	}
 	p.mu.Lock()
@@ -616,6 +635,15 @@ func (r Report) Attrs() []attribute.KeyValue {
 		// A fixed shape of strings and numbers always marshals.
 		b, _ := json.Marshal(sw)
 		a = append(a, attribute.String("jobshop.tick.step_waits", string(b)))
+	}
+	if len(r.StepReads) > 0 {
+		reads := make(map[string]int64, len(r.StepReads))
+		for k, n := range r.StepReads {
+			reads[cmp.Or(k, "(none)")] = n
+		}
+		// A map of strings to numbers always marshals, keys sorted.
+		b, _ := json.Marshal(reads)
+		a = append(a, attribute.String("jobshop.tick.step_reads", string(b)))
 	}
 	if r.SlowestTrigger != "" {
 		a = append(a,

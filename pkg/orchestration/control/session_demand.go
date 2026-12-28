@@ -97,13 +97,22 @@ func readyParked(ctx context.Context, list ticketLister, project string, parked 
 	return ready
 }
 
-// hostCounted counts open sessions against the host limit, excluding suspensions.
-func (c *Controller) hostCounted(ctx context.Context, cfg *config.Config) int {
-	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen})
-	if err != nil {
-		return 0
+// openSessions lists every open session, in all pools. A supervisor pass
+// reads it once for the gauges, each pool's scale plan and the host count
+// (#1523).
+func (c *Controller) openSessions(ctx context.Context) ([]domain.Ticket, error) {
+	return c.store.List(ctx, store.Filter{Kind: domain.KindSession, Status: domain.StatusOpen, Limit: store.NoLimit})
+}
+
+// poolSessions picks pool's sessions out of open.
+func poolSessions(open []domain.Ticket, pool string) []domain.Ticket {
+	var out []domain.Ticket
+	for _, t := range open {
+		if t.Pool == pool {
+			out = append(out, t)
+		}
 	}
-	return scaleplan.HostCounted(cfg, open)
+	return out
 }
 
 // resumeParked takes a session out of suspension; its runner starts the

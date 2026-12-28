@@ -80,3 +80,28 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
    lists the open tickets of all triggers once and shares the scan triggers'
    run, step and needs-human lists; the newest ticket is read only for a
    trigger with cron, cooldown or learnings that is not held by an open ticket.
+10. **Reader waits from `supervise` and `run_auto_steps` (#1523, 2026-12-28).**
+    After #1521 (server 0.12.11) two slow ticks had the writer cleared but
+    many reader waits: 02:32:47Z 1.28s (`slowest_step=supervise`,
+    `pool_reader_waits=149`, 2.40s waited) and 02:37:49Z 1.32s
+    (`slowest_step=run_auto_steps`, 95 waits, 1.81s, `cpu_pressure`). The
+    reader pool has 4 connections, and the wait counts cover every caller
+    during the tick, not only the step. Two things in our code made reads
+    that grew:
+    `run_auto_steps` read each ready command or http step's run to find its
+    workflow, every tick, including steps waiting for a free concurrency
+    slot (one Get per step); it now reads the runs of all candidates once
+    (a list for two or more, a Get for one). `supervise` listed the open
+    sessions for the gauges, for each pool's scale plan and for the host
+    count (pools + 2 lists); it now lists them once per pass (the list is
+    read again after a resume). Reads in both no longer grow with the number
+    of ready steps, runs or sessions; they still grow with the number of
+    pools (ready counts per pool and per repo).
+    New: the slow-tick record has `step_reads`, the reader-pool queries each
+    step made in the tick (`(none)` for Desk, CLI and hook calls), so the
+    next record shows who made the waits. Compare it with `pool_reader_waits`
+    before changing a step. The `supervise/Apply` hold (0.335s, all of it
+    COMMIT, `psi_io_seconds=0.001`, no checkpoint) is the session create in `newSession` (the only Apply in `supervise`),
+    a small write; nothing in our code runs inside that transaction, so nothing was
+    changed for it. If `longest_hold_commit_seconds` stays that high with
+    `wal_delta_bytes` small, look at the disk, as in item 9.

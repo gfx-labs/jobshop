@@ -26,6 +26,9 @@ type stmtCache struct {
 	// (one connection in production), so they are prepared by the next
 	// call outside a transaction.
 	pending map[string]bool
+	// reads counts the queries run outside a transaction; set on the
+	// reader pool's cache only.
+	reads *readCounts
 }
 
 func newStmtCache(db *sql.DB) *stmtCache {
@@ -110,6 +113,7 @@ func (d cachedDB) ExecContext(ctx context.Context, q string, args ...any) (sql.R
 }
 
 func (d cachedDB) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	d.c.reads.add(ctx)
 	if st := d.c.get(ctx, q); st != nil {
 		return st.QueryContext(ctx, args...)
 	}
@@ -117,6 +121,7 @@ func (d cachedDB) QueryContext(ctx context.Context, q string, args ...any) (*sql
 }
 
 func (d cachedDB) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
+	d.c.reads.add(ctx)
 	if st := d.c.get(ctx, q); st != nil {
 		return st.QueryRowContext(ctx, args...)
 	}
