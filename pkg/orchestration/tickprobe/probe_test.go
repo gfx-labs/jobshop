@@ -279,3 +279,31 @@ func TestTickProbeStepReads(t *testing.T) {
 	assert.Equal(t, map[string]int64{"supervise": 30, "": 7}, r.StepReads, "unchanged steps are left out")
 	assert.Contains(t, r.Attrs(), attribute.String("jobshop.tick.step_reads", `{"(none)":7,"supervise":30}`))
 }
+
+// TestTickProbeWALRestart (#1526): a long commit that restarted and trimmed
+// the WAL gets the wal_restart hint and the attributes naming it.
+func TestTickProbeWALRestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	a := p.Snap()
+	b := a
+	b.at = a.at.Add(2 * time.Second)
+	p.writers = func() []sqlite.WriterCall {
+		return []sqlite.WriterCall{
+			{
+				Step: "supervise", Op: "Update", Collection: "hook_attempts", Start: a.at,
+				Hold: time.Second, Commit: 970 * time.Millisecond,
+				WALBefore: 4 << 20, WALAfter: 2 << 20, WALRestart: true, WALTruncated: true,
+			},
+		}
+	}
+	r := p.Report(a, b, map[string]float64{"supervise": 2})
+	assert.Contains(t, r.Hints, "wal_restart")
+	attrs := r.Attrs()
+	assert.Contains(t, attrs, attribute.Bool("jobshop.tick.longest_hold_wal_restart", true))
+	assert.Contains(t, attrs, attribute.Bool("jobshop.tick.longest_hold_wal_truncated", true))
+	assert.Contains(t, attrs, attribute.Int64("jobshop.tick.longest_hold_wal_before_bytes", 4<<20))
+	assert.Contains(t, attrs, attribute.Int64("jobshop.tick.longest_hold_wal_after_bytes", 2<<20))
+}
