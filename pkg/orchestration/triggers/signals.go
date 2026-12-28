@@ -53,7 +53,7 @@ func (e *Engine) signalReadyUnclaimed(ctx context.Context, cfg *config.Config, n
 // deferred or blocked on purpose).
 func (e *Engine) signalSteps(ctx context.Context, rd *scanReads, now time.Time, after time.Duration) ([]Finding, error) {
 	s := e.host.Store()
-	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunRunning, Order: store.OrderNewest})
+	runs, err := rd.runsIn(ctx, domain.RunRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func (e *Engine) signalSessions(ctx context.Context, now time.Time, after time.D
 // of another pack instance is left to that instance's trigger (JOB-17).
 func (e *Engine) signalNeedsHuman(ctx context.Context, rd *scanReads, cfg *config.Config, now time.Time, after time.Duration, workflow string) ([]Finding, error) {
 	s := e.host.Store()
-	runs, err := s.List(ctx, store.Filter{Kind: domain.KindRun, State: domain.RunNeedsHuman, Order: store.OrderNewest})
+	runs, err := rd.runsIn(ctx, domain.RunNeedsHuman)
 	if err != nil {
 		return nil, err
 	}

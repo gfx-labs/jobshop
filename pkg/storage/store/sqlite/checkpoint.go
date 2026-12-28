@@ -47,6 +47,12 @@ type checkpointer struct {
 	// gen is odd while a checkpoint runs and changes with each one, so a
 	// commit can tell its own checkpoint from the background one.
 	gen atomic.Int64
+	// commits counts writer COMMITs in flight. A checkpoint that starts
+	// under one competes with it for the disk (both fsync), so run defers
+	// until the commit ends; its notify wakes the loop again (#1520).
+	commits atomic.Int32
+	// deferred counts runs skipped for a commit in flight (tests).
+	deferred atomic.Int64
 	// runs counts finished checkpoints; ran wakes a waiter (tests).
 	runs atomic.Int64
 	ran  chan struct{}
@@ -130,6 +136,12 @@ func (c *checkpointer) run(ctx context.Context, db *sql.DB) {
 	mode := "PASSIVE"
 	if size >= c.hard {
 		mode = "TRUNCATE"
+	} else if c.commits.Load() > 0 {
+		// The commit's notify kicks the loop once it ends, while the WAL
+		// is still past the soft limit. Past the hard limit the file must
+		// shrink, so that run does not wait.
+		c.deferred.Add(1)
+		return
 	}
 	c.gen.Add(1)
 	// Columns: busy (the checkpoint could not complete), frames in the

@@ -59,5 +59,24 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
    own connection (`TRUNCATE` once past 64 MiB, which only happens when a
    reader pins the WAL). The `wal_checkpoint` hint now means a checkpoint ran
    on the writer, which should not appear; a commit that overlaps a background
-   checkpoint is not marked. Check: no `longest_hold_checkpoint=true` in
+   checkpoint is not marked (item 9 marks it). Check: no `longest_hold_checkpoint=true` in
    `jobshop report incidents` after the deploy.
+9. **Slow COMMITs with no checkpoint in them (#1520, 2026-12-28).** After #1517
+   (server 0.12.10) three slow ticks: 23:54:00Z 1.09s (`Claim[hook_invocations]`
+   held 0.955s, commit 0.954s), 00:54:01Z 1.69s (`run_triggers/Put[hook_invocations]`
+   held 1.561s, commit 1.561s), `longest_hold_checkpoint=false`, `psi_io_seconds`
+   0.02 to 0.05; the third (00:59:30Z, 1.03s) had 151 reader waits (1.6s) with
+   `run_triggers` the slowest step. What the commits waited on was not
+   measured. A background checkpoint also fsyncs, so it can slow a commit
+   without running in it. The writer log now sets `longest_hold_bg_checkpoint`
+   and the hint `bg_checkpoint` when the background checkpoint ran during the
+   commit, and the checkpoint loop skips a run while a commit is in flight (the
+   commit's own wake-up reruns it; past the 64 MiB hard limit it does not wait).
+   Check: slow ticks with `longest_hold_commit_seconds` over 0.5 and
+   `bg_checkpoint` mean the overlap is still real; the same without it means
+   the cause is elsewhere (disk), so look at `wal_bytes` and the host.
+   The reader waits: each trigger listed its own open and newest tickets, so
+   `run_triggers` took the reader pool about 3 times per trigger. A tick now
+   lists the open tickets of all triggers once and shares the scan triggers'
+   run, step and needs-human lists; the newest ticket is read only for a
+   trigger with cron, cooldown or learnings that is not held by an open ticket.

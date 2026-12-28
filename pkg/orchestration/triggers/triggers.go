@@ -157,6 +157,7 @@ type Slowest struct {
 // returns the slowest trigger it evaluated, timed on the host clock, so a
 // slow tick can name it; zero when no trigger was due.
 func (e *Engine) Run(ctx context.Context, cfg *config.Config) (slowest Slowest) {
+	ctx = withReads(ctx, e.host.Store())
 	for _, name := range slices.Sorted(maps.Keys(cfg.Triggers)) {
 		tr := cfg.Triggers[name]
 		if e.host.Background() && e.jobs.running[name] {
@@ -248,46 +249,71 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 	now := e.host.Now()
 	mine := store.Filter{MetaPack: Pack, MetaKey: "name", MetaValue: name}
 
-	newest := mine
-	newest.Order, newest.Limit = store.OrderNewest, 1
-	last, err := s.List(ctx, newest)
-	if err != nil {
-		return st, err
-	}
+	// In a tick (#1520) the open tickets of every trigger come from one
+	// list, and the newest ticket is read only when a condition needs
+	// when it last fired, after the open check, which holds most triggers.
+	// trigger.list and replays read each trigger's own, in full.
+	shared := readsOf(ctx)
 	var lastT *domain.Ticket
-	if len(last) > 0 {
-		lastT = &last[0]
-		st.Last = lastT.CreatedAt
-	}
-	if tr.Handler != "" {
-		lastHook, err := e.host.Hooks().LastFire(ctx, name)
+	loadLast := func() error {
+		newest := mine
+		newest.Order, newest.Limit = store.OrderNewest, 1
+		last, err := s.List(ctx, newest)
 		if err != nil {
+			return err
+		}
+		if len(last) > 0 {
+			lastT = &last[0]
+			st.Last = lastT.CreatedAt
+		}
+		if tr.Handler != "" {
+			lastHook, err := e.host.Hooks().LastFire(ctx, name)
+			if err != nil {
+				return err
+			}
+			if lastHook.After(st.Last) {
+				st.Last = lastHook
+			}
+		}
+
+		if tr.When.Cron != "" {
+			// The first slot after the last fire (or, for a trigger that never
+			// fired, after this controller started) is due once now reaches
+			// it. Slots missed while the controller was down collapse into one.
+			base := e.host.Started()
+			if !st.Last.IsZero() {
+				base = st.Last
+			}
+			st.NextCron = cronNext(tr.When, base)
+		}
+		return nil
+	}
+	if shared == nil {
+		if err := loadLast(); err != nil {
 			return st, err
 		}
-		if lastHook.After(st.Last) {
-			st.Last = lastHook
-		}
 	}
 
-	if tr.When.Cron != "" {
-		// The first slot after the last fire (or, for a trigger that never
-		// fired, after this controller started) is due once now reaches
-		// it. Slots missed while the controller was down collapse into one.
-		base := e.host.Started()
-		if !st.Last.IsZero() {
-			base = st.Last
-		}
-		st.NextCron = cronNext(tr.When, base)
-	}
-
+	var err error
 	openCount := 0
 	if tr.Handler != "" && tr.MaxOpen > 0 {
 		if openCount, err = e.OpenCount(ctx, name); err != nil {
 			return st, err
 		}
 	}
+	if shared != nil && tr.Handler == "" {
+		open, err := shared.openOf(ctx, name)
+		if err != nil {
+			return st, err
+		}
+		if len(open) > 0 {
+			st.Open = open[0].ID
+			st.Why = "ticket " + open[0].ID + " is still open"
+			return st, nil
+		}
+	}
 	for _, status := range []domain.Status{domain.StatusOpen, domain.StatusInProgress} {
-		if tr.Handler != "" {
+		if tr.Handler != "" || shared != nil {
 			break
 		}
 		f := mine
@@ -310,6 +336,11 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 	if tr.Handler != "" && tr.MaxOpen > 0 && openCount >= tr.MaxOpen {
 		st.Why = "max_open reached"
 		return st, nil
+	}
+	if shared != nil && (tr.When.Cron != "" || tr.Cooldown != "" || tr.When.Learnings != nil) {
+		if err := loadLast(); err != nil {
+			return st, err
+		}
 	}
 
 	if tr.Handler != "" && tr.Cooldown != "" {
@@ -408,6 +439,16 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 // OpenCount counts the open runs and tasks a trigger filed. Steps of its
 // runs carry no meta.trigger, but are excluded by kind in case one does.
 func (e *Engine) OpenCount(ctx context.Context, name string) (int, error) {
+	if shared := readsOf(ctx); shared != nil {
+		ts, err := shared.openOf(ctx, name)
+		n := 0
+		for _, t := range ts {
+			if t.Kind == domain.KindRun || t.Kind == domain.KindTask {
+				n++
+			}
+		}
+		return n, err
+	}
 	ts, err := e.host.Store().List(ctx, store.Filter{
 		MetaPack: Pack, MetaKey: "name", MetaValue: name,
 		Kinds:    []domain.Kind{domain.KindRun, domain.KindTask},

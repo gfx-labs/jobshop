@@ -180,11 +180,26 @@ func (e *Engine) evalScan(ctx context.Context, cfg *config.Config, name string, 
 	s := e.host.Store()
 	// Only open runs count against max_open. Listing them all read every run
 	// the trigger ever started: 115 rows on a real copy, and growing (#1412).
-	mine, err := s.List(ctx, store.Filter{Kind: domain.KindRun, MetaPack: Pack, MetaKey: "name", MetaValue: name, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: store.NoLimit})
-	if err != nil {
-		return nil, "", err
+	// In a tick the open tickets of all triggers are one list (#1520).
+	shared := readsOf(ctx)
+	open := 0
+	if shared != nil {
+		mine, err := shared.openOf(ctx, name)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, t := range mine {
+			if t.Kind == domain.KindRun {
+				open++
+			}
+		}
+	} else {
+		mine, err := s.List(ctx, store.Filter{Kind: domain.KindRun, MetaPack: Pack, MetaKey: "name", MetaValue: name, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: store.NoLimit})
+		if err != nil {
+			return nil, "", err
+		}
+		open = len(mine)
 	}
-	open := len(mine)
 	maxOpen := tr.ScanMaxOpen()
 	if open >= maxOpen {
 		return nil, fmt.Sprintf("%d scan runs open (max_open %d)", open, maxOpen), nil
@@ -192,6 +207,9 @@ func (e *Engine) evalScan(ctx context.Context, cfg *config.Config, name string, 
 	// One scanReads for the whole evaluation: the detection and the
 	// per-finding holds read each run's steps and the open escalations once.
 	rd := &scanReads{s: s}
+	if shared != nil {
+		rd = shared.scan
+	}
 	found, err := e.detect(ctx, rd, cfg, tr, ev)
 	if err != nil {
 		return nil, "", err
@@ -374,15 +392,34 @@ func (e *Engine) detect(ctx context.Context, rd *scanReads, cfg *config.Config, 
 // scanReads memoizes the reads that several signals of one Detect share: a
 // run's steps (the own-workflow filter and step_idle both walk open runs)
 // and the open needs-human tickets (the own-workflow filter and
-// needs_human). One Detect is one evaluation of one trigger, so nothing is
-// kept across evaluations (#1404).
+// needs_human). A Detect outside a tick is one evaluation of one trigger and
+// keeps nothing across evaluations (#1404); a Run gives all its scan triggers
+// one (#1520), so they read the same lists once.
 type scanReads struct {
 	s          store.Store
+	byState    map[string][]domain.Ticket // running and needs_human runs
+	own        map[string]ownTickets      // by workflow
 	children   map[string][]domain.Ticket
 	human      []domain.Ticket
 	humanReady bool
 	byRun      map[string]domain.Ticket // first open escalation of each run
 	runs       map[string]domain.Ticket // runs read by id (ownsRun)
+}
+
+// runsIn are the runs in state, newest first, read once.
+func (r *scanReads) runsIn(ctx context.Context, state string) ([]domain.Ticket, error) {
+	if ts, ok := r.byState[state]; ok {
+		return ts, nil
+	}
+	ts, err := r.s.List(ctx, store.Filter{Kind: domain.KindRun, State: state, Order: store.OrderNewest})
+	if err != nil {
+		return nil, err
+	}
+	if r.byState == nil {
+		r.byState = map[string][]domain.Ticket{}
+	}
+	r.byState[state] = ts
+	return ts, nil
 }
 
 // steps are the children of run id, read once.
@@ -452,6 +489,9 @@ func (e *Engine) workflowTickets(ctx context.Context, rd *scanReads, workflow st
 		// An empty Filter.Workflow matches every run.
 		return o, nil
 	}
+	if o, ok := rd.own[workflow]; ok {
+		return o, nil
+	}
 	// The store matches the workflow column, so only this workflow's runs
 	// are read, and none is cut off by the default limit (#1299). Closed
 	// runs are not listed: they are nearly all of the workflow's history
@@ -491,6 +531,10 @@ func (e *Engine) workflowTickets(ctx context.Context, rd *scanReads, workflow st
 			o.ids[t.ID] = true
 		}
 	}
+	if rd.own == nil {
+		rd.own = map[string]ownTickets{}
+	}
+	rd.own[workflow] = o
 	return o, nil
 }
 
