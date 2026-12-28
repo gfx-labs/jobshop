@@ -18,6 +18,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 )
 
@@ -278,9 +279,13 @@ type Report struct {
 	// Pool is the connection wait during the tick, per pool.
 	Pool map[string]sqlite.PoolWait
 	// StepReads is the reader-pool queries the tick made, per tick step
-	// ("" for calls outside a step: Desk, CLI, hook workers). It names the
+	// ("" for calls outside a step with no caller name). It names the
 	// step behind pool_reader_waits (#1523).
 	StepReads map[string]int64
+	// CallerReads is the reads made outside any step by a named caller (an
+	// RPC method, a pump; store.WithCaller), the callerReadsKept busiest
+	// (#1529).
+	CallerReads map[string]int64
 	// Housekeeping names the steps that ran during the tick.
 	Housekeeping []string
 	// SlowestTrigger and TriggerSeconds name the trigger that took longest
@@ -340,6 +345,25 @@ const (
 	stepWaitFloor = 10 * time.Millisecond
 )
 
+// callerReadsKept bounds the callers listed in a slow-tick record.
+const callerReadsKept = 5
+
+// topN keeps the n largest counts of m, ties by name; m itself when it
+// already fits.
+func topN(m map[string]int64, n int) map[string]int64 {
+	if len(m) <= n {
+		return m
+	}
+	keys := slices.SortedFunc(maps.Keys(m), func(a, b string) int {
+		return cmp.Or(cmp.Compare(m[b], m[a]), cmp.Compare(a, b))
+	})
+	out := make(map[string]int64, n)
+	for _, k := range keys[:n] {
+		out[k] = m[k]
+	}
+	return out
+}
+
 // Report diffs the two snapshots. steps is the tick's seconds per step.
 func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 	d := b.at.Sub(a.at)
@@ -370,12 +394,20 @@ func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 	}
 	for k, v := range b.reads {
 		if n := v - a.reads[k]; n > 0 {
+			if name, ok := strings.CutPrefix(k, store.CallerPrefix); ok {
+				if r.CallerReads == nil {
+					r.CallerReads = map[string]int64{}
+				}
+				r.CallerReads[name] = n
+				continue
+			}
 			if r.StepReads == nil {
 				r.StepReads = map[string]int64{}
 			}
 			r.StepReads[k] = n
 		}
 	}
+	r.CallerReads = topN(r.CallerReads, callerReadsKept)
 	p.mu.Lock()
 	for _, s := range p.stalls {
 		if !s.at.Before(a.at) && !s.at.After(b.at) {
@@ -651,6 +683,11 @@ func (r Report) Attrs() []attribute.KeyValue {
 		// A map of strings to numbers always marshals, keys sorted.
 		b, _ := json.Marshal(reads)
 		a = append(a, attribute.String("jobshop.tick.step_reads", string(b)))
+	}
+	if len(r.CallerReads) > 0 {
+		// A map of strings to numbers always marshals, keys sorted.
+		b, _ := json.Marshal(r.CallerReads)
+		a = append(a, attribute.String("jobshop.tick.caller_reads", string(b)))
 	}
 	if r.SlowestTrigger != "" {
 		a = append(a,

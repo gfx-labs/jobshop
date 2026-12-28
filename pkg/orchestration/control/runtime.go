@@ -244,15 +244,15 @@ func (c *Controller) serve() error {
 		}
 	})
 	for _, run := range []func(){
-		func() { c.events.Pump(c.ctx, c.store, c.log, c.noteChange) },
+		func() { c.events.Pump(store.WithCaller(c.ctx, "events_pump"), c.store, c.log, c.noteChange) },
 		c.pumpSubscriptions,
-		func() { c.waits.Run(c.ctx, c.waitHost(liveGitHubWait{c}, c.threadSrc())) },
-		func() { c.activitySvc().Run(c.ctx, c.activitySource()) },
+		func() { c.waits.Run(store.WithCaller(c.ctx, "waits"), c.waitHost(liveGitHubWait{c}, c.threadSrc())) },
+		func() { c.activitySvc().Run(store.WithCaller(c.ctx, "activity"), c.activitySource()) },
 		c.pumpDrain,
-		func() { c.pumpReconcile(c.ctx) },
+		func() { c.pumpReconcile(store.WithCaller(c.ctx, "reconcile")) },
 		c.pumpPollers,
-		func() { c.queue().RunPass(c.ctx, c.ingestPass) },
-		func() { c.shipper().Run(c.ctx) },
+		func() { c.queue().RunPass(store.WithCaller(c.ctx, "ingest"), c.ingestPass) },
+		func() { c.shipper().Run(store.WithCaller(c.ctx, "shipper")) },
 		func() { c.probe.Monitor(c.ctx) },
 	} {
 		c.wg.Go(run)
@@ -380,6 +380,8 @@ type passStepFn func(context.Context, *config.Config)
 // exec spans below nest under it.
 func (c *Controller) tick() {
 	ctx, span := c.tracer.Start(c.ctx, "supervisor tick")
+	// Reads between steps count under the tick (#1529).
+	ctx = store.WithCaller(ctx, "tick")
 	defer span.End()
 	defer c.tickMu.Acquire(ctx, c.metrics, "tick", "")()
 	start := time.Now()

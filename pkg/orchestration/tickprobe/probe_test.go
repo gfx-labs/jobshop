@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
 )
@@ -306,4 +307,28 @@ func TestTickProbeWALRestart(t *testing.T) {
 	assert.Contains(t, attrs, attribute.Bool("jobshop.tick.longest_hold_wal_truncated", true))
 	assert.Contains(t, attrs, attribute.Int64("jobshop.tick.longest_hold_wal_before_bytes", 4<<20))
 	assert.Contains(t, attrs, attribute.Int64("jobshop.tick.longest_hold_wal_after_bytes", 2<<20))
+}
+
+// TestTickProbeCallerReads (#1529): reads outside a step are listed per
+// caller, the busiest five, apart from the step reads.
+func TestTickProbeCallerReads(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	p.reads = func() map[string]int64 { return map[string]int64{} }
+	a := p.Snap()
+	p.reads = func() map[string]int64 {
+		m := map[string]int64{"supervise": 3, "": 1}
+		for i, n := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+			m[store.CallerPrefix+"rpc "+n] = int64(10 + i)
+		}
+		return m
+	}
+	b := p.Snap()
+	b.at = a.at.Add(2 * time.Second)
+	r := p.Report(a, b, map[string]float64{"supervise": 2})
+	assert.Equal(t, map[string]int64{"supervise": 3, "": 1}, r.StepReads)
+	assert.Equal(t, map[string]int64{"rpc g": 16, "rpc f": 15, "rpc e": 14, "rpc d": 13, "rpc c": 12}, r.CallerReads)
+	assert.Contains(t, r.Attrs(), attribute.String("jobshop.tick.caller_reads", `{"rpc c":12,"rpc d":13,"rpc e":14,"rpc f":15,"rpc g":16}`))
 }

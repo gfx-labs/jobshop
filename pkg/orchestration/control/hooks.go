@@ -56,7 +56,7 @@ func newHookRuntime(c *Controller) *hookRuntime {
 		engine: eng,
 		worker: hooks.Worker{
 			Go:      c.wg.Go,
-			Context: func() context.Context { return c.ctx },
+			Context: func() context.Context { return store.WithCaller(c.ctx, "hooks") },
 			Enqueue: c.enqueueHookRuns,
 			Process: eng.Process,
 			Log:     c.log,

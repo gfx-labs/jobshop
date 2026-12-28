@@ -184,3 +184,27 @@ func TestReadCountsByStep(t *testing.T) {
 	require.Equal(t, 3*perGet, after["supervise"]-before["supervise"])
 	require.Positive(t, after[""]-before[""], "a call outside a step counts under the empty name")
 }
+
+// TestReadCountsByCaller (#1529): reads made outside a step are counted under
+// the caller name of the context, and a step wins over a caller.
+func TestReadCountsByCaller(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := sqlite.Open(ctx, testPath(t), sqlite.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	a, err := store.Create(ctx, s, "test", store.NewTicket{Project: "p", Kind: domain.KindTask, Title: "a"})
+	require.NoError(t, err)
+
+	before := s.ReadCounts()
+	rpc := store.WithCaller(ctx, "rpc ticket.list")
+	_, err = s.Get(rpc, a.ID)
+	require.NoError(t, err)
+	_, err = s.Get(store.WithStep(rpc, "supervise"), a.ID)
+	require.NoError(t, err)
+	after := s.ReadCounts()
+	key := store.CallerPrefix + "rpc ticket.list"
+	require.Positive(t, after[key]-before[key])
+	require.Positive(t, after["supervise"]-before["supervise"])
+	require.Equal(t, before[""], after[""], "a named caller is not counted as unlabeled")
+}

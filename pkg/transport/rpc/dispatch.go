@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/gfx-labs/jobshop/pkg/domain"
+	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/support/telemetry"
 )
 
@@ -71,6 +72,8 @@ func (d Dispatcher[C, S]) Handler(sockCtx context.Context, c C, sockScope S) acp
 			return nil, ToWire(err)
 		}
 		ctx = telemetry.WithTraceParent(telemetry.WithMetrics(ctx, d.Metrics), meta.TraceParent)
+		// Names the caller of the reads below it in the slow-tick record (#1529).
+		ctx = store.WithCaller(ctx, "rpc "+name)
 		ctx, span := d.Tracer.Start(ctx, "rpc "+name, trace.WithSpanKind(trace.SpanKindServer),
 			trace.WithAttributes(telemetry.AttrMethod.String(name), attribute.String("jobshop.actor", who.Actor)))
 		defer span.End()

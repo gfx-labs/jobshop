@@ -478,3 +478,36 @@ func StepOf(ctx context.Context) string {
 	s, _ := ctx.Value(stepKey{}).(string)
 	return s
 }
+
+type callerKey struct{}
+
+// CallerPrefix starts the read-count label of a call made outside a tick
+// step that has a caller name (WithCaller), so a step name and a caller
+// cannot collide.
+const CallerPrefix = "caller:"
+
+// WithCaller returns ctx labeled with who makes the store calls below it
+// when no tick step does: an RPC method, a background pump. The SQLite
+// store counts its reads under the name, so a slow tick whose pool waits
+// come from outside any step can say who made them (#1529).
+func WithCaller(ctx context.Context, caller string) context.Context {
+	return context.WithValue(ctx, callerKey{}, caller)
+}
+
+// CallerOf returns the label WithCaller set, or "".
+func CallerOf(ctx context.Context) string {
+	s, _ := ctx.Value(callerKey{}).(string)
+	return s
+}
+
+// ReadLabel is the name a read made under ctx is counted by: its tick
+// step, else CallerPrefix and its caller, else "".
+func ReadLabel(ctx context.Context) string {
+	if s := StepOf(ctx); s != "" {
+		return s
+	}
+	if c := CallerOf(ctx); c != "" {
+		return CallerPrefix + c
+	}
+	return ""
+}
