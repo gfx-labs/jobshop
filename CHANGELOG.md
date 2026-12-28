@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.12](https://github.com/gfx-labs/jobshop/compare/v0.12.11...v0.12.12) (2026-12-28)
+
+
+### Performance
+
+* **control,store:** read runs and sessions once per pass, count reader queries per step ([#1523](https://github.com/gfx-labs/jobshop/issues/1523)) ([#1524](https://github.com/gfx-labs/jobshop/issues/1524)) ([a4d8569](https://github.com/gfx-labs/jobshop/commit/a4d8569df73a79aa8af6ab6b63ce27f3d76af163))
+
 ## [0.12.11](https://github.com/gfx-labs/jobshop/compare/v0.12.10...v0.12.11) (2026-12-28)
 
 
