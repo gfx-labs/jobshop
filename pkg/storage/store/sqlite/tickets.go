@@ -194,6 +194,7 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	before, start := stampDB(s.dbPath), h.log.now()
+	walBefore := readWAL(s.dbPath)
 	var gen int64
 	if s.cp != nil {
 		gen = s.cp.gen.Load()
@@ -212,7 +213,7 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if bg {
 		ckpt = false
 	}
-	h.committed(start, ckpt, bg)
+	h.committed(start, ckpt, bg, walBefore, readWAL(s.dbPath))
 	if err != nil {
 		return err
 	}

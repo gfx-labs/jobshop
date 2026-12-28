@@ -52,6 +52,17 @@ type WriterCall struct {
 	// with the commit's, so a long Commit with this set is not a
 	// checkpoint inside the commit but may still be slowed by one (#1520).
 	BGCheckpoint bool
+	// WALBefore and WALAfter are the WAL file's size around COMMIT.
+	// WALRestart is set when the commit started the WAL over (the header's
+	// salt changed: a checkpoint had finished it, so the commit wrote from
+	// the start); WALTruncated when the file shrank in it, which is
+	// journal_size_limit trimming it after a restart. Under
+	// synchronous=NORMAL a commit does not fsync the WAL, so a restart
+	// with a truncate is the file-system work a commit does beyond its
+	// page writes; Go cannot time the write and the sync inside SQLite
+	// separately (#1526).
+	WALBefore, WALAfter      int64
+	WALRestart, WALTruncated bool
 	// BlockedBy names the holder ("step/op") when the call began to queue,
 	// or the last one to release when none held the writer then.
 	BlockedBy string
@@ -240,12 +251,46 @@ func stampDB(path string) dbStamp {
 	return dbStamp{fi.ModTime(), fi.Size()}
 }
 
+// walState is the WAL file's size and the salt in its header. SQLite
+// changes the salt when it restarts the log, so a different salt across a
+// commit means the commit restarted it. A missing or short file gives zero.
+type walState struct {
+	size int64
+	salt [8]byte
+}
+
+func readWAL(path string) walState {
+	if path == "" {
+		return walState{}
+	}
+	f, err := os.Open(path + walSuffix)
+	if err != nil {
+		return walState{}
+	}
+	defer func() { _ = f.Close() }()
+	var st walState
+	if fi, err := f.Stat(); err == nil {
+		st.size = fi.Size()
+	}
+	// WAL header: magic, version, page size, checkpoint sequence, then
+	// salt-1 and salt-2 at bytes 16 to 23.
+	var hdr [24]byte
+	if n, _ := f.ReadAt(hdr[:], 0); n == len(hdr) {
+		copy(st.salt[:], hdr[16:])
+	}
+	return st
+}
+
 // committed records how long COMMIT took and whether the database file
 // changed in it; bg is set when the background checkpoint overlapped.
-func (h *writerHold) committed(start time.Time, checkpoint, bg bool) {
+// before and after are the WAL's state around the commit.
+func (h *writerHold) committed(start time.Time, checkpoint, bg bool, before, after walState) {
 	l := h.log
 	d := l.now().Sub(start)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	h.call.Commit, h.call.Checkpoint, h.call.BGCheckpoint = d, checkpoint, bg
+	h.call.WALBefore, h.call.WALAfter = before.size, after.size
+	h.call.WALRestart = before.salt != ([8]byte{}) && after.salt != before.salt
+	h.call.WALTruncated = after.size < before.size
 }

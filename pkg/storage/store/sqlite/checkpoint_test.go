@@ -150,3 +150,46 @@ func TestWriterCallMarksBackgroundCheckpoint(t *testing.T) {
 	assert.True(t, byStep["overlap"].BGCheckpoint)
 	assert.False(t, byStep["overlap"].Checkpoint, "not a checkpoint inside COMMIT")
 }
+
+// TestWriterCallMarksWALRestart (#1526): the commit that starts the WAL
+// over after a checkpoint, and trims the file to journal_size_limit, says
+// so in the writer log; an ordinary commit says neither.
+func TestWriterCallMarksWALRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newBlobStore(t)
+	var offset atomic.Int64
+	base := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	sqlite.SetWriterClock(s, func() time.Time { return base.Add(time.Duration(offset.Load())) })
+	slow := func(step string) {
+		require.NoError(t, s.WriteTx(store.WithStep(ctx, step), func(tx *sql.Tx) error {
+			offset.Add(int64(time.Second)) // a hold over the log's floor
+			_, err := tx.ExecContext(ctx, "INSERT INTO blob_t VALUES (zeroblob(?))", testRowBytes)
+			return err
+		}))
+	}
+
+	// Grow the WAL past the limit and let the checkpoint finish it, so the
+	// next commit restarts it.
+	runs := sqlite.CheckpointRuns(s)
+	for range 2 * testWALLimit / testRowBytes {
+		insertBlob(t, s, "grow")
+	}
+	require.NoError(t, sqlite.WaitCheckpoint(ctx, s, runs))
+	slow("restart")
+	slow("plain")
+
+	byStep := map[string]sqlite.WriterCall{}
+	for _, c := range s.WriterCalls() {
+		byStep[c.Step] = c
+	}
+	require.Contains(t, byStep, "restart")
+	require.Contains(t, byStep, "plain")
+	r, p := byStep["restart"], byStep["plain"]
+	assert.True(t, r.WALRestart, "the commit after a finished checkpoint restarts the WAL")
+	assert.True(t, r.WALTruncated, "journal_size_limit trims the file in that commit")
+	assert.Greater(t, r.WALBefore, r.WALAfter)
+	assert.False(t, p.WALRestart)
+	assert.False(t, p.WALTruncated)
+	assert.Greater(t, p.WALAfter, p.WALBefore)
+}

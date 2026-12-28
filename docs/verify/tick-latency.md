@@ -105,3 +105,32 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     a small write; nothing in our code runs inside that transaction, so nothing was
     changed for it. If `longest_hold_commit_seconds` stays that high with
     `wal_delta_bytes` small, look at the disk, as in item 9.
+11. **A commit of 0.97s with no checkpoint anywhere (#1526, 2026-12-28).**
+    After #1517, #1521 and #1524 (server 0.12.12) one more slow tick: 03:57:15Z
+    1.12s, `longest_hold_call=(*collection).Update[hook_attempts]`,
+    `longest_hold_seconds=0.969`, `longest_hold_commit_seconds=0.966`,
+    `longest_hold_checkpoint=false`, `longest_hold_bg_checkpoint=false`,
+    `wal_bytes=2097152`, `wal_delta_bytes=0`, `psi_io_seconds=0.009`;
+    `supervise/Update` waited 0.763s and `Claim[inbox]` 0.427s behind it. Same
+    shape as item 9 (23:54Z 0.955s, 00:54Z 1.561s). The host's `/home` is
+    btrfs on NVMe. The 03:48:45Z tick (1.06s, `sweep_attention_chats`, CPU and
+    memory pressure, all holds under 0.1s) is not a commit stall.
+    Not measured yet: what the commit did. SQLite does not fsync a commit under
+    `synchronous=NORMAL` (the WAL is synced only by a checkpoint), so there is no
+    commit sync time to split out and Go cannot time SQLite's own writes
+    separately. What a commit can still do in the file system is restart the
+    WAL after a finished checkpoint and, with `journal_size_limit` (half the
+    soft limit, 2 MiB, set in #1517), `ftruncate` it back. `wal_bytes` of
+    exactly 2097152 is that size. Truncating a file with unwritten data
+    can wait on the file system's journal or ordered writes (btrfs).
+    The writer log now records `WALBefore`, `WALAfter`, `WALRestart` (the WAL
+    header's salt changed across the commit) and `WALTruncated` (the file
+    shrank in it). A `slow tick` record has `longest_hold_wal_restart`,
+    `longest_hold_wal_truncated`, `longest_hold_wal_before_bytes`,
+    `longest_hold_wal_after_bytes` and the hint `wal_restart`. Behavior is
+    unchanged. Check: a slow tick with `longest_hold_commit_seconds` over 0.5,
+    no `checkpoint` or `bg_checkpoint`, and `wal_restart` with
+    `wal_truncated` means the trim is the cost: stop setting
+    `journal_size_limit` on the writer (and size `notify` from the live WAL
+    instead of the file). Without them, the cause is outside our code (the
+    disk or another process's writes on the same file system); change nothing.
