@@ -35,7 +35,7 @@ import (
 
 // pumpDrain drains on a timer and on wakeups until the controller stops.
 // stop closes the spool once every writer is done.
-func (c *Controller) pumpDrain() { c.queue().RunDrain(c.ctx) }
+func (c *Controller) pumpDrain() { c.queue().RunDrain(store.WithCaller(c.ctx, "ingest_drain")) }
 
 // queueHost is the controller as queue.Host.
 type queueHost struct{ c *Controller }

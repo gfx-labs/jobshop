@@ -9,9 +9,10 @@ import (
 )
 
 // readCounts counts the queries run on the reader pool by supervisor
-// step (store.WithStep; "" for calls outside a tick step). Each query takes
-// one reader connection, so a slow tick's pool_reader_waits can be traced
-// to the step that made them (#1523). The nil value counts nothing.
+// step (store.WithStep), else by caller (store.WithCaller, key prefixed
+// store.CallerPrefix), else "". Each query takes one reader connection, so
+// a slow tick's pool_reader_waits can be traced to the step or caller that
+// made them (#1523, #1529). The nil value counts nothing.
 type readCounts struct {
 	mu sync.Mutex
 	m  map[string]int64
@@ -21,13 +22,13 @@ func (r *readCounts) add(ctx context.Context) {
 	if r == nil {
 		return
 	}
-	step := store.StepOf(ctx)
+	label := store.ReadLabel(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.m == nil {
 		r.m = map[string]int64{}
 	}
-	r.m[step]++
+	r.m[label]++
 }
 
 // ReadCounts returns the reader-pool queries run since the store opened,

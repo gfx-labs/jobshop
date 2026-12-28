@@ -98,7 +98,7 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     of ready steps, runs or sessions; they still grow with the number of
     pools (ready counts per pool and per repo).
     New: the slow-tick record has `step_reads`, the reader-pool queries each
-    step made in the tick (`(none)` for Desk, CLI and hook calls), so the
+    step made in the tick (`(none)` for calls with no name; named callers are in `caller_reads`, item 12), so the
     next record shows who made the waits. Compare it with `pool_reader_waits`
     before changing a step. The `supervise/Apply` hold (0.335s, all of it
     COMMIT, `psi_io_seconds=0.001`, no checkpoint) is the session create in `newSession` (the only Apply in `supervise`),
@@ -134,3 +134,20 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     `journal_size_limit` on the writer (and size `notify` from the live WAL
     instead of the file). Without them, the cause is outside our code (the
     disk or another process's writes on the same file system); change nothing.
+12. **Reads outside any step (#1529, 2026-12-28).** After #1524 (server
+    0.12.13+2f62134) three slow ticks 06:04 to 06:25Z. Two (2.16s, 1.34s) had
+    `step_reads["(none)"]` of 263 and 267 while every step's own reads were
+    flat (`run_triggers` 38, `supervise` 32, `sweep_attention_chats` 16), with
+    `pool_reader_waits` 88 and 78 (`pool_reader_wait_seconds` 4.56 and 2.34).
+    The third (1.51s, `(none)` 20, no reader waits) was a 1.41s `COMMIT` with no
+    checkpoint, as in item 11. The extra reads come from callers outside the
+    tick steps, which the log did not name. Now a read made outside a step is
+    counted under the caller's name: an RPC method (`rpc <method>`, so Desk and
+    the CLI), `tick` (between steps), or a pump (`events_pump`, `waits`,
+    `activity`, `reconcile`, `ingest`, `ingest_drain`, `shipper`, `hooks`).
+    A slow tick has `caller_reads`, the five busiest (`{"rpc ticket.list":120,...}`);
+    `(none)` is only what still has no name. Check: on the next slow tick with
+    `(none)` or `caller_reads` in the hundreds, the top name is the source;
+    fix that path (batch, cache for the tick or bound it) and do not grow the
+    pool. No code path was changed for the reads themselves: the source was
+    not known before this.
