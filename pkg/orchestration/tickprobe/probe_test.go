@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/testutil"
@@ -237,4 +238,27 @@ func TestTickProbeCheckpoint(t *testing.T) {
 	assert.InDelta(t, 1.2, r.CheckpointSeconds, 1e-9)
 	assert.Contains(t, r.Hints, "wal_checkpoint")
 	assert.Equal(t, 1250*time.Millisecond, r.LongestHold.Hold)
+}
+
+// TestTickProbeBackgroundCheckpoint (#1520): a long commit that overlapped
+// the background checkpoint gets the bg_checkpoint hint and attribute, and
+// is not counted as a checkpoint inside COMMIT.
+func TestTickProbeBackgroundCheckpoint(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	a := p.Snap()
+	b := a
+	b.at = a.at.Add(2 * time.Second)
+	p.writers = func() []sqlite.WriterCall {
+		return []sqlite.WriterCall{
+			{Step: "run_triggers", Op: "Put", Collection: "hook_invocations", Start: a.at, Hold: 1500 * time.Millisecond, Commit: 1400 * time.Millisecond, BGCheckpoint: true},
+		}
+	}
+	r := p.Report(a, b, map[string]float64{"run_triggers": 2})
+	assert.Zero(t, r.Checkpoints)
+	assert.Contains(t, r.Hints, "bg_checkpoint")
+	assert.NotContains(t, r.Hints, "wal_checkpoint")
+	assert.Contains(t, r.Attrs(), attribute.Bool("jobshop.tick.longest_hold_bg_checkpoint", true))
 }

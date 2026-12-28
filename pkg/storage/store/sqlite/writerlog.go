@@ -47,6 +47,11 @@ type WriterCall struct {
 	// Checkpoint is set when the database file changed during COMMIT: a WAL
 	// checkpoint ran in this hold.
 	Checkpoint bool
+	// BGCheckpoint is set when the background checkpoint (#1517) ran, or
+	// was running, during COMMIT. Its page copy and fsync share the disk
+	// with the commit's, so a long Commit with this set is not a
+	// checkpoint inside the commit but may still be slowed by one (#1520).
+	BGCheckpoint bool
 	// BlockedBy names the holder ("step/op") when the call began to queue,
 	// or the last one to release when none held the writer then.
 	BlockedBy string
@@ -236,11 +241,11 @@ func stampDB(path string) dbStamp {
 }
 
 // committed records how long COMMIT took and whether the database file
-// changed in it.
-func (h *writerHold) committed(start time.Time, checkpoint bool) {
+// changed in it; bg is set when the background checkpoint overlapped.
+func (h *writerHold) committed(start time.Time, checkpoint, bg bool) {
 	l := h.log
 	d := l.now().Sub(start)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	h.call.Commit, h.call.Checkpoint = d, checkpoint
+	h.call.Commit, h.call.Checkpoint, h.call.BGCheckpoint = d, checkpoint, bg
 }

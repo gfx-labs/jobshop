@@ -99,3 +99,24 @@ func WaitCheckpoint(ctx context.Context, s *Store, after int64) error {
 	}
 	return nil
 }
+
+// HoldCommit makes the store look as if a writer COMMIT were in flight, and
+// returns the call that ends it.
+func HoldCommit(s *Store) (release func()) {
+	s.cp.commits.Add(1)
+	return func() { s.cp.commits.Add(-1) }
+}
+
+// RunCheckpoint runs one background checkpoint on the calling goroutine and
+// reports how many runs were deferred for a commit in flight so far.
+func RunCheckpoint(ctx context.Context, s *Store) (deferred int64) {
+	s.cp.run(ctx, s.cdb)
+	return s.cp.deferred.Load()
+}
+
+// CheckpointRunning makes the store look as if the background checkpoint
+// were running, and returns the call that ends it.
+func CheckpointRunning(s *Store) (end func()) {
+	s.cp.gen.Add(1)
+	return func() { s.cp.gen.Add(1) }
+}

@@ -549,6 +549,9 @@ func hints(r Report, d time.Duration) []string {
 	if r.Checkpoints > 0 {
 		h = append(h, "wal_checkpoint")
 	}
+	if c := r.LongestHold; c != nil && c.BGCheckpoint {
+		h = append(h, "bg_checkpoint")
+	}
 	if w, ok := r.Pool["writer"]; ok && frac(w.Duration, 0.2) {
 		h = append(h, "writer_queue")
 	}
@@ -592,6 +595,7 @@ func (r Report) Attrs() []attribute.KeyValue {
 			attribute.Float64("jobshop.tick.longest_hold_seconds", c.Hold.Seconds()),
 			attribute.Float64("jobshop.tick.longest_hold_commit_seconds", c.Commit.Seconds()),
 			attribute.Bool("jobshop.tick.longest_hold_checkpoint", c.Checkpoint),
+			attribute.Bool("jobshop.tick.longest_hold_bg_checkpoint", c.BGCheckpoint),
 			attribute.Bool("jobshop.tick.longest_hold_active", c.Active))
 	}
 	if r.Checkpoints > 0 {

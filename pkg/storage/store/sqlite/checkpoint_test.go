@@ -2,7 +2,9 @@ package sqlite_test
 
 import (
 	"database/sql"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,4 +95,58 @@ func TestWALTruncatedPastHardLimit(t *testing.T) {
 	require.Greater(t, sqlite.WALSize(s), int64(16*testWALLimit))
 	require.NoError(t, sqlite.WaitCheckpoint(ctx, s, runs))
 	assert.Zero(t, sqlite.WALSize(s))
+}
+
+// TestCheckpointDefersToCommit (#1520): a checkpoint that would start while
+// a COMMIT is in flight does not run, since both fsync; it runs once the
+// commit has ended. Driven by explicit calls, no wall time.
+func TestCheckpointDefersToCommit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newBlobStore(t)
+	insertBlob(t, s, "burst") // below the limit: the loop is not running
+	runs := sqlite.CheckpointRuns(s)
+
+	release := sqlite.HoldCommit(s)
+	assert.Equal(t, int64(1), sqlite.RunCheckpoint(ctx, s), "deferred")
+	assert.Equal(t, runs, sqlite.CheckpointRuns(s), "no checkpoint under a commit")
+
+	release()
+	assert.Equal(t, int64(1), sqlite.RunCheckpoint(ctx, s))
+	assert.Equal(t, runs+1, sqlite.CheckpointRuns(s), "runs once the commit ended")
+}
+
+// TestWriterCallMarksBackgroundCheckpoint (#1520): a commit that overlaps
+// the background checkpoint says so in the writer log, and is not counted
+// as a checkpoint inside COMMIT; a commit that does not overlap says
+// neither.
+func TestWriterCallMarksBackgroundCheckpoint(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newBlobStore(t)
+	var offset atomic.Int64
+	base := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	sqlite.SetWriterClock(s, func() time.Time { return base.Add(time.Duration(offset.Load())) })
+	slow := func(step string) {
+		require.NoError(t, s.WriteTx(store.WithStep(ctx, step), func(tx *sql.Tx) error {
+			offset.Add(int64(time.Second)) // a hold over the log's floor
+			_, err := tx.ExecContext(ctx, "INSERT INTO blob_t VALUES (zeroblob(?))", testRowBytes)
+			return err
+		}))
+	}
+
+	slow("plain")
+	end := sqlite.CheckpointRunning(s)
+	slow("overlap")
+	end()
+
+	byStep := map[string]sqlite.WriterCall{}
+	for _, c := range s.WriterCalls() {
+		byStep[c.Step] = c
+	}
+	require.Contains(t, byStep, "plain")
+	require.Contains(t, byStep, "overlap")
+	assert.False(t, byStep["plain"].BGCheckpoint)
+	assert.True(t, byStep["overlap"].BGCheckpoint)
+	assert.False(t, byStep["overlap"].Checkpoint, "not a checkpoint inside COMMIT")
 }

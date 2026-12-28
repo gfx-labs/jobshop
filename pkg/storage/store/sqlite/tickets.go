@@ -197,14 +197,21 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if s.cp != nil {
 		gen = s.cp.gen.Load()
 	}
+	if s.cp != nil {
+		s.cp.commits.Add(1)
+	}
 	err = tx.Commit()
+	if s.cp != nil {
+		s.cp.commits.Add(-1)
+	}
 	// A file change while the background checkpoint ran is its work, not
 	// this commit's.
 	ckpt := s.dbPath != "" && stampDB(s.dbPath) != before
-	if s.cp != nil && overlapped(gen, s.cp.gen.Load()) {
+	bg := s.cp != nil && overlapped(gen, s.cp.gen.Load())
+	if bg {
 		ckpt = false
 	}
-	h.committed(start, ckpt)
+	h.committed(start, ckpt, bg)
 	if err != nil {
 		return err
 	}
