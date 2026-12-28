@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.11](https://github.com/gfx-labs/jobshop/compare/v0.12.10...v0.12.11) (2026-12-28)
+
+
+### Performance
+
+* **store,triggers:** defer the WAL checkpoint to commits, share trigger reads per tick ([#1520](https://github.com/gfx-labs/jobshop/issues/1520)) ([#1521](https://github.com/gfx-labs/jobshop/issues/1521)) ([ecbb24a](https://github.com/gfx-labs/jobshop/commit/ecbb24a72dc6480601beb7c5ff9ab901bcc2df66))
+
 ## [0.12.10](https://github.com/gfx-labs/jobshop/compare/v0.12.9...v0.12.10) (2026-12-27)
 
 
