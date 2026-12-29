@@ -23,6 +23,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/execution/session"
+	"github.com/gfx-labs/jobshop/pkg/orchestration/tickprobe"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/sqlite"
 	"github.com/gfx-labs/jobshop/pkg/storage/store/storetest"
@@ -588,4 +589,26 @@ func TestScanTimingHarnessFixture(t *testing.T) {
 	assert.Contains(t, lines[3], "list_closed=-", "list_closed does not run once Ended is filled")
 	assert.Contains(t, lines[3], "backfill=-")
 	assert.Contains(t, lines[2], "List ")
+}
+
+// TestScanSessionsSlowEvidence (#1535): with a tick probe, a slow scan also
+// logs the slow tick evidence (hints, writer holders); a fast one logs nothing.
+func TestScanSessionsSlowEvidence(t *testing.T) {
+	t.Parallel()
+	c, clk, logBuf := sessionScanController(t, "")
+	c.probe = tickprobe.New(time.Second, filepath.Join(t.TempDir(), "db"), nil)
+	c.scanSessions(t.Context())
+	assert.NotContains(t, logBuf.String(), "slow scan_sessions")
+
+	c.scanHook = func(name string) {
+		if name == "walk" {
+			clk.advance(31 * time.Second)
+		}
+	}
+	c.scanSessions(t.Context())
+	out := logBuf.String()
+	assert.Contains(t, out, "slow scan_sessions")
+	assert.Contains(t, out, "walk_seconds=31")
+	assert.Contains(t, out, "hints=")
+	assert.Contains(t, out, "gc_cycles=")
 }

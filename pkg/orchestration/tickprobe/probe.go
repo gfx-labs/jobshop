@@ -661,6 +661,9 @@ func (r Report) Attrs() []attribute.KeyValue {
 			attribute.Int64("jobshop.tick.longest_hold_wal_after_bytes", c.WALAfter),
 			attribute.Bool("jobshop.tick.longest_hold_active", c.Active))
 	}
+	if c := r.LongestHold; c != nil && len(c.CommitWhere) > 0 {
+		a = append(a, attribute.StringSlice("jobshop.tick.longest_hold_commit_where", c.CommitWhere))
+	}
 	if r.Checkpoints > 0 {
 		a = append(a,
 			attribute.Int("jobshop.tick.checkpoints", r.Checkpoints),

@@ -289,6 +289,14 @@ func (c *Controller) scanSessions(ctx context.Context) {
 
 func (c *Controller) scanSessionsWith(ctx context.Context, threshold time.Duration, hook func(string)) {
 	tm := &scanTimes{now: c.now, hook: hook, last: c.now()}
+	if c.probe != nil {
+		// The same evidence as a slow tick (#1535): the writer holders and
+		// longest hold in the scan's window, read only if the scan is slow.
+		a := c.probe.Snap()
+		tm.evidence = func() []attribute.KeyValue {
+			return c.probe.Report(a, c.probe.Snap(), nil).Attrs()
+		}
+	}
 	defer tm.report(ctx, c.log, threshold)
 	open, err := c.store.List(ctx, store.Filter{Kind: domain.KindSession, Statuses: []domain.Status{domain.StatusOpen, domain.StatusInProgress}, Limit: math.MaxInt32})
 	tm.mark(&tm.ListOpen, "list_open")
@@ -330,6 +338,7 @@ func (c *Controller) scanSessionsWith(ctx context.Context, threshold time.Durati
 type scanTimes struct {
 	now                                  func() time.Time
 	hook                                 func(string)
+	evidence                             func() []attribute.KeyValue
 	last                                 time.Time
 	ListOpen, Walk, ListClosed, Backfill time.Duration
 	Dirs, Orphans, Filled                int
@@ -383,6 +392,11 @@ func (s *scanTimes) report(ctx context.Context, log *slog.Logger, threshold time
 	args := []any{"seconds", fmt.Sprintf("%.3f", s.total().Seconds())}
 	for _, kv := range s.attrs() {
 		args = append(args, strings.TrimPrefix(string(kv.Key), "jobshop.scan."), kv.Value.String())
+	}
+	if s.evidence != nil {
+		for _, kv := range s.evidence() {
+			args = append(args, strings.TrimPrefix(string(kv.Key), "jobshop.tick."), kv.Value.String())
+		}
 	}
 	log.WarnContext(ctx, "slow scan_sessions", args...)
 }

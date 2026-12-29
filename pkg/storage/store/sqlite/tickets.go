@@ -68,6 +68,8 @@ type Store struct {
 	// of the WAL (#1532); syncWAL does it. Both are replaced in tests.
 	syncFloor time.Duration
 	syncWAL   func(walPath string) time.Duration
+	// sampler samples a slow COMMIT's goroutine stack (#1535).
+	sampler commitSampler
 }
 
 var _ store.Store = (*Store)(nil)
@@ -99,7 +101,7 @@ func sqliteLabelsArg(ids []string) (any, error) {
 func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 	s := &Store{
 		db: db, wc: newStmtCache(db), busyRetry: opt.Concurrent,
-		commit: opt.OnCommit, syncFloor: commitSyncFloor, syncWAL: syncFile,
+		commit: opt.OnCommit, syncFloor: commitSyncFloor, syncWAL: syncFile, sampler: newCommitSampler(),
 	}
 	s.rdb, s.rc = db, s.wc
 	if rdb != nil {
@@ -211,7 +213,9 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if s.cp != nil {
 		s.cp.commits.Add(1)
 	}
+	stopWatch := h.watchCommit(s.sampler)
 	err = tx.Commit()
+	stopWatch()
 	if s.cp != nil {
 		s.cp.commits.Add(-1)
 	}

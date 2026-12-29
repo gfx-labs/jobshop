@@ -356,3 +356,26 @@ func TestTickProbeCallerReads(t *testing.T) {
 	assert.Equal(t, map[string]int64{"rpc g": 16, "rpc f": 15, "rpc e": 14, "rpc d": 13, "rpc c": 12}, r.CallerReads)
 	assert.Contains(t, r.Attrs(), attribute.String("jobshop.tick.caller_reads", `{"rpc c":12,"rpc d":13,"rpc e":14,"rpc f":15,"rpc g":16}`))
 }
+
+// TestTickProbeCommitWhere (#1535): the slow-tick record carries the COMMIT
+// stack samples of the longest hold, and none for a commit with no samples.
+func TestTickProbeCommitWhere(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	a := p.Snap()
+	b := a
+	b.at = a.at.Add(2 * time.Second)
+	where := []string{"lib.write < sqlite.(*tx).Commit", "lib.sleep < sqlite.(*tx).Commit"}
+	call := sqlite.WriterCall{Step: "supervise", Op: "Put", Start: a.at, Hold: 1200 * time.Millisecond, Commit: time.Second}
+	p.writers = func() []sqlite.WriterCall { return []sqlite.WriterCall{call} }
+	r := p.Report(a, b, map[string]float64{"supervise": 2})
+	for _, kv := range r.Attrs() {
+		assert.NotEqual(t, "jobshop.tick.longest_hold_commit_where", string(kv.Key))
+	}
+
+	call.CommitWhere = where
+	r = p.Report(a, b, map[string]float64{"supervise": 2})
+	assert.Contains(t, r.Attrs(), attribute.StringSlice("jobshop.tick.longest_hold_commit_where", where))
+}
