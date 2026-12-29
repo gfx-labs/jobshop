@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.19](https://github.com/gfx-labs/jobshop/compare/v0.12.18...v0.12.19) (2026-12-29)
+
+
+### Bug fixes
+
+* **conversation:** close escalation chats once their ticket closes (JOB-238) ([#1549](https://github.com/gfx-labs/jobshop/issues/1549)) ([11a902c](https://github.com/gfx-labs/jobshop/commit/11a902c03c4706a88077b03a5d627e9c0ce27bf7))
+
 ## [0.12.18](https://github.com/gfx-labs/jobshop/compare/v0.12.17...v0.12.18) (2026-12-29)
 
 
