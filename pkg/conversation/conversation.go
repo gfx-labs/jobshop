@@ -407,15 +407,19 @@ func Summarize(key, said string) (id string, s Summary, ok bool) {
 	if !isAttention || !slices.Contains(attention.TicketKinds, kind) {
 		return "", s, false
 	}
+	var kept []string
 	for _, line := range strings.Split(said, "\n") {
 		if value, found := strings.CutPrefix(strings.TrimSpace(line), "Recommended option: "); found {
 			if n, err := strconv.Atoi(value); err == nil && n >= 1 && n <= 5 {
 				s.Recommend = value
+				continue // the trailer is parsed, not part of the context
 			}
 		}
+		kept = append(kept, line)
 	}
 	// Keep authored Markdown intact. The row preview may clip a link destination.
-	s.Context, s.Row = said, attention.SummaryOf(said)
+	s.Context = strings.TrimSpace(strings.Join(kept, "\n"))
+	s.Row = attention.SummaryOf(s.Context)
 	return id, s, true
 }
 

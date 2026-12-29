@@ -18,6 +18,7 @@ import (
 	"github.com/gfx-labs/jobshop/pkg/config"
 	"github.com/gfx-labs/jobshop/pkg/conversation"
 	"github.com/gfx-labs/jobshop/pkg/conversation/attention"
+	"github.com/gfx-labs/jobshop/pkg/conversation/question"
 	"github.com/gfx-labs/jobshop/pkg/domain"
 	"github.com/gfx-labs/jobshop/pkg/storage/store"
 	"github.com/gfx-labs/jobshop/pkg/transport/rpc"
@@ -192,8 +193,8 @@ func TestSummarize(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "js-7", id)
 	assert.Equal(t, "2", s.Recommend)
-	assert.Equal(t, "It asks which branch.\n\nRecommended option: 2", s.Context)
-	assert.Equal(t, "It asks which branch. Recommended option: 2", s.Row)
+	assert.Equal(t, "It asks which branch.", s.Context)
+	assert.Equal(t, "It asks which branch.", s.Row)
 
 	_, s, _ = conversation.Summarize("attention:run:js-7", "Recommended option: 9")
 	assert.Empty(t, s.Recommend, "out of range")
@@ -574,4 +575,41 @@ func mustRead(t *testing.T, path string) string {
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
 	return string(b)
+}
+
+// TestSummarizeDropsRecommendTrailer: the parsed trailer is not part of the
+// context or the row (JOB-237). An out-of-range one stays, as text.
+func TestSummarizeDropsRecommendTrailer(t *testing.T) {
+	t.Parallel()
+	_, s, ok := conversation.Summarize("attention:question:js-7", "It asks which branch.\n\nRecommended option: 2\n")
+	require.True(t, ok)
+	assert.Equal(t, "2", s.Recommend)
+	assert.Equal(t, "It asks which branch.", s.Context)
+	assert.Equal(t, "It asks which branch.", s.Row)
+
+	_, s, ok = conversation.Summarize("attention:question:js-7", "Recommended option: 2")
+	require.True(t, ok)
+	assert.Equal(t, "2", s.Recommend)
+	assert.Empty(t, s.Context)
+
+	_, s, _ = conversation.Summarize("attention:question:js-7", "Pick one.\nRecommended option: 9")
+	assert.Empty(t, s.Recommend)
+	assert.Equal(t, "Pick one.\nRecommended option: 9", s.Context)
+}
+
+// TestNewQuestionTitleHasOneLabel: a leading "question:" in -q does not
+// repeat in the title (JOB-237).
+func TestNewQuestionTitleHasOneLabel(t *testing.T) {
+	t.Parallel()
+	for q, want := range map[string]string{
+		"which key?":                    "Question: which key?",
+		"question: which key?":          "Question: which key?",
+		"  QUESTION:  which key?\nmore": "Question: which key?",
+		"Question: Question: which?":    "Question: which?",
+		"question:":                     "Question: question:",
+	} {
+		nt, err := conversation.NewQuestion(domain.Ticket{ID: "t1", Project: "js"}, question.Asker{Session: "s", Actor: "a"}, rpc.ReportParams{Question: q}, nil)
+		require.NoError(t, err, q)
+		assert.Equal(t, want, nt.Title, q)
+	}
 }
