@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.18](https://github.com/gfx-labs/jobshop/compare/v0.12.17...v0.12.18) (2026-12-29)
+
+
+### Bug fixes
+
+* **conversation:** drop narration and recommend trailer from attention summaries (JOB-237) ([#1544](https://github.com/gfx-labs/jobshop/issues/1544)) ([09fb356](https://github.com/gfx-labs/jobshop/commit/09fb3564d12091ee5603b878bbd5c5a1842502bd))
+
 ## [0.12.17](https://github.com/gfx-labs/jobshop/compare/v0.12.16...v0.12.17) (2026-12-29)
 
 
