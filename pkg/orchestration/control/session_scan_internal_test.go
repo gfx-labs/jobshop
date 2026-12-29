@@ -613,6 +613,10 @@ func TestScanSessionsSlowEvidence(t *testing.T) {
 	assert.Contains(t, out, "walk_seconds=31")
 	assert.Contains(t, out, "hints=")
 	assert.Contains(t, out, "gc_cycles=")
+	// Host-wide load (#1542); the probe reads the real /proc here.
+	if _, err := os.Stat("/proc/loadavg"); err == nil {
+		assert.Contains(t, out, "host_loadavg=")
+	}
 }
 
 // TestScanSessionsRestartSkipsDead (#1540): after a restart (a fresh
