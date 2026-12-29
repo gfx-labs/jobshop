@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.17](https://github.com/gfx-labs/jobshop/compare/v0.12.16...v0.12.17) (2026-12-29)
+
+
+### Features
+
+* **store:** sample kernel wait, io and host load for slow commits ([#1542](https://github.com/gfx-labs/jobshop/issues/1542)) ([#1543](https://github.com/gfx-labs/jobshop/issues/1543)) ([ec5bb50](https://github.com/gfx-labs/jobshop/commit/ec5bb50b353bd04b875864ab2fd13be0fc165de4))
+
 ## [0.12.16](https://github.com/gfx-labs/jobshop/compare/v0.12.15...v0.12.16) (2026-12-29)
 
 
