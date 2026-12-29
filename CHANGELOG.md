@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.15](https://github.com/gfx-labs/jobshop/compare/v0.12.14...v0.12.15) (2026-12-29)
+
+
+### Features
+
+* **store:** time a WAL fsync and log commit bytes for slow commits ([#1532](https://github.com/gfx-labs/jobshop/issues/1532)) ([#1533](https://github.com/gfx-labs/jobshop/issues/1533)) ([87fdf4d](https://github.com/gfx-labs/jobshop/commit/87fdf4d6f8487247aca8a4b3c878f6ea92433208))
+
 ## [0.12.14](https://github.com/gfx-labs/jobshop/compare/v0.12.13...v0.12.14) (2026-12-28)
 
 
