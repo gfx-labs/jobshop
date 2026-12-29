@@ -217,13 +217,36 @@ func TestSweepClosesChatsWhoseItemLeft(t *testing.T) {
 		session("esc", "escalation:js-1"),
 	}
 	items := []rpc.AttentionItem{{Kind: rpc.AttentionRun, ID: "r1"}, {Kind: rpc.AttentionWait, ID: "q1"}}
-	left, prestarted := conversation.Sweep(items, open, func(_ domain.Ticket, f domain.SessionFields) bool { return f.Follow != nil })
+	left, prestarted := conversation.Sweep(items, open, func(_ domain.Ticket, f domain.SessionFields) bool { return f.Follow != nil }, func(string) bool { return false })
 	var ids []string
 	for _, l := range left {
 		ids = append(ids, l.Session.ID+" "+l.Item)
 	}
 	assert.Equal(t, []string{"gone ticket:t9"}, ids, "a question that became a wait and a followed question stay")
 	assert.Equal(t, 1, prestarted)
+}
+
+// TestSweepClosesEscalationChatOfClosedTicket (JOB-238): an escalation chat
+// stays while its ticket is open and is left once the ticket closes, unless
+// it was converted to a named chat.
+func TestSweepClosesEscalationChatOfClosedTicket(t *testing.T) {
+	t.Parallel()
+	open := []domain.Ticket{
+		session("esc", "escalation:js-1"),
+		session("named", "escalation:js-1", func(f *domain.SessionFields) { f.Named = true }),
+	}
+	no := func(domain.Ticket, domain.SessionFields) bool { return false }
+	ticketClosed := false
+	closed := func(id string) bool { return id == "js-1" && ticketClosed }
+
+	left, _ := conversation.Sweep(nil, open, no, closed)
+	assert.Empty(t, left, "the ticket is open")
+
+	ticketClosed = true
+	left, _ = conversation.Sweep(nil, open, no, closed)
+	require.Len(t, left, 1)
+	assert.Equal(t, "esc", left[0].Session.ID)
+	assert.Equal(t, "escalation:js-1", left[0].Item)
 }
 
 func TestPromptNamesItemOptionsAndQuestionContext(t *testing.T) {
