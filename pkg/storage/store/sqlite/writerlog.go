@@ -77,6 +77,23 @@ type WriterCall struct {
 	// and a busy-handler sleep each name a different SQLite function.
 	// Empty for a commit under 250ms (#1535).
 	CommitWhere []string
+	// Sampled is set when COMMIT outlasted the first sample; the fields
+	// below are filled only then (#1542).
+	Sampled bool
+	// CommitBlocked lists, per sample ("t+2: ..."), the process's threads
+	// in uninterruptible sleep with their kernel wait symbol and stack,
+	// where /proc lets us read them. A pwrite stuck in the file system
+	// shows here; none listed means no thread was in D state.
+	CommitBlocked []string
+	// CommitWriteBytes and CommitWchar are the process's /proc/self/io
+	// write_bytes (sent to storage) and wchar (passed to write calls)
+	// growth from the first sample to the end of COMMIT, all threads: the
+	// size of the process's own write traffic in that window.
+	CommitWriteBytes, CommitWchar int64
+	// HostLoad is /proc/loadavg and HostIOPressure /proc/pressure/io at
+	// the end of the commit; "" when unreadable. Host-wide, so a stall
+	// that is not ours shows here.
+	HostLoad, HostIOPressure string
 	// BlockedBy names the holder ("step/op") when the call began to queue,
 	// or the last one to release when none held the writer then.
 	BlockedBy string
@@ -123,6 +140,9 @@ type writerHold struct {
 	sampling bool
 	taken    int
 	cancel   func()
+	// ioBase is /proc/self/io write_bytes and wchar at the first sample.
+	ioBase [2]int64
+	ioOK   bool
 }
 
 type writerLog struct {

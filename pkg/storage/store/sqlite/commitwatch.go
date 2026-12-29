@@ -1,7 +1,9 @@
 package sqlite
 
 import (
+	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +33,9 @@ type commitSampler struct {
 	// stack returns the committing goroutine's frames, innermost first.
 	stack func() string
 	every time.Duration
+	// proc reads /proc for the kernel-side evidence of a slow commit
+	// (#1542); the zero value reads nothing.
+	proc procReader
 }
 
 func newCommitSampler() commitSampler {
@@ -41,6 +46,7 @@ func newCommitSampler() commitSampler {
 		},
 		stack: commitStack,
 		every: commitSampleEvery,
+		proc:  procReader{os.DirFS("/proc")},
 	}
 }
 
@@ -56,6 +62,8 @@ func (h *writerHold) watchCommit(w commitSampler) (stop func()) {
 	l.mu.Unlock()
 	var next func()
 	next = func() {
+		wb, wc, ioOK := w.proc.selfIO()
+		blocked := w.proc.blocked()
 		st := w.stack() // outside the lock: it stops the world
 		l.mu.Lock()
 		if !h.sampling {
@@ -65,6 +73,12 @@ func (h *writerHold) watchCommit(w commitSampler) (stop func()) {
 		h.taken++
 		if st != "" {
 			h.call.CommitWhere = append(h.call.CommitWhere, st)
+		}
+		for _, b := range blocked {
+			h.call.CommitBlocked = append(h.call.CommitBlocked, "t+"+strconv.Itoa(h.taken)+": "+b)
+		}
+		if h.taken == 1 && ioOK {
+			h.ioBase, h.ioOK = [2]int64{wb, wc}, true
 		}
 		more := h.taken < commitSamplesKept
 		l.mu.Unlock()
@@ -85,9 +99,24 @@ func (h *writerHold) watchCommit(w commitSampler) (stop func()) {
 		l.mu.Lock()
 		h.sampling = false
 		c := h.cancel
+		sampled := h.taken > 0
 		l.mu.Unlock()
 		if c != nil {
 			c()
+		}
+		if !sampled {
+			return
+		}
+		// A commit that outlasted the first sample: the host's state now,
+		// and what this process wrote since that sample.
+		load, pressure := w.proc.host()
+		wb, wc, ok := w.proc.selfIO()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		h.call.Sampled = true
+		h.call.HostLoad, h.call.HostIOPressure = load, pressure
+		if ok && h.ioOK {
+			h.call.CommitWriteBytes, h.call.CommitWchar = wb-h.ioBase[0], wc-h.ioBase[1]
 		}
 	}
 }

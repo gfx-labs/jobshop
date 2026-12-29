@@ -204,3 +204,15 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     the next deploy `slow scan_sessions` should not appear with `dirs` in the
     thousands and `walk_seconds` near the whole scan; the first deploy that
     ships this still probes once to write the markers.
+16. **What a blocked `pwrite` waits on (#1542, 2026-12-29).** Slow commits of
+    3.7 to 5.9s (8 to 45 KB) ended in `Xpwrite` with fsync 1.6ms and quiet
+    cgroup PSI. A commit past the first sample now adds to `longest_hold_*`:
+    `commit_blocked` (per sample, this process's threads in D state with
+    `wchan` and kernel `stack` when `/proc` allows), `commit_write_bytes` and
+    `commit_wchar` (this process's `/proc/self/io` growth from the first sample),
+    `host_loadavg` and `host_psi_io` (host-wide, at commit end). `slow tick` and
+    `slow scan_sessions` have `host_loadavg` and `host_psi_io` too. Check: high
+    host io `some avg10` or load with small `commit_write_bytes` means the host
+    (btrfs, other processes), so look at `iostat`/`btrfs` on the host and change
+    nothing in the store; `commit_write_bytes` in the hundreds of MB means our own
+    WAL or journal writes.

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -132,6 +133,9 @@ func CheckpointRunning(s *Store) (end func()) {
 func SetCommitSampler(s *Store, after func(d time.Duration, f func()) func(), stack func() string) {
 	s.sampler = commitSampler{after: after, stack: stack, every: commitSampleEvery}
 }
+
+// SetCommitProc makes the COMMIT sampler read /proc from fsys.
+func SetCommitProc(s *Store, fsys fs.FS) { s.sampler.proc = procReader{fsys} }
 
 // ParseCommitStack is parseCommitStack.
 func ParseCommitStack(dump string) string { return parseCommitStack(dump) }

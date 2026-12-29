@@ -379,3 +379,51 @@ func TestTickProbeCommitWhere(t *testing.T) {
 	r = p.Report(a, b, map[string]float64{"supervise": 2})
 	assert.Contains(t, r.Attrs(), attribute.StringSlice("jobshop.tick.longest_hold_commit_where", where))
 }
+
+// TestTickProbeHostAndCommitEvidence (#1542): a report carries the host's
+// load and io pressure and, for a sampled longest hold, the commit's write
+// growth and blocked threads; an unreadable /proc or an unsampled commit
+// adds none of them.
+func TestTickProbeHostAndCommitEvidence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	attrs := func(r Report) map[string]string {
+		m := map[string]string{}
+		for _, kv := range r.Attrs() {
+			m[string(kv.Key)] = kv.Value.String()
+		}
+		return m
+	}
+	hold := func(c sqlite.WriterCall) func() []sqlite.WriterCall {
+		return func() []sqlite.WriterCall { return []sqlite.WriterCall{c} }
+	}
+	start := time.Unix(100, 0)
+	steps := map[string]float64{"supervise": 5}
+	a := Snapshot{at: start}
+	b := Snapshot{at: start.Add(6 * time.Second)}
+
+	// Unreadable /proc, unsampled commit: no new fields.
+	p.writers = hold(sqlite.WriterCall{Op: "Heartbeat", Start: start, Hold: 5 * time.Second, Commit: 5 * time.Second})
+	got := attrs(p.Report(a, b, steps))
+	for _, k := range []string{"host_loadavg", "host_psi_io", "longest_hold_host_loadavg", "longest_hold_commit_blocked", "longest_hold_commit_wchar"} {
+		assert.NotContains(t, got, "jobshop.tick."+k)
+	}
+
+	writeFile(t, dir, "proc/loadavg", "98.10 90.00 80.00 5/900 1234\n")
+	writeFile(t, dir, "proc/pressure/io", psi(5))
+	p.writers = hold(sqlite.WriterCall{
+		Op: "Heartbeat", Start: start, Hold: 5 * time.Second, Commit: 5 * time.Second, Sampled: true,
+		CommitWriteBytes: 8192, CommitWchar: 9000, HostLoad: "97.00 1 1 1/1 1", HostIOPressure: "some avg10=40.00",
+		CommitBlocked: []string{"t+1: tid=7 wchan=btrfs_wait"},
+	})
+	got = attrs(p.Report(a, b, steps))
+	assert.Equal(t, "98.10 90.00 80.00 5/900 1234", got["jobshop.tick.host_loadavg"])
+	assert.Equal(t, "some avg10=0.00 avg60=0.00 avg300=0.00 total=5; full avg10=0.00 avg60=0.00 avg300=0.00 total=0", got["jobshop.tick.host_psi_io"])
+	assert.Equal(t, "8192", got["jobshop.tick.longest_hold_commit_write_bytes"])
+	assert.Equal(t, "9000", got["jobshop.tick.longest_hold_commit_wchar"])
+	assert.Equal(t, "97.00 1 1 1/1 1", got["jobshop.tick.longest_hold_host_loadavg"])
+	assert.Equal(t, "some avg10=40.00", got["jobshop.tick.longest_hold_host_psi_io"])
+	assert.Contains(t, got["jobshop.tick.longest_hold_commit_blocked"], "wchan=btrfs_wait")
+}

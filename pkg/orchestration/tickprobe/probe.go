@@ -311,7 +311,12 @@ type Report struct {
 	// StepWaits lists, per tick step, the calls that queued for the writer
 	// (#1468), steps with the most total wait first.
 	StepWaits []StepWait
-	Hints     []string
+	// HostLoad is /proc/loadavg and HostIOPressure /proc/pressure/io
+	// (host-wide, not the cgroup's) when the report was made; "" when
+	// unreadable (#1542). A stall of the file system shows here when the
+	// controller's own PSI stays quiet.
+	HostLoad, HostIOPressure string
+	Hints                    []string
 }
 
 // StepWait is the writer waits of one tick step. Step is "" for calls made
@@ -427,8 +432,20 @@ func (p *Probe) Report(a, b Snapshot, steps map[string]float64) Report {
 	r.SlowCall, r.LongestHold, r.Holders = p.writerEvidence(a.at, b.at, r.SlowestStep)
 	r.Checkpoints, r.CheckpointSeconds = p.checkpoints(a.at, b.at)
 	r.StepWaits = p.stepWaits(a.at, b.at)
+	r.HostLoad, r.HostIOPressure = p.hostLoad()
 	r.Hints = hints(r, d)
 	return r
+}
+
+// hostLoad reads the host's load average and io pressure lines.
+func (p *Probe) hostLoad() (load, ioPressure string) {
+	if b, err := os.ReadFile(filepath.Join(p.proc, "loadavg")); err == nil {
+		load = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(filepath.Join(p.proc, "pressure", "io")); err == nil {
+		ioPressure = strings.Join(strings.Split(strings.TrimSpace(string(b)), "\n"), "; ")
+	}
+	return load, ioPressure
 }
 
 // holdersKept is how many holders a report names.
@@ -663,6 +680,23 @@ func (r Report) Attrs() []attribute.KeyValue {
 	}
 	if c := r.LongestHold; c != nil && len(c.CommitWhere) > 0 {
 		a = append(a, attribute.StringSlice("jobshop.tick.longest_hold_commit_where", c.CommitWhere))
+	}
+	if c := r.LongestHold; c != nil && c.Sampled {
+		// Only a commit that outlasted the first sample has these (#1542).
+		a = append(a,
+			attribute.Int64("jobshop.tick.longest_hold_commit_write_bytes", c.CommitWriteBytes),
+			attribute.Int64("jobshop.tick.longest_hold_commit_wchar", c.CommitWchar),
+			attribute.String("jobshop.tick.longest_hold_host_loadavg", c.HostLoad),
+			attribute.String("jobshop.tick.longest_hold_host_psi_io", c.HostIOPressure))
+		if len(c.CommitBlocked) > 0 {
+			a = append(a, attribute.StringSlice("jobshop.tick.longest_hold_commit_blocked", c.CommitBlocked))
+		}
+	}
+	if r.HostLoad != "" {
+		a = append(a, attribute.String("jobshop.tick.host_loadavg", r.HostLoad))
+	}
+	if r.HostIOPressure != "" {
+		a = append(a, attribute.String("jobshop.tick.host_psi_io", r.HostIOPressure))
 	}
 	if r.Checkpoints > 0 {
 		a = append(a,
