@@ -216,3 +216,27 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     (btrfs, other processes), so look at `iostat`/`btrfs` on the host and change
     nothing in the store; `commit_write_bytes` in the hundreds of MB means our own
     WAL or journal writes.
+17. **`wchan=__reserve_bytes` (#1547, 2026-12-29).** After #1543 (server
+    0.12.17+): 5 `slow tick` lines (12:26Z to 13:35Z) and 4 `slow scan_sessions`
+    (last 13:46Z). Sample, tick 5.864s: `run_triggers/(*collection).Put[hook_invocations]`
+    held 5.166s in `COMMIT` for 45320 bytes (`longest_hold_commit_write_bytes`
+    69632), `commit_sync_seconds` 0.234, no checkpoint, WAL restart or truncate;
+    all 6 sampled threads were in `pwrite` from `walWriteOneFrame` with
+    `wchan=__reserve_bytes`. Host `loadavg` 115.99 96.56 91.34, io PSI
+    `some avg10=1.68`, cgroup `psi_io_seconds` 0.116; `/home` is btrfs
+    (nvme0n1p2, 58% used). `__reserve_bytes` is the kernel waiting to reserve
+    file system space for a buffered write (btrfs space reservation, with the
+    flusher behind at that load), not disk IO and not our write size.
+    Store: nothing changed. The WAL grows a frame at a time (4.3 to 4.6 MB),
+    so a commit can extend the file, but modernc.org/sqlite v1.61.1 exposes
+    only `FileControlPersistWAL` and `FileControlDataVersion`: no
+    `SQLITE_FCNTL_CHUNK_SIZE`, and the connection handle needed to call
+    `sqlite3_file_control` directly is unexported. `journal_size_limit`
+    (2 MiB) is already set and only trims. Revisit if the driver adds it.
+    Check on the host (the operator's change, not code): `btrfs filesystem
+    usage /home` and `btrfs filesystem df /home` (metadata and global reserve
+    nearly full, or unallocated space low, makes reservations wait), and what
+    drives load 100 on `/home` (parallel builds, worktrees, other agents'
+    `go test`). A slow commit with `wchan=__reserve_bytes`, small
+    `commit_write_bytes` and a high `host_loadavg` is the host; with low load
+    it points at btrfs space, not our code.
