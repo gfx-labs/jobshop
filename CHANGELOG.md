@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.12.16](https://github.com/gfx-labs/jobshop/compare/v0.12.15...v0.12.16) (2026-12-29)
+
+
+### Features
+
+* **store:** sample a slow COMMIT's stack and log scan_sessions hold detail ([#1535](https://github.com/gfx-labs/jobshop/issues/1535)) ([#1536](https://github.com/gfx-labs/jobshop/issues/1536)) ([24090e6](https://github.com/gfx-labs/jobshop/commit/24090e6596fb64b2af52127044d4a114c81ad242))
+
+
+### Bug fixes
+
+* **control:** persist dead-host marker so the first scan after restart skips closed sessions ([#1540](https://github.com/gfx-labs/jobshop/issues/1540)) ([#1541](https://github.com/gfx-labs/jobshop/issues/1541)) ([2e08f6b](https://github.com/gfx-labs/jobshop/commit/2e08f6b6b5ceff2f6ef01e926b27c10cfe8b0fdd))
+
 ## [0.12.15](https://github.com/gfx-labs/jobshop/compare/v0.12.14...v0.12.15) (2026-12-29)
 
 
