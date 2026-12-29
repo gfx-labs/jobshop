@@ -62,6 +62,9 @@ func (c *Controller) spawnHost(t domain.Ticket, f domain.SessionFields) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// A host is about to run here: a dead marker from an earlier close
+	// would hide it from the orphan scan.
+	c.forgetDead(t.ID)
 	worktree, err := c.ensureWorktree(t, spec.Dir)
 	if err != nil {
 		return err

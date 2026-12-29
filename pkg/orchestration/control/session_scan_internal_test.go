@@ -63,7 +63,9 @@ func dirFiles(t *testing.T, dir string) []string {
 	require.NoError(t, err)
 	var out []string
 	for _, e := range ents {
-		out = append(out, e.Name())
+		if e.Name() != deadMarkerFile { // the scan's own marker, not session state
+			out = append(out, e.Name())
+		}
 	}
 	return out
 }
@@ -611,4 +613,69 @@ func TestScanSessionsSlowEvidence(t *testing.T) {
 	assert.Contains(t, out, "walk_seconds=31")
 	assert.Contains(t, out, "hints=")
 	assert.Contains(t, out, "gc_cycles=")
+}
+
+// TestScanSessionsRestartSkipsDead (#1540): after a restart (a fresh
+// scanState) the first scan does not probe closed sessions already known
+// dead, but still finds a live host, a reopened session and a host that
+// started after the marker was written.
+func TestScanSessionsRestartSkipsDead(t *testing.T) {
+	t.Parallel()
+	c, _, _ := sessionScanController(t, "")
+	ctx := t.Context()
+	const n = 30
+	var dead []string
+	for range n {
+		s := storetest.CreateSession(t, c.store, "dev")
+		require.NoError(t, os.MkdirAll(c.root.SessionDir(s.ID), 0o700))
+		storetest.Close(t, c.store, s.ID, "done")
+		dead = append(dead, s.ID)
+	}
+	var mu sync.Mutex
+	probed := map[string]bool{}
+	c.hostAlive = func(dir string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		probed[filepath.Base(dir)] = true
+		return false
+	}
+	c.scanSessions(ctx)
+	require.Len(t, probed, n, "the first scan probes every directory")
+	for _, id := range dead {
+		assert.FileExists(t, filepath.Join(c.root.SessionDir(id), deadMarkerFile))
+	}
+
+	restart := func() {
+		c.super.scan = scanState{}
+		clear(probed)
+	}
+
+	restart()
+	c.scanSessions(ctx)
+	assert.Empty(t, probed, "known dead directories are not probed after a restart")
+	assert.Empty(t, c.scannedOrphans(ctx, nil))
+
+	// A reopened session: its marker goes and it is open, not an orphan.
+	reopened := dead[0]
+	_, err := store.Reopen(ctx, c.store, "controller", reopened)
+	require.NoError(t, err)
+	restart()
+	c.scanSessions(ctx)
+	assert.NoFileExists(t, filepath.Join(c.root.SessionDir(reopened), deadMarkerFile))
+	assert.Empty(t, probed)
+
+	// It closes again with a live host: probed again and found.
+	storetest.Close(t, c.store, reopened, "done")
+	c.hostAlive = func(dir string) bool { return filepath.Base(dir) == reopened }
+	restart()
+	c.scanSessions(ctx)
+	assert.Equal(t, []string{reopened}, c.scannedOrphans(ctx, nil))
+
+	// A host that starts in a dead directory removes its marker (spawnHost).
+	started := dead[1]
+	c.forgetDead(started)
+	c.hostAlive = func(dir string) bool { return filepath.Base(dir) == started }
+	restart()
+	c.scanSessions(ctx)
+	assert.ElementsMatch(t, []string{started}, c.scannedOrphans(ctx, nil))
 }

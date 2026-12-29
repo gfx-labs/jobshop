@@ -190,3 +190,17 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     the next slow commit's `longest_hold_commit_where`; write frames mean the
     file system, lock frames mean another connection holds a lock, and no
     samples with a long commit means the time is before the first 250ms mark.
+15. **First scan after a restart probed every directory (#1540, 2026-12-29).**
+    `slow scan_sessions` at 8.18s and 2.00s, both the first scan after a
+    deploy (11.1k dirs, `walk_seconds` 1.76 of 2.00): the dead-host cache was
+    in memory only, so each restart probed every closed session's host again.
+    `walkSessionDirs` now writes an empty `scan.dead` file in a closed
+    session's directory when its host is found stopped, and the next
+    controller reads it (one `stat`) instead of probing. `spawnHost` and a
+    scan that finds the ticket open again remove it; prune keeps it. A write
+    failure only means a probe after the next restart. Measured (3000
+    closed dirs with stopped hosts, `go test`, idle host, fresh `scanState`):
+    first scan 314 to 325ms without markers, 21 to 22ms with. Check: after
+    the next deploy `slow scan_sessions` should not appear with `dirs` in the
+    thousands and `walk_seconds` near the whole scan; the first deploy that
+    ships this still probes once to write the markers.

@@ -57,7 +57,14 @@ var keptSessionFiles = map[string]bool{
 	host.IndexFile:             true,
 	"spec.json":                true,
 	host.ExitFile:              true,
+	deadMarkerFile:             true,
 }
+
+// deadMarkerFile is written into the directory of a closed session whose
+// host has stopped, so the first scan after a controller restart does not
+// probe every such directory again (#1540). spawnHost and a scan that finds
+// the ticket open again remove it.
+const deadMarkerFile = "scan.dead"
 
 // scanState is shared by housekeeping, session.list and explicit reaps.
 // Its zero value is ready for use. No lock is held during I/O.
@@ -114,6 +121,35 @@ func (s *scanState) markPruned(id string) {
 		s.pruned = map[string]bool{}
 	}
 	s.pruned[id] = true
+}
+
+// markDead remembers that the closed session's host has stopped, in memory
+// and in its directory. The file is best effort: a directory the controller
+// cannot write is probed again after a restart.
+func (c *Controller) markDead(id string) {
+	c.super.scan.markDead(id)
+	_ = os.WriteFile(filepath.Join(c.root.SessionDir(id), deadMarkerFile), nil, 0o600)
+}
+
+// forgetDead drops the dead mark of a session that is open again or whose
+// host is starting.
+func (c *Controller) forgetDead(id string) {
+	c.super.scan.forgetDead(id)
+	_ = os.Remove(filepath.Join(c.root.SessionDir(id), deadMarkerFile))
+}
+
+// knownDead tells whether the closed session's host is known stopped: from
+// memory, or from the marker an earlier controller wrote, which it then
+// loads into memory.
+func (c *Controller) knownDead(id string) bool {
+	if c.super.scan.isDead(id) {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(c.root.SessionDir(id), deadMarkerFile)); err != nil {
+		return false
+	}
+	c.super.scan.markDead(id)
+	return true
 }
 
 func (c *Controller) isHostAlive(dir string) bool {
@@ -180,7 +216,8 @@ func (c *Controller) orphans(ctx context.Context, open []domain.Ticket) []string
 }
 
 // walkSessionDirs skips dead hosts of closed sessions (#1311). Without that
-// cache every pass would probe every session ever made. Report even skipped
+// cache every pass would probe every session ever made. The cache is also the
+// scan.dead marker in each directory, so a restart starts with it (#1540). Report even skipped
 // directories to each so the scan timings account for the whole walk.
 func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, closed func(context.Context, string) bool, each func(string, time.Duration)) []string {
 	keep := map[string]bool{}
@@ -199,8 +236,8 @@ func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, 
 		if keep[id] {
 			// Open again (a closed session can be reopened): forget it
 			// so the next time it closes its host is checked.
-			c.super.scan.forgetDead(id)
-		} else if !c.super.scan.isDead(id) {
+			c.forgetDead(id)
+		} else if !c.knownDead(id) {
 			probe = append(probe, id)
 		}
 	}
@@ -214,7 +251,7 @@ func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, 
 			if alive[p] {
 				out = append(out, id)
 			} else if closed(ctx, id) {
-				c.super.scan.markDead(id)
+				c.markDead(id)
 			}
 			d = took[p]
 			p++
@@ -475,7 +512,7 @@ func (c *Controller) pruneSession(ctx context.Context, cfg *config.Config, id st
 		return false
 	}
 	if c.isHostAlive(dir) {
-		c.super.scan.forgetDead(id)
+		c.forgetDead(id)
 		return false
 	}
 	// A worktree is removed through git so the pool repo forgets it.
