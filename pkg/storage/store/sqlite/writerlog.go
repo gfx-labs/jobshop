@@ -63,6 +63,14 @@ type WriterCall struct {
 	// separately (#1526).
 	WALBefore, WALAfter      int64
 	WALRestart, WALTruncated bool
+	// CommitBytes is what the commit wrote to the WAL: its growth, or after
+	// a restart the new file size (a lower bound when the file was also
+	// trimmed). CommitSync is the time of an fsync of the WAL taken right
+	// after a slow commit, with the writer already released; 0 when no
+	// probe ran. The commit itself does not fsync under synchronous=NORMAL,
+	// so this is what a sync of those pages costs on this disk now (#1532).
+	CommitBytes int64
+	CommitSync  time.Duration
 	// BlockedBy names the holder ("step/op") when the call began to queue,
 	// or the last one to release when none held the writer then.
 	BlockedBy string
@@ -101,6 +109,10 @@ type writerHold struct {
 	label string
 	call  WriterCall
 	got   time.Time
+	// end is when the writer went back to the pool, if known; probe is set
+	// for a commit that wants the sync probe (#1532).
+	end   time.Time
+	probe bool
 }
 
 type writerLog struct {
@@ -159,9 +171,12 @@ func (h *writerHold) acquired() {
 // refused it) is dropped.
 func (h *writerHold) release() {
 	l := h.log
-	end := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	end := h.end
+	if end.IsZero() {
+		end = l.now()
+	}
 	if _, ok := l.active[h]; !ok {
 		return
 	}
@@ -281,10 +296,55 @@ func readWAL(path string) walState {
 	return st
 }
 
+// commitSyncFloor is the COMMIT time from which the writer log times an
+// fsync of the WAL (#1532). Most commits take milliseconds; the probe is for
+// the rare second-long one.
+const commitSyncFloor = 250 * time.Millisecond
+
+// syncFile times an fsync of the WAL file at path; 0 when it cannot be
+// opened or synced.
+func syncFile(path string) time.Duration {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	start := time.Now()
+	if err := f.Sync(); err != nil {
+		return 0
+	}
+	return time.Since(start)
+}
+
+// ended notes that the writer went back to the pool, so the work the call
+// does after it (the sync probe) is not part of the hold.
+func (h *writerHold) ended() {
+	h.log.mu.Lock()
+	defer h.log.mu.Unlock()
+	h.end = h.log.now()
+}
+
+// syncProbe times an fsync of the WAL after a commit that took at least
+// the floor, and records it on the call. It runs after the writer is
+// released, so it queues nobody.
+func (h *writerHold) syncProbe(sync func(string) time.Duration, dbPath string) {
+	h.log.mu.Lock()
+	want := h.probe
+	h.log.mu.Unlock()
+	if !want || dbPath == "" || sync == nil {
+		return
+	}
+	d := sync(dbPath + walSuffix)
+	h.log.mu.Lock()
+	defer h.log.mu.Unlock()
+	h.call.CommitSync = d
+}
+
 // committed records how long COMMIT took and whether the database file
 // changed in it; bg is set when the background checkpoint overlapped.
-// before and after are the WAL's state around the commit.
-func (h *writerHold) committed(start time.Time, checkpoint, bg bool, before, after walState) {
+// before and after are the WAL's state around the commit. A commit of at
+// least syncFloor asks for the sync probe.
+func (h *writerHold) committed(start time.Time, syncFloor time.Duration, checkpoint, bg bool, before, after walState) {
 	l := h.log
 	d := l.now().Sub(start)
 	l.mu.Lock()
@@ -293,4 +353,9 @@ func (h *writerHold) committed(start time.Time, checkpoint, bg bool, before, aft
 	h.call.WALBefore, h.call.WALAfter = before.size, after.size
 	h.call.WALRestart = before.salt != ([8]byte{}) && after.salt != before.salt
 	h.call.WALTruncated = after.size < before.size
+	h.call.CommitBytes = max(after.size-before.size, 0)
+	if h.call.WALRestart {
+		h.call.CommitBytes = after.size
+	}
+	h.probe = d >= syncFloor
 }

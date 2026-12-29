@@ -64,6 +64,10 @@ type Store struct {
 	cdb *sql.DB
 	// wlog records who queues for and holds the writer (#1273).
 	wlog writerLog
+	// syncFloor is the COMMIT time from which the writer log times an fsync
+	// of the WAL (#1532); syncWAL does it. Both are replaced in tests.
+	syncFloor time.Duration
+	syncWAL   func(walPath string) time.Duration
 }
 
 var _ store.Store = (*Store)(nil)
@@ -95,7 +99,7 @@ func sqliteLabelsArg(ids []string) (any, error) {
 func newStore(db, rdb *sql.DB, opt Options) (*Store, error) {
 	s := &Store{
 		db: db, wc: newStmtCache(db), busyRetry: opt.Concurrent,
-		commit: opt.OnCommit,
+		commit: opt.OnCommit, syncFloor: commitSyncFloor, syncWAL: syncFile,
 	}
 	s.rdb, s.rc = db, s.wc
 	if rdb != nil {
@@ -187,9 +191,14 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	h.acquired()
-	// Runs after the rollback below, so the hold covers the whole use.
+	// Runs last: after the rollback and the sync probe below. The hold ends
+	// at the rollback, which returns the writer to the pool.
 	defer h.release()
-	defer func() { _ = tx.Rollback() }()
+	defer h.syncProbe(s.syncWAL, s.dbPath)
+	defer func() {
+		_ = tx.Rollback()
+		h.ended()
+	}()
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -213,7 +222,7 @@ func (s *Store) txOnce(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if bg {
 		ckpt = false
 	}
-	h.committed(start, ckpt, bg, walBefore, readWAL(s.dbPath))
+	h.committed(start, s.syncFloor, ckpt, bg, walBefore, readWAL(s.dbPath))
 	if err != nil {
 		return err
 	}

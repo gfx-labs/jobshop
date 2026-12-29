@@ -151,3 +151,31 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     fix that path (batch, cache for the tick or bound it) and do not grow the
     pool. No code path was changed for the reads themselves: the source was
     not known before this.
+13. **Commits of 1.0 to 1.56s, five in two days (#1532, 2026-12-29).**
+    After #1530 (server 0.12.14+6a1ce8e) slow ticks show no reader queueing
+    (`pool_reader_waits=0`) but one writer COMMIT holding 1.0 to 1.4s:
+    01:29:59Z `Put[hook_invocations]` hold 1.245s, commit 1.236s, no
+    checkpoint, no WAL restart or truncation, `wal_delta_bytes=424360`,
+    `psi_io_seconds=0.005`, 14 writer waits (7.19s) behind it; 06:04Z
+    `Put[hook_invocations]` 1.41s; 18:57Z `Claim[inbox]` 1.0s; earlier
+    `Claim`/`Put[hook_invocations]` (#1520) and `Update[hook_attempts]` (#1526).
+    Checkpoint and WAL reset are ruled out (#1521, #1527).
+    - Sync time: under `synchronous=NORMAL` a commit does not fsync, so there
+      is no sync time inside it to split out. New: a commit of 250ms or more
+      is followed, after the writer is released, by a timed fsync of the WAL
+      (the cost of syncing the pages it just wrote). A slow tick has
+      `longest_hold_commit_sync_seconds` and `longest_hold_commit_bytes` (WAL
+      growth, or the new size after a restart), and the hint `wal_sync_slow`
+      when the probe took 100ms or more. The hold excludes the probe.
+    - Commits per hook delivery (counted in `pkg/orchestration/hooks`): the
+      invocation `Put`, `Claim`, attempt `Put`, one `planned` update, the
+      `done` update and the attempt `Update` are 6 or 7 commits, plus 2 per
+      capability call (`started` Put, finished `Update`). They are not batched
+      on purpose: the `started` row must be durable before the external
+      effect, `planned` before the plan is applied, and each is separated in
+      time by work (the script, the call, the apply), so no two are "in the
+      same call". Batching would break crash recovery. Nothing changed.
+    - Check: a slow tick with `commit_sync_seconds` near the commit time and
+      `wal_sync_slow` means the disk (btrfs on NVMe) is slow to flush, not our
+      code: change nothing. A small `commit_sync_seconds` with a long commit
+      points at the write path or another process on the file system.
