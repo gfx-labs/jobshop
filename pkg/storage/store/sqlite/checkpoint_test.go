@@ -177,6 +177,10 @@ func TestWriterCallMarksWALRestart(t *testing.T) {
 		insertBlob(t, s, "grow")
 	}
 	require.NoError(t, sqlite.WaitCheckpoint(ctx, s, runs))
+	// The run that ended the wait may have started before the last inserts,
+	// leaving frames behind it, and a WAL that is not fully copied is not
+	// restarted (#1537). Copy the rest here, with no commit in flight.
+	sqlite.RunCheckpoint(ctx, s)
 	slow("restart")
 	slow("plain")
 
