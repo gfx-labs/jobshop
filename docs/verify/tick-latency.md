@@ -179,3 +179,14 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
       `wal_sync_slow` means the disk (btrfs on NVMe) is slow to flush, not our
       code: change nothing. A small `commit_sync_seconds` with a long commit
       points at the write path or another process on the file system.
+14. **Where a slow COMMIT sits (#1535).** The first clean sample after #1532
+    was a 1.3s `Put[hook_invocations]` commit (78KB) with a 0.05s fsync probe
+    and no checkpoint or WAL restart. A commit now samples its goroutine's
+    stack every 250ms (up to 6 samples; a fast commit takes none):
+    `longest_hold_commit_where` lists them, innermost frame first (`lib.Xpwrite
+    < ... < lib._walFrames` is a page write, a `sqlite3InvokeBusyHandler` or
+    `time.Sleep` frame is a lock wait). `slow scan_sessions` now also logs the
+    slow-tick evidence (`hints`, `writer_holders`, `longest_hold_*`). Check:
+    the next slow commit's `longest_hold_commit_where`; write frames mean the
+    file system, lock frames mean another connection holds a lock, and no
+    samples with a long commit means the time is before the first 250ms mark.

@@ -71,6 +71,12 @@ type WriterCall struct {
 	// so this is what a sync of those pages costs on this disk now (#1532).
 	CommitBytes int64
 	CommitSync  time.Duration
+	// CommitWhere is where the committing goroutine was every 250ms into
+	// COMMIT, one entry per sample: the innermost frames, outward
+	// ("lib.X < lib.Y < sqlite.(*tx).Commit"). A page write, a lock wait
+	// and a busy-handler sleep each name a different SQLite function.
+	// Empty for a commit under 250ms (#1535).
+	CommitWhere []string
 	// BlockedBy names the holder ("step/op") when the call began to queue,
 	// or the last one to release when none held the writer then.
 	BlockedBy string
@@ -113,6 +119,10 @@ type writerHold struct {
 	// for a commit that wants the sync probe (#1532).
 	end   time.Time
 	probe bool
+	// sampling, taken and cancel belong to watchCommit (#1535).
+	sampling bool
+	taken    int
+	cancel   func()
 }
 
 type writerLog struct {

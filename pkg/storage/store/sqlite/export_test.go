@@ -126,3 +126,12 @@ func CheckpointRunning(s *Store) (end func()) {
 	s.cp.gen.Add(1)
 	return func() { s.cp.gen.Add(1) }
 }
+
+// SetCommitSampler replaces the COMMIT stack sampler: after runs f as if d
+// had passed (or never), stack returns what a dump would.
+func SetCommitSampler(s *Store, after func(d time.Duration, f func()) func(), stack func() string) {
+	s.sampler = commitSampler{after: after, stack: stack, every: commitSampleEvery}
+}
+
+// ParseCommitStack is parseCommitStack.
+func ParseCommitStack(dump string) string { return parseCommitStack(dump) }
