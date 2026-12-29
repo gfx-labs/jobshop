@@ -606,6 +606,9 @@ func hints(r Report, d time.Duration) []string {
 	if c := r.LongestHold; c != nil && c.WALRestart {
 		h = append(h, "wal_restart")
 	}
+	if c := r.LongestHold; c != nil && c.CommitSync >= 100*time.Millisecond {
+		h = append(h, "wal_sync_slow")
+	}
 	if w, ok := r.Pool["writer"]; ok && frac(w.Duration, 0.2) {
 		h = append(h, "writer_queue")
 	}
@@ -648,6 +651,8 @@ func (r Report) Attrs() []attribute.KeyValue {
 			attribute.String("jobshop.tick.longest_hold_key", c.Key),
 			attribute.Float64("jobshop.tick.longest_hold_seconds", c.Hold.Seconds()),
 			attribute.Float64("jobshop.tick.longest_hold_commit_seconds", c.Commit.Seconds()),
+			attribute.Int64("jobshop.tick.longest_hold_commit_bytes", c.CommitBytes),
+			attribute.Float64("jobshop.tick.longest_hold_commit_sync_seconds", c.CommitSync.Seconds()),
 			attribute.Bool("jobshop.tick.longest_hold_checkpoint", c.Checkpoint),
 			attribute.Bool("jobshop.tick.longest_hold_bg_checkpoint", c.BGCheckpoint),
 			attribute.Bool("jobshop.tick.longest_hold_wal_restart", c.WALRestart),

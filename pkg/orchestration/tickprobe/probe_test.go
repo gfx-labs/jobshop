@@ -309,6 +309,30 @@ func TestTickProbeWALRestart(t *testing.T) {
 	assert.Contains(t, attrs, attribute.Int64("jobshop.tick.longest_hold_wal_after_bytes", 2<<20))
 }
 
+// TestTickProbeCommitSync (#1532): the slow-tick record carries the bytes
+// the longest commit wrote and the WAL fsync probe taken after it.
+func TestTickProbeCommitSync(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := New(time.Second, filepath.Join(dir, "db"), nil)
+	p.proc = filepath.Join(dir, "proc")
+	a := p.Snap()
+	b := a
+	b.at = a.at.Add(2 * time.Second)
+	p.writers = func() []sqlite.WriterCall {
+		return []sqlite.WriterCall{{
+			Step: "supervise", Op: "Put", Collection: "hook_invocations", Start: a.at,
+			Hold: 1200 * time.Millisecond, Commit: 1100 * time.Millisecond,
+			CommitBytes: 24 << 10, CommitSync: 800 * time.Millisecond,
+		}}
+	}
+	r := p.Report(a, b, map[string]float64{"supervise": 2})
+	assert.Contains(t, r.Hints, "wal_sync_slow")
+	attrs := r.Attrs()
+	assert.Contains(t, attrs, attribute.Int64("jobshop.tick.longest_hold_commit_bytes", 24<<10))
+	assert.Contains(t, attrs, attribute.Float64("jobshop.tick.longest_hold_commit_sync_seconds", 0.8))
+}
+
 // TestTickProbeCallerReads (#1529): reads outside a step are listed per
 // caller, the busiest five, apart from the step reads.
 func TestTickProbeCallerReads(t *testing.T) {

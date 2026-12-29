@@ -74,6 +74,12 @@ func TicketListSQL(s *Store, f store.Filter) (string, []any, error) {
 // the waits and holds it records.
 func SetWriterClock(s *Store, now func() time.Time) { s.wlog.nowFunc = now }
 
+// SetWALSync replaces the WAL sync probe and the commit time from which it
+// runs, so a test needs no slow disk.
+func SetWALSync(s *Store, floor time.Duration, probe func(walPath string) time.Duration) {
+	s.syncFloor, s.syncWAL = floor, probe
+}
+
 // ReaderCacheKiB is the page cache limit, in KiB, of a reader connection.
 func ReaderCacheKiB(ctx context.Context, s *Store) (int, error) {
 	var n int

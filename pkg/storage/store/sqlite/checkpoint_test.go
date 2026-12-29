@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"database/sql"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,4 +193,48 @@ func TestWriterCallMarksWALRestart(t *testing.T) {
 	assert.False(t, p.WALRestart)
 	assert.False(t, p.WALTruncated)
 	assert.Greater(t, p.WALAfter, p.WALBefore)
+}
+
+// TestWriterCallTimesWALSync (#1532): a commit at or over the floor gets an
+// fsync probe of the WAL and reports the bytes it wrote; one under it gets
+// no probe.
+func TestWriterCallTimesWALSync(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newBlobStore(t)
+	var offset atomic.Int64
+	base := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	sqlite.SetWriterClock(s, func() time.Time { return base.Add(time.Duration(offset.Load())) })
+	var probed []string
+	sqlite.SetWALSync(s, 0, func(path string) time.Duration {
+		probed = append(probed, path)
+		offset.Add(int64(time.Second)) // after the writer is released
+		return 400 * time.Millisecond
+	})
+	require.NoError(t, s.WriteTx(store.WithStep(ctx, "probe"), func(tx *sql.Tx) error {
+		offset.Add(int64(time.Second))
+		_, err := tx.ExecContext(ctx, "INSERT INTO blob_t VALUES (zeroblob(?))", testRowBytes)
+		return err
+	}))
+	require.Len(t, probed, 1)
+	assert.True(t, strings.HasSuffix(probed[0], "-wal"))
+
+	var got sqlite.WriterCall
+	for _, c := range s.WriterCalls() {
+		if c.Step == "probe" {
+			got = c
+		}
+	}
+	assert.Equal(t, 400*time.Millisecond, got.CommitSync)
+	assert.GreaterOrEqual(t, got.CommitBytes, int64(testRowBytes))
+	assert.Equal(t, time.Second, got.Hold, "the probe runs after the writer is released")
+
+	sqlite.SetWALSync(s, time.Hour, func(string) time.Duration {
+		t.Error("probe ran for a fast commit")
+		return 0
+	})
+	require.NoError(t, s.WriteTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO blob_t VALUES (zeroblob(?))", testRowBytes)
+		return err
+	}))
 }
