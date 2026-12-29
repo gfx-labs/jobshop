@@ -30,28 +30,47 @@ type Traffic struct {
 	mu        sync.Mutex
 	tools     map[acp.ToolCallId]OpenTool
 	toolOrder []acp.ToolCallId
-	said      strings.Builder
+	said      strings.Builder // text since the last tool call started
+	lastSaid  string          // newest non-empty text before that call
 }
 
 // saidMax is the text size at which Said keeps only its newest saidKeep bytes.
+// saidKeep holds a whole final reply, which an attention chat records as
+// its summary (JOB-237).
 const (
-	saidMax  = 4096
-	saidKeep = 1024
+	saidMax  = 16 << 10
+	saidKeep = 8 << 10
 )
 
 // Reset starts a turn: no open tools, no text.
 func (t *Traffic) Reset() {
 	t.mu.Lock()
 	t.said.Reset()
+	t.lastSaid = ""
 	t.tools, t.toolOrder = nil, nil
 	t.mu.Unlock()
 }
 
-// Said is the tail of the agent's text since Reset.
+// Said is the tail of the agent's text since the last tool call started:
+// narration before a tool call is dropped (JOB-237). When no text followed
+// the last tool call, it is the newest text before it.
 func (t *Traffic) Said() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.said.Len() == 0 {
+		return t.lastSaid
+	}
 	return t.said.String()
+}
+
+// endSegment runs when a tool call starts: the text so far was narration,
+// kept only until later text replaces it. The caller holds t.mu.
+func (t *Traffic) endSegment() {
+	if t.said.Len() == 0 {
+		return
+	}
+	t.lastSaid = t.said.String()
+	t.said.Reset()
 }
 
 func (t *Traffic) say(s string) {
@@ -70,6 +89,9 @@ func (t *Traffic) say(s string) {
 func (t *Traffic) Track(id acp.ToolCallId, o OpenTool, st acp.ToolCallStatus) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if _, known := t.tools[id]; !known {
+		t.endSegment()
+	}
 	if st == acp.ToolCallStatusCompleted || st == acp.ToolCallStatusFailed {
 		delete(t.tools, id)
 		t.toolOrder = slices.DeleteFunc(t.toolOrder, func(x acp.ToolCallId) bool { return x == id })

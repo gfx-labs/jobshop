@@ -147,3 +147,40 @@ func TestPromptErrors(t *testing.T) {
 	assert.True(t, AgentBusy(req(-32000, "Already processing a prompt")))
 	assert.False(t, AgentBusy(assert.AnError))
 }
+
+// TestTrafficSaidDropsNarration: text before a tool call is narration and
+// is dropped once later text arrives; with none after the last call, the
+// newest earlier text stays (JOB-237).
+func TestTrafficSaidDropsNarration(t *testing.T) {
+	var tr Traffic
+	c := &Client{Traffic: &tr}
+	ctx := context.Background()
+	chunk := func(s string) acp.SessionNotification {
+		return acp.SessionNotification{Update: acp.SessionUpdate{AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+			Content: acp.TextBlock(s),
+		}}}
+	}
+	tool := func(id string) acp.SessionNotification {
+		return acp.SessionNotification{Update: acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{
+			ToolCallId: acp.ToolCallId(id), Title: "Read", Status: acp.ToolCallStatusPending,
+		}}}
+	}
+	require.NoError(t, c.SessionUpdate(ctx, chunk("I'll read the question. ")))
+	require.NoError(t, c.SessionUpdate(ctx, tool("a")))
+	assert.Equal(t, "I'll read the question. ", tr.Said(), "no text after the last call")
+	require.NoError(t, c.SessionUpdate(ctx, tool("b")))
+	require.NoError(t, c.SessionUpdate(ctx, chunk("Now the evidence. ")))
+	require.NoError(t, c.SessionUpdate(ctx, tool("c")))
+	require.NoError(t, c.SessionUpdate(ctx, chunk("It asks ")))
+	require.NoError(t, c.SessionUpdate(ctx, chunk("which branch.")))
+	assert.Equal(t, "It asks which branch.", tr.Said())
+
+	// A reply of a few KB is kept whole.
+	long := strings.Repeat("y", 6000)
+	require.NoError(t, c.SessionUpdate(ctx, tool("d")))
+	require.NoError(t, c.SessionUpdate(ctx, chunk(long)))
+	assert.Equal(t, long, tr.Said())
+
+	tr.Reset()
+	assert.Empty(t, tr.Said())
+}

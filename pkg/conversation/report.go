@@ -114,6 +114,19 @@ func ReportOf(t domain.Ticket) (Report, bool) {
 	return rm, ok && rm.State != ""
 }
 
+// trimQuestionLabel drops a leading "question:" label, in any case, and
+// repeats of it.
+func trimQuestionLabel(s string) string {
+	const label = "question:"
+	for {
+		s = strings.TrimSpace(s)
+		if len(s) < len(label) || !strings.EqualFold(s[:len(label)], label) {
+			return s
+		}
+		s = s[len(label):]
+	}
+}
+
 // NewQuestion builds a message addressed only to a human. Inherit issue
 // links but not an earlier report, gateway thread or run escalation.
 func NewQuestion(t domain.Ticket, by question.Asker, p rpc.ReportParams, comments []domain.Comment) (store.NewTicket, error) {
@@ -129,6 +142,9 @@ func NewQuestion(t domain.Ticket, by question.Asker, p rpc.ReportParams, comment
 		return store.NewTicket{}, err
 	}
 	title, _, _ := strings.Cut(q, "\n")
+	if rest := strings.TrimSpace(trimQuestionLabel(title)); rest != "" {
+		title = rest // the title adds its own "Question: "
+	}
 	if len(title) > 120 {
 		title = title[:120] + "..."
 	}
