@@ -435,8 +435,10 @@ type Left struct {
 // and how many of the rest were pre-started. A ticket listed under
 // another kind (a question that became a wait) still counts as in
 // attention. followed says an answered question's chat is not settled yet:
-// it follows the asker (JOB-52).
-func Sweep(items []rpc.AttentionItem, open []domain.Ticket, followed func(domain.Ticket, domain.SessionFields) bool) (left []Left, prestarted int) {
+// it follows the asker (JOB-52). An open escalation:<ticket> chat is left
+// once ticketClosed says its ticket closed; a converted (named) chat has
+// its own lifecycle and stays (JOB-238).
+func Sweep(items []rpc.AttentionItem, open []domain.Ticket, followed func(domain.Ticket, domain.SessionFields) bool, ticketClosed func(id string) bool) (left []Left, prestarted int) {
 	listed := map[string]bool{}
 	for _, it := range items {
 		listed[it.Kind+":"+it.ID] = true
@@ -447,6 +449,12 @@ func Sweep(items []rpc.AttentionItem, open []domain.Ticket, followed func(domain
 	for _, s := range open {
 		f, err := domain.DecodeFields[domain.SessionFields](s)
 		if err != nil {
+			continue
+		}
+		if id, ok := EscalationTicket(f); ok {
+			if !f.Named && ticketClosed(id) {
+				left = append(left, Left{Session: s, Item: EscalationPrefix + id})
+			}
 			continue
 		}
 		kind, id, ok := attention.ParseKey(f.Key)

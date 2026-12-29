@@ -470,6 +470,7 @@ func escController(t *testing.T) (*Controller, *config.Config) {
 	c := fixtureController(t, config.Root{Dir: dir}, cfg, defaultClock(), nil)
 	c.ctx, c.cancel = context.WithCancel(t.Context())
 	c.tracer = noop.NewTracerProvider().Tracer("test")
+	c.metrics = testMetrics(t)
 	t.Cleanup(func() { c.cancel(); c.wg.Wait() })
 	return c, cfg
 }
@@ -513,6 +514,11 @@ func TestEscalationChatRun(t *testing.T) {
 	assert.Contains(t, msgs[1].Title, "escalation "+esc.ID+" closed (done)")
 	e, _ = conversation.EscalationOf(mustGet(t, c, esc.ID))
 	assert.True(t, e.Final)
+
+	// The chat closes once the final message is out (JOB-238).
+	assert.Equal(t, domain.StatusOpen, mustGet(t, c, e.Session).Status)
+	c.sweepAttentionChats(ctx, cfg)
+	assert.Equal(t, domain.StatusClosed, mustGet(t, c, e.Session).Status)
 }
 
 func TestEscalationChatRepair(t *testing.T) {

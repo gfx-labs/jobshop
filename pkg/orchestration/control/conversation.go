@@ -394,10 +394,9 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 		return
 	}
 	c.sweepQuestionFollows(ctx)
+	// Without an attention chat pool the sweep still closes chats that
+	// settled, such as escalation chats of closed tickets (JOB-238).
 	pool := cfg.AttentionChatPool()
-	if pool == "" {
-		return
-	}
 	// Only a chat that actually starts needs action choices for its prompt.
 	src := &sweepSource{attentionSource: attentionSource{c: c, cfg: cfg}, tickets: map[string]domain.Ticket{}}
 	items, err := attention.BuildRows(ctx, src)
@@ -409,13 +408,15 @@ func (c *Controller) sweepAttentionChats(ctx context.Context, cfg *config.Config
 		return
 	}
 	// Answered is not settled: a question's chat follows the asker (JOB-52).
-	left, prestarted := conversation.Sweep(items, open, func(s domain.Ticket, f domain.SessionFields) bool { return c.questionChatOpen(ctx, s, f) })
+	left, prestarted := conversation.Sweep(items, open,
+		func(s domain.Ticket, f domain.SessionFields) bool { return c.questionChatOpen(ctx, s, f) },
+		func(id string) bool { return c.escalationSettled(ctx, id) })
 	closed := map[string]bool{}
 	for _, l := range left {
 		c.closeAttentionChat(ctx, cfg, l.Session, l.Item)
 		closed[l.Session.ID] = true
 	}
-	if !cfg.PrestartOn() {
+	if pool == "" || !cfg.PrestartOn() {
 		return
 	}
 	limit := cfg.Attention.PrestartLimit()

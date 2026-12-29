@@ -301,6 +301,17 @@ func (c *Controller) escalationClosed(ctx context.Context, t domain.Ticket) {
 	}
 }
 
+// escalationSettled reports whether the escalation chat for ticket id can
+// close: the ticket closed and its final message went out (JOB-238).
+func (c *Controller) escalationSettled(ctx context.Context, id string) bool {
+	t, err := c.store.Get(ctx, id)
+	if err != nil || t.Status != domain.StatusClosed {
+		return false
+	}
+	e, ok := escalationOf(t)
+	return !ok || e.Final
+}
+
 // holdChat opens the chat for ticket id after something put it on hold (a
 // needs-human label, a guard ask, a wait timeout). The sweep retries what
 // fails here.
