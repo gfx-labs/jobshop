@@ -2,9 +2,12 @@ package session
 
 import (
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gfx-labs/acphost/pkg/acphost"
@@ -122,4 +125,84 @@ func TestReadOldFormat(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, acphost.SpecFile))
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "conv_export")
+}
+
+// failingGit puts a git on PATH that does the real `worktree add` without
+// a checkout, writes a file into the new directory and then fails with
+// hundreds of "error: unable to write file" lines, like a full disk.
+func failingGit(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = add ]; then
+  for last; do :; done
+  dir=$(eval echo \${$(($# - 1))})
+  "` + realGit + `" "$@" --no-checkout >/dev/null 2>&1 || exit $?
+  echo partial > "$dir/partial.txt"
+  i=0
+  while [ $i -lt 400 ]; do
+    echo "error: unable to write file $dir/f$i"
+    i=$((i + 1))
+  done
+  echo "fatal: unable to checkout working tree"
+  exit 128
+fi
+exec "` + realGit + `" "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func gitInit(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"},
+	} {
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	return repo
+}
+
+// TestAddWorktreeBoundsErrorAndCleans: a checkout that fails on every file
+// gives a short error that starts with the first line, and leaves neither
+// the directory nor the worktree entry behind.
+func TestAddWorktreeBoundsErrorAndCleans(t *testing.T) {
+	repo := gitInit(t)
+	failingGit(t)
+	cwd := filepath.Join(t.TempDir(), "wt")
+
+	err := AddWorktree(slog.New(slog.DiscardHandler), repo, "", cwd, "test", "test")
+	require.Error(t, err)
+	msg := err.Error()
+	assert.Less(t, len(msg), 2048)
+	assert.Contains(t, msg, "error: unable to write file "+cwd+"/f0\n")
+	assert.Contains(t, msg, "... and 396 more lines")
+	assert.NotContains(t, msg, "/f399")
+	// A write failure stays retryable.
+	assert.False(t, errors.As(err, new(*xerr.PermanentError)))
+
+	_, statErr := os.Stat(cwd)
+	assert.ErrorIs(t, statErr, fs.ErrNotExist)
+	list, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").CombinedOutput()
+	require.NoError(t, err)
+	assert.NotContains(t, string(list), cwd)
+}
+
+func TestBoundOutput(t *testing.T) {
+	assert.Equal(t, "a\nb", boundOutput(" a\nb\n"))
+	long := strings.Repeat("x", 5000)
+	assert.Less(t, len(boundOutput(long)), maxOutputBytes+10)
+}
+
+func TestWorktreeAddPermanent(t *testing.T) {
+	for _, s := range []string{"fatal: not a git repository", "fatal: invalid reference: x", "fatal: not a valid object name", "error: Permission denied", "No such file or directory"} {
+		assert.True(t, worktreeAddPermanent(s), s)
+	}
+	assert.False(t, worktreeAddPermanent("error: unable to write file x\nfatal: unable to checkout working tree"))
+	assert.False(t, worktreeAddPermanent("fatal: '/x' is a missing but locked worktree"))
 }

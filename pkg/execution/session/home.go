@@ -165,13 +165,56 @@ func AddWorktree(log *slog.Logger, repo, ref, cwd, reason, what string) error {
 	out, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach",
 		"--lock", "--reason", reason, cwd, ref).CombinedOutput()
 	if err != nil {
-		err = fmt.Errorf("git worktree add: %w: %s", err, strings.TrimSpace(string(out)))
+		// cwd did not exist before the call, so whatever is there is
+		// the partial checkout of this attempt.
+		cleanPartialWorktree(log, repo, cwd)
+		err = fmt.Errorf("git worktree add: %w: %s", err, boundOutput(string(out)))
 		if worktreeAddPermanent(string(out)) {
 			err = &host.PermanentError{Err: err}
 		}
 		return err
 	}
 	return nil
+}
+
+// Limits for git output kept in an error: a failed checkout prints one
+// line per file, and the error becomes the session's crash reason.
+const (
+	maxOutputLines = 5
+	maxOutputBytes = 1024
+)
+
+// boundOutput keeps the first lines of git output and says how many were
+// omitted; the first line is the cause.
+func boundOutput(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	omitted := 0
+	if len(lines) > maxOutputLines {
+		omitted = len(lines) - maxOutputLines
+		lines = lines[:maxOutputLines]
+	}
+	s := strings.Join(lines, "\n")
+	if len(s) > maxOutputBytes {
+		s = strings.ToValidUTF8(s[:maxOutputBytes], "") + "..."
+	}
+	if omitted > 0 {
+		s += fmt.Sprintf("\n... and %d more lines", omitted)
+	}
+	return s
+}
+
+// cleanPartialWorktree removes the directory and registration a failed
+// `worktree add` left, so a retry starts clean.
+func cleanPartialWorktree(log *slog.Logger, repo, cwd string) {
+	// The worktree is locked at add time; unlock so remove and prune act.
+	_ = exec.Command("git", "-C", repo, "worktree", "unlock", cwd).Run()
+	_ = exec.Command("git", "-C", repo, "worktree", "remove", "--force", "--force", cwd).Run()
+	if err := os.RemoveAll(cwd); err != nil {
+		log.Warn("remove partial worktree", "dir", cwd, "err", err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "worktree", "prune").CombinedOutput(); err != nil {
+		log.Warn("git worktree prune", "repo", repo, "err", err, "out", boundOutput(string(out)))
+	}
 }
 
 // worktreeAddPermanent matches git's messages for a repo or ref that is
