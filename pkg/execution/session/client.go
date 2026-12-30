@@ -57,16 +57,18 @@ func (t *Traffic) Reset() {
 func (t *Traffic) Said() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.said.Len() == 0 {
-		return t.lastSaid
+	if s := t.said.String(); strings.TrimSpace(s) != "" {
+		return s
 	}
-	return t.said.String()
+	return t.lastSaid
 }
 
 // endSegment runs when a tool call starts: the text so far was narration,
 // kept only until later text replaces it. The caller holds t.mu.
 func (t *Traffic) endSegment() {
-	if t.said.Len() == 0 {
+	// Whitespace alone is not a reply: keep the earlier text.
+	if strings.TrimSpace(t.said.String()) == "" {
+		t.said.Reset()
 		return
 	}
 	t.lastSaid = t.said.String()
