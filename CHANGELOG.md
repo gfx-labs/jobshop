@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.21](https://github.com/gfx-labs/jobshop/compare/v0.12.20...v0.12.21) (2026-12-30)
+
+
+### Bug fixes
+
+* **session:** keep earlier reply when only whitespace follows a tool call (JOB-239) ([#1554](https://github.com/gfx-labs/jobshop/issues/1554)) ([4cd3705](https://github.com/gfx-labs/jobshop/commit/4cd3705af13615ff89d0efdc8134f044f793a0c4))
+
 ## [0.12.20](https://github.com/gfx-labs/jobshop/compare/v0.12.19...v0.12.20) (2026-12-30)
 
 
