@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.20](https://github.com/gfx-labs/jobshop/compare/v0.12.19...v0.12.20) (2026-12-30)
+
+
+### Bug fixes
+
+* **session:** bound git worktree add error and clean partial worktree ([#1551](https://github.com/gfx-labs/jobshop/issues/1551)) ([#1552](https://github.com/gfx-labs/jobshop/issues/1552)) ([0f666ad](https://github.com/gfx-labs/jobshop/commit/0f666ad40430f9fd54a451b6aba16f789cebb72a))
+
 ## [0.12.19](https://github.com/gfx-labs/jobshop/compare/v0.12.18...v0.12.19) (2026-12-29)
 
 
