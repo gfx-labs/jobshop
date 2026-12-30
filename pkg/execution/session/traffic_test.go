@@ -184,3 +184,29 @@ func TestTrafficSaidDropsNarration(t *testing.T) {
 	tr.Reset()
 	assert.Empty(t, tr.Said())
 }
+
+// TestTrafficSaidWhitespace: whitespace-only chunks after a tool call do
+// not replace the earlier text (JOB-239).
+func TestTrafficSaidWhitespace(t *testing.T) {
+	var tr Traffic
+	c := &Client{Traffic: &tr}
+	ctx := context.Background()
+	chunk := func(s string) acp.SessionNotification {
+		return acp.SessionNotification{Update: acp.SessionUpdate{AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{
+			Content: acp.TextBlock(s),
+		}}}
+	}
+	tool := func(id string) acp.SessionNotification {
+		return acp.SessionNotification{Update: acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{
+			ToolCallId: acp.ToolCallId(id), Title: "Read", Status: acp.ToolCallStatusPending,
+		}}}
+	}
+	require.NoError(t, c.SessionUpdate(ctx, chunk("the answer")))
+	require.NoError(t, c.SessionUpdate(ctx, tool("a")))
+	require.NoError(t, c.SessionUpdate(ctx, chunk("\n \n")))
+	assert.Equal(t, "the answer", tr.Said())
+	require.NoError(t, c.SessionUpdate(ctx, tool("b")))
+	assert.Equal(t, "the answer", tr.Said(), "whitespace does not become the earlier text")
+	require.NoError(t, c.SessionUpdate(ctx, chunk("final")))
+	assert.Equal(t, "final", tr.Said())
+}
