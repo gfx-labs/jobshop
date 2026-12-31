@@ -661,6 +661,7 @@ export interface GraphNode {
 export interface GraphParams {
   id: string;
   limit?: number;
+  timeline?: boolean;
 }
 
 export interface GraphRelation {
@@ -680,6 +681,7 @@ export interface GraphResult {
   relations: GraphRelation[];
   external: GraphExternal[];
   truncated: boolean;
+  timeline?: TimelineResult;
 }
 
 export interface GuardParams {

@@ -134,20 +134,23 @@ func TestAPIError(t *testing.T) {
 // when asked, since it replays every node's history.
 func TestTraceTimeline(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodTicketGraph:    rpc.GraphResult{Root: "r1"},
-		rpc.MethodTicketTimeline: rpc.TimelineResult{Root: "r1", Rows: []rpc.TimelineRow{{ID: "r1"}}},
-		rpc.MethodTicketShow:     rpc.ShowResult{Ticket: domain.Ticket{ID: "r1"}},
-		rpc.MethodTicketTrace:    rpc.TraceNode{ID: "r1"},
+		rpc.MethodTicketGraph: rpc.GraphResult{Root: "r1", Timeline: &rpc.TimelineResult{Root: "r1", Rows: []rpc.TimelineRow{{ID: "r1"}}}},
+		rpc.MethodTicketShow:  rpc.ShowResult{Ticket: domain.Ticket{ID: "r1"}},
+		rpc.MethodTicketTrace: rpc.TraceNode{ID: "r1"},
 	}}
 	h := New(Config{}, ctl, nil).Handler()
 	var plain TicketView
 	get(t, h, "/api/trace/r1", &plain)
 	assert.Nil(t, plain.Timeline)
-	assert.NotContains(t, ctl.calls, rpc.MethodTicketTimeline+` {"id":"r1","limit":2000}`)
+	assert.Contains(t, ctl.calls, rpc.MethodTicketGraph+` {"id":"r1","limit":2000}`)
+	ctl.calls = nil
 	var tv TicketView
 	get(t, h, "/api/trace/r1?timeline=1", &tv)
 	require.NotNil(t, tv.Timeline)
 	assert.Equal(t, "r1", tv.Timeline.Rows[0].ID)
+	assert.Nil(t, tv.Graph.Timeline, "the timeline is a field of the view, not also of the graph")
+	// One walk of the graph serves both (JOB-240).
+	assert.Equal(t, []string{rpc.MethodTicketGraph + ` {"id":"r1","limit":2000,"timeline":true}`}, callsOf(ctl.calls, rpc.MethodTicketGraph, rpc.MethodTicketTimeline))
 }
 
 // TestHolderSessions: api/trace fills trace nodes with their holder session (JOB-54).
@@ -415,11 +418,10 @@ func TestTraceTimelineHolders(t *testing.T) {
 	open := rpc.TimelineSegment{State: rpc.TimelineWorking, Actor: "js-s-live"}
 	closed := rpc.TimelineSegment{State: rpc.TimelineWorking, Actor: "js-s-old", End: time.Now()}
 	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodTicketGraph: rpc.GraphResult{Root: "r1"},
-		rpc.MethodTicketTimeline: rpc.TimelineResult{Root: "r1", Rows: []rpc.TimelineRow{
+		rpc.MethodTicketGraph: rpc.GraphResult{Root: "r1", Timeline: &rpc.TimelineResult{Root: "r1", Rows: []rpc.TimelineRow{
 			{ID: "r1", Segments: []rpc.TimelineSegment{closed, open}},
 			{ID: "r2", Segments: []rpc.TimelineSegment{{State: rpc.TimelineWorking, Actor: "js-s-dead"}, {State: rpc.TimelineWorking, Actor: "js-s-ext"}}},
-		}},
+		}}},
 		rpc.MethodTicketShow:  rpc.ShowResult{Ticket: domain.Ticket{ID: "r1"}},
 		rpc.MethodTicketTrace: rpc.TraceNode{ID: "r1"},
 		rpc.MethodSessionList: []rpc.SessionInfo{
@@ -450,10 +452,9 @@ func TestTraceTimelineHolders(t *testing.T) {
 // explicit ?inspect= still wins.
 func TestTraceWholeGraph(t *testing.T) {
 	ctl := &fakeCtl{results: map[string]any{
-		rpc.MethodTicketGraph:    rpc.GraphResult{Root: "a", Requested: "b"},
-		rpc.MethodTicketTimeline: rpc.TimelineResult{Root: "a", Requested: "b", Rows: []rpc.TimelineRow{{ID: "a"}, {ID: "b"}}},
-		rpc.MethodTicketShow:     rpc.ShowResult{Ticket: domain.Ticket{ID: "a"}},
-		rpc.MethodTicketTrace:    rpc.TraceNode{ID: "a"},
+		rpc.MethodTicketGraph: rpc.GraphResult{Root: "a", Requested: "b", Timeline: &rpc.TimelineResult{Root: "a", Requested: "b", Rows: []rpc.TimelineRow{{ID: "a"}, {ID: "b"}}}},
+		rpc.MethodTicketShow:  rpc.ShowResult{Ticket: domain.Ticket{ID: "a"}},
+		rpc.MethodTicketTrace: rpc.TraceNode{ID: "a"},
 	}}
 	h := New(Config{}, ctl, nil).Handler()
 	shown := func() []string {
@@ -475,7 +476,7 @@ func TestTraceWholeGraph(t *testing.T) {
 	assert.Equal(t, []string{`{"id":"a"}`, `{"id":"b"}`}, shown())
 	require.NotNil(t, tv.Timeline)
 	assert.Equal(t, "a", tv.Timeline.Root)
-	assert.Contains(t, ctl.calls, rpc.MethodTicketTimeline+` {"id":"b","limit":2000}`)
+	assert.Contains(t, ctl.calls, rpc.MethodTicketGraph+` {"id":"b","limit":2000,"timeline":true}`)
 
 	ctl.calls = nil
 	var other TicketView
@@ -489,4 +490,17 @@ func TestTraceWholeGraph(t *testing.T) {
 	get(t, h, "/api/trace/a", &top)
 	assert.Nil(t, top.Inspected)
 	assert.Equal(t, []string{`{"id":"a"}`}, shown())
+}
+
+// callsOf keeps the recorded calls of the named methods.
+func callsOf(calls []string, methods ...string) []string {
+	var out []string
+	for _, c := range calls {
+		for _, m := range methods {
+			if strings.HasPrefix(c, m+" ") {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }

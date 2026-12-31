@@ -18,9 +18,13 @@ import (
 
 // Graph builds a bounded graph around a visible ticket.
 func (c *View) Graph(ctx context.Context, sc rpc.Whoami, p rpc.GraphParams) (any, error) {
-	g, _, err := c.graphWalk(ctx, sc, p)
+	g, threads, err := c.graphWalk(ctx, sc, p)
 	if err != nil {
 		return nil, err
+	}
+	if p.Timeline {
+		tl := buildTimeline(c.Config(), g, threads, c.Now(), c.Busy)
+		g.Timeline = &tl
 	}
 	return g, nil
 }

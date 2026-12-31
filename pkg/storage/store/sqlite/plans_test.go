@@ -465,3 +465,25 @@ func TestInProgressLabelPlan(t *testing.T) {
 	require.Contains(t, plan, "(ticket_id=? AND label=?)", plan)
 	require.NotContains(t, plan, "labels_label", plan)
 }
+
+// TestTicketCreatedByPlan checks the trace's lookup of what a holder
+// created inside a hold window reads tickets_created_by, not every ticket
+// (JOB-240: 115ms to 294ms a call on 180k tickets).
+func TestTicketCreatedByPlan(t *testing.T) {
+	t.Parallel()
+	var g store.Graph
+	for i := range 1500 {
+		g.Tickets = append(g.Tickets, store.NewTicket{Project: "js", Kind: "task", Title: fmt.Sprintf("t%d", i)})
+	}
+	s, db := ticketPlanDB(t, g)
+	now := time.Now()
+	for _, f := range []store.Filter{
+		{CreatedBy: "js-s-never", Limit: store.NoLimit},
+		{CreatedBy: "js-s-never", Limit: store.NoLimit, Created: &store.TimeRange{Since: now.Add(-time.Hour), Until: now}},
+	} {
+		q, args, err := sqlite.TicketListSQL(s, f)
+		require.NoError(t, err)
+		p := explain(t, db, q, args...)
+		require.Contains(t, p, "tickets_created_by", "%+v: %s", f, p)
+	}
+}

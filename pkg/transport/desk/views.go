@@ -57,7 +57,12 @@ func (s *Server) overview(r *http.Request) (any, error) {
 }
 
 func (s *Server) traceView(r *http.Request) (any, error) {
-	graph, err := rpc.Call[rpc.GraphResult](r.Context(), s.ctl, rpc.MethodTicketGraph, rpc.GraphParams{ID: r.PathValue("ref"), Limit: 2000})
+	// The timeline replays every node's history: only when Desk shows it
+	// (?timeline=1, #1103). The graph call returns it from the same walk
+	// (JOB-240), and the holders of its open working bars join the one
+	// session.list call (JOB-184).
+	wantTimeline := r.URL.Query().Get("timeline") != ""
+	graph, err := rpc.Call[rpc.GraphResult](r.Context(), s.ctl, rpc.MethodTicketGraph, rpc.GraphParams{ID: r.PathValue("ref"), Limit: 2000, Timeline: wantTimeline})
 	if err != nil {
 		return nil, err
 	}
@@ -70,16 +75,13 @@ func (s *Server) traceView(r *http.Request) (any, error) {
 		q.Set("inspect", graph.Requested)
 		r.URL.RawQuery = q.Encode()
 	}
-	// The timeline replays every node's history: only when Desk shows it
-	// (?timeline=1, #1103). It comes first so the holders of its open
-	// working bars join the one session.list call (JOB-184).
-	var tl *rpc.TimelineResult
+	tl := graph.Timeline
+	if !wantTimeline {
+		tl = nil
+	}
+	graph.Timeline = nil // Desk's view carries it as a field of its own
 	var holders []string
-	if r.URL.Query().Get("timeline") != "" {
-		tl = new(rpc.TimelineResult)
-		if err := s.ctl.Call(r.Context(), rpc.MethodTicketTimeline, rpc.GraphParams{ID: graph.Requested, Limit: 2000}, tl); err != nil {
-			return nil, err
-		}
+	if tl != nil {
 		holders = openWorkers(tl)
 	}
 	value, err := s.ticketView(r, holders)
