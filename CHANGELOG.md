@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.22](https://github.com/gfx-labs/jobshop/compare/v0.12.21...v0.12.22) (2026-12-31)
+
+
+### Performance
+
+* **ticketview:** speed up trace, graph and timeline loading (JOB-240) ([#1556](https://github.com/gfx-labs/jobshop/issues/1556)) ([429a7c9](https://github.com/gfx-labs/jobshop/commit/429a7c982af052c63bbe326189b58835a5232e79))
+
 ## [0.12.21](https://github.com/gfx-labs/jobshop/compare/v0.12.20...v0.12.21) (2026-12-30)
 
 
