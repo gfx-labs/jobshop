@@ -212,11 +212,12 @@ func TestScanSessionsSlowSubstep(t *testing.T) {
 	assert.Contains(t, out, "seconds=31.000")
 }
 
-// TestScanSessionsSkipsDeadClosed (#1311): a closed dead session is probed
-// once; live orphans and ticketless dirs are probed on every scan.
+// TestScanSessionsSkipsDeadClosed (#1311, #1558): a closed dead session is
+// probed once; live orphans are probed on every scan; a ticketless dir with
+// a stopped host is probed once per idleRecheck.
 func TestScanSessionsSkipsDeadClosed(t *testing.T) {
 	t.Parallel()
-	c, _, _ := sessionScanController(t, "")
+	c, clk, _ := sessionScanController(t, "")
 	ctx := t.Context()
 
 	mk := func() domain.Ticket {
@@ -259,9 +260,10 @@ func TestScanSessionsSkipsDeadClosed(t *testing.T) {
 	fresh := mk()
 	storetest.Close(t, c.store, fresh.ID, "done")
 	c.scanSessions(ctx)
-	assert.Equal(t, 3, total(), "second scan probes the live host, the ticketless dir and the new dir")
+	assert.Equal(t, 2, total(), "second scan probes the live host and the new dir, not the idle ticketless dir")
 	assert.Equal(t, 1, probes[live.ID])
 	assert.Equal(t, 1, probes[fresh.ID])
+	assert.Zero(t, probes["js-s-noticket"])
 	assert.Equal(t, []string{live.ID}, c.scannedOrphans(ctx, nil))
 
 	alive[live.ID] = false
@@ -270,7 +272,17 @@ func TestScanSessionsSkipsDeadClosed(t *testing.T) {
 	assert.Empty(t, c.scannedOrphans(ctx, nil), "the stopped host is no longer an orphan")
 	clear(probes)
 	c.scanSessions(ctx)
-	assert.Equal(t, 1, total(), "only the ticketless dir is probed once the live host is cached dead")
+	assert.Zero(t, total(), "nothing is probed once the live host is cached dead and the other dir is idle")
+
+	// The recheck finds a host that started in the idle dir.
+	alive["js-s-noticket"] = true
+	clear(probes)
+	c.scanSessions(ctx)
+	assert.Empty(t, c.scannedOrphans(ctx, nil))
+	clk.advance(idleRecheck)
+	c.scanSessions(ctx)
+	assert.Equal(t, 1, total(), "only the idle dir is probed after idleRecheck")
+	assert.Equal(t, []string{"js-s-noticket"}, c.scannedOrphans(ctx, nil))
 }
 
 // TestScanSessionsParallelProbe (#1354): a walk with many directories to

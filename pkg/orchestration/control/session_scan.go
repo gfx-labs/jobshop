@@ -66,6 +66,14 @@ var keptSessionFiles = map[string]bool{
 // the ticket open again remove it.
 const deadMarkerFile = "scan.dead"
 
+// idleRecheck is how often the scan probes the directories it found with a
+// stopped host and no closed ticket (no ticket, or one in another state),
+// which have no dead marker. Between rechecks they are skipped, not
+// probed (two opens and a marker stat each, 1.2s over 11353 directories,
+// #1558). A host that starts in one is the spawn path's own: it clears the
+// mark through forgetDead, and the recheck is the backstop.
+const idleRecheck = 10 * time.Minute
+
 // scanState is shared by housekeeping, session.list and explicit reaps.
 // Its zero value is ready for use. No lock is held during I/O.
 type scanState struct {
@@ -73,6 +81,10 @@ type scanState struct {
 	orphans     []string
 	scanned     bool
 	endedFilled bool
+	// idle is the directories the last walk probed as stopped without a
+	// closed ticket; idleAt is when it last probed all of them.
+	idle   map[string]bool
+	idleAt time.Time
 
 	deadMu sync.Mutex
 	dead   map[string]bool // closed tickets whose hosts have stopped
@@ -220,6 +232,24 @@ func (c *Controller) orphans(ctx context.Context, open []domain.Ticket) []string
 // scan.dead marker in each directory, so a restart starts with it (#1540). Report even skipped
 // directories to each so the scan timings account for the whole walk.
 func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, closed func(context.Context, string) bool, each func(string, time.Duration)) []string {
+	return c.walkDirs(ctx, open, closed, each, false)
+}
+
+// walkDirs is walkSessionDirs; with skipIdle (the housekeeping scan) it
+// leaves out the directories the last walk found idle until idleRecheck
+// has passed.
+func (c *Controller) walkDirs(ctx context.Context, open []domain.Ticket, closed func(context.Context, string) bool, each func(string, time.Duration), skipIdle bool) []string {
+	var idle map[string]bool // skipped this walk; nil when all are probed
+	now := c.now()
+	full := true
+	if skipIdle {
+		c.super.scan.mu.Lock()
+		if !c.super.scan.idleAt.IsZero() && now.Sub(c.super.scan.idleAt) < idleRecheck {
+			idle, full = c.super.scan.idle, false
+		}
+		c.super.scan.mu.Unlock()
+	}
+	nextIdle := map[string]bool{}
 	keep := map[string]bool{}
 	for _, t := range open {
 		keep[t.ID] = true
@@ -233,11 +263,14 @@ func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, 
 	var probe []string
 	for _, e := range entries {
 		id := e.Name()
-		if keep[id] {
+		switch {
+		case keep[id]:
 			// Open again (a closed session can be reopened): forget it
 			// so the next time it closes its host is checked.
 			c.forgetDead(id)
-		} else if !c.knownDead(id) {
+		case idle[id]:
+			nextIdle[id] = true
+		case !c.knownDead(id):
 			probe = append(probe, id)
 		}
 	}
@@ -248,10 +281,13 @@ func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, 
 		id := e.Name()
 		var d time.Duration
 		if p < len(probe) && probe[p] == id {
-			if alive[p] {
+			switch {
+			case alive[p]:
 				out = append(out, id)
-			} else if closed(ctx, id) {
+			case closed(ctx, id):
 				c.markDead(id)
+			default:
+				nextIdle[id] = true
 			}
 			d = took[p]
 			p++
@@ -259,6 +295,14 @@ func (c *Controller) walkSessionDirs(ctx context.Context, open []domain.Ticket, 
 		if each != nil {
 			each(id, d)
 		}
+	}
+	if skipIdle {
+		c.super.scan.mu.Lock()
+		c.super.scan.idle = nextIdle
+		if full {
+			c.super.scan.idleAt = now
+		}
+		c.super.scan.mu.Unlock()
 	}
 	return out
 }
@@ -352,7 +396,7 @@ func (c *Controller) scanSessionsWith(ctx context.Context, threshold time.Durati
 		listErr = closed.load(ctx)
 		tm.mark(&tm.ListClosed, "list_closed")
 	}
-	orphans := c.walkSessionDirs(ctx, open, closed.has, tm.directory)
+	orphans := c.walkDirs(ctx, open, closed.has, tm.directory, true)
 	tm.mark(&tm.Walk, "walk")
 	tm.Orphans = len(orphans)
 	c.super.scan.mu.Lock()
