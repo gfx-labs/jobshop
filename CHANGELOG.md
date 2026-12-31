@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.23](https://github.com/gfx-labs/jobshop/compare/v0.12.22...v0.12.23) (2026-12-31)
+
+
+### Performance
+
+* **control:** cut replan reads and idle session dir probes ([#1558](https://github.com/gfx-labs/jobshop/issues/1558)) ([#1559](https://github.com/gfx-labs/jobshop/issues/1559)) ([47c806c](https://github.com/gfx-labs/jobshop/commit/47c806cb9aea16e75cfa672d73ccc9f9e1d175b6))
+
 ## [0.12.22](https://github.com/gfx-labs/jobshop/compare/v0.12.21...v0.12.22) (2026-12-31)
 
 
