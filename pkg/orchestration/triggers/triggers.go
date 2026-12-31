@@ -343,6 +343,29 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 		}
 	}
 
+	// counts runs once per evaluation. In a tick it also runs before the
+	// cooldown backoff, whose reads (the trigger's past tickets and the
+	// changes in each window) cost more than one capped ready read and only
+	// matter when the counts hold (#1558).
+	var counts struct {
+		done bool
+		why  string
+		err  error
+	}
+	holdCounts := func() (string, error) {
+		if !counts.done {
+			counts.why, counts.err = e.countsHold(ctx, cfg, tr.When)
+			counts.done = true
+		}
+		return counts.why, counts.err
+	}
+	if shared != nil && tr.When.HasCounts() && backoffReads(tr, st.Last, lastT, now) {
+		if why, err := holdCounts(); err != nil || why != "" {
+			st.Why = why
+			return st, err
+		}
+	}
+
 	if tr.Handler != "" && tr.Cooldown != "" {
 		// From the last fire or the close of the newest ticket it filed,
 		// whichever is later: a max_open hold ends at the close, and the
@@ -388,7 +411,7 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 		st.NextCron = cronNext(tr.When, now)
 	}
 
-	if why, err := e.countsHold(ctx, cfg, tr.When); err != nil || why != "" {
+	if why, err := holdCounts(); err != nil || why != "" {
 		st.Why = why
 		return st, err
 	}
@@ -434,6 +457,21 @@ func (e *Engine) Eval(ctx context.Context, cfg *config.Config, name string, tr c
 	}
 	st.Holds = true
 	return st, nil
+}
+
+// backoffReads reports whether cooldownFor would read the store for tr: it
+// has a cooldown_max and now is past the plain cooldown and before the cap,
+// counted from the newest ticket's close or the last fire.
+func backoffReads(tr config.Trigger, last time.Time, lastT *domain.Ticket, now time.Time) bool {
+	cd, limit := config.Duration(tr.Cooldown, 0), config.Duration(tr.CooldownMax, 0)
+	if limit <= cd || cd <= 0 {
+		return false
+	}
+	base := last
+	if lastT != nil && lastT.ClosedAt.After(base) {
+		base = lastT.ClosedAt
+	}
+	return !base.IsZero() && !now.Before(base.Add(cd)) && now.Before(base.Add(limit))
 }
 
 // OpenCount counts the open runs and tasks a trigger filed. Steps of its
@@ -507,6 +545,12 @@ func (e *Engine) countsHold(ctx context.Context, cfg *config.Config, w config.Tr
 	if kind == "" {
 		kind = domain.KindTask
 	}
+	// A tick needs only whether a threshold holds; trigger.list shows the
+	// full count in the reason.
+	need := 0
+	if readsOf(ctx) != nil {
+		need = readyNeeded(w)
+	}
 	count := func(s domain.Status) (int, error) {
 		ts, err := e.host.Store().List(ctx, store.Filter{Kind: kind, Status: s, Pool: w.Pool, Label: w.Label})
 		return len(ts), err
@@ -516,7 +560,7 @@ func (e *Engine) countsHold(ctx context.Context, cfg *config.Config, w config.Tr
 		below, above *int
 		n            func() (int, error)
 	}{
-		{"ready", w.ReadyBelow, w.ReadyAbove, func() (int, error) { return e.readyCount(ctx, cfg, w, kind) }},
+		{"ready", w.ReadyBelow, w.ReadyAbove, func() (int, error) { return e.readyCount(ctx, cfg, w, kind, need) }},
 		{"open", w.OpenBelow, w.OpenAbove, func() (int, error) { return count(domain.StatusOpen) }},
 		{"in_progress", w.InProgressBelow, w.InProgressAbove, func() (int, error) { return count(domain.StatusInProgress) }},
 	}
@@ -538,9 +582,29 @@ func (e *Engine) countsHold(ctx context.Context, cfg *config.Config, w config.Tr
 	return "", nil
 }
 
+// readyNeeded is how many ready tickets decide w's ready thresholds: a
+// count at or past it gives the same answer (ready_below: 1 needs one). It
+// is zero, no cap, when a label filters the list after the read.
+func readyNeeded(w config.TriggerWhen) int {
+	if w.Label != "" {
+		return 0
+	}
+	need := 0
+	if w.ReadyBelow != nil {
+		need = max(need, *w.ReadyBelow)
+	}
+	if w.ReadyAbove != nil {
+		need = max(need, *w.ReadyAbove+1)
+	}
+	return need
+}
+
 // readyCount counts claimable tickets: open, unblocked and not deferred.
-// Only claimable kinds (tasks) can be ready, so other kinds count zero.
-func (e *Engine) readyCount(ctx context.Context, cfg *config.Config, w config.TriggerWhen, kind domain.Kind) (int, error) {
+// Only claimable kinds (tasks) can be ready, so other kinds count zero. A
+// positive need stops reading at that many (see readyNeeded): the ready
+// query joins blockers and provider slots, and a list of 500 full tickets
+// on every tick was the replan trigger's cost (#1558).
+func (e *Engine) readyCount(ctx context.Context, cfg *config.Config, w config.TriggerWhen, kind domain.Kind, need int) (int, error) {
 	if !slices.Contains(domain.ClaimableKinds, kind) {
 		return 0, nil
 	}
@@ -550,7 +614,11 @@ func (e *Engine) readyCount(ctx context.Context, cfg *config.Config, w config.Tr
 	}
 	n := 0
 	for _, proj := range projects {
-		ts, err := e.host.Store().List(ctx, store.Filter{Project: proj, Pool: w.Pool, Ready: true, Limit: store.DefaultLimit})
+		limit := store.DefaultLimit
+		if need > 0 {
+			limit = min(limit, need-n)
+		}
+		ts, err := e.host.Store().List(ctx, store.Filter{Project: proj, Pool: w.Pool, Ready: true, Limit: limit})
 		if err != nil {
 			return 0, err
 		}
@@ -558,6 +626,9 @@ func (e *Engine) readyCount(ctx context.Context, cfg *config.Config, w config.Tr
 			if w.Label == "" || slices.Contains(t.Labels, w.Label) {
 				n++
 			}
+		}
+		if need > 0 && n >= need {
+			break
 		}
 	}
 	return n, nil

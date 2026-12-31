@@ -240,3 +240,16 @@ How to read how long a supervisor tick takes, and what a quiet one costs.
     `go test`). A slow commit with `wchan=__reserve_bytes`, small
     `commit_write_bytes` and a high `host_loadavg` is the host; with low load
     it points at btrfs space, not our code.
+18. **`replan` and `scan_sessions` on their own (#1558, 2026-12-31).** 37 slow
+    ticks with no DB waits: `slowest_trigger=replan` 1.19s of a 1.32s
+    `run_triggers`, and four `slow scan_sessions` at 1.2s over 11353 dirs.
+    Changes: in a tick a `ready_below`/`ready_above` count reads only as many
+    ready tickets as decide it (`ready_below: 1` is one row, not 500 full
+    tickets), and a trigger inside its `cooldown_max` window checks the counts
+    first, so a tick with work ready skips the past-ticket and per-window
+    change reads. The scan probes a directory whose host is stopped and whose
+    ticket is not closed (no ticket) once per 10 minutes, not on every pass.
+    Cause not measured on the host: the 1.2s may be CPU pressure (load 33).
+    Check after deploy: `jobshop report incidents --since 24h`, no `slow tick`
+    with `slowest_trigger=replan` and no `slow scan_sessions` with
+    `walk_seconds` near 1; the first scan after a start still walks all dirs.
