@@ -37,6 +37,17 @@ func testListQuery(t *testing.T, s store.Store, c *Clock) {
 			assert.Equal(t, want, ids(got))
 		})
 	}
+	// meta.github.pr is a JSON number: ticket_meta holds it as text, so a
+	// "repo#12" reference needs no text search (JOB-240).
+	for _, key := range []string{"pr", "issue"} {
+		got, err := s.List(ctx, store.Filter{MetaPack: "github", MetaKey: key, MetaValue: "42"})
+		require.NoError(t, err)
+		if key == "pr" {
+			assert.Equal(t, []string{a.ID}, ids(got))
+		} else {
+			assert.Empty(t, got)
+		}
+	}
 	first, err := s.List(ctx, store.Filter{Query: "wallet", Order: store.OrderNewest, Limit: 1})
 	require.NoError(t, err)
 	require.Equal(t, []string{b.ID}, ids(first))
@@ -93,6 +104,13 @@ func testListShapes(t *testing.T, s store.Store, c *Clock) {
 	// Created is [Since, Until) on created_at, not updated_at.
 	assert.Equal(t, []string{b.ID, held.ID}, list(store.Filter{
 		Created: &store.TimeRange{Since: t0.Add(time.Second), Until: t0.Add(3 * time.Second)}, Order: store.OrderOldest,
+	}))
+	// A creator's tickets in a window: the trace's lookup (JOB-240).
+	assert.Equal(t, []string{b.ID, held.ID}, list(store.Filter{
+		CreatedBy: "test", Created: &store.TimeRange{Since: t0.Add(time.Second), Until: t0.Add(3 * time.Second)}, Order: store.OrderOldest,
+	}))
+	assert.Empty(t, list(store.Filter{
+		CreatedBy: "other", Created: &store.TimeRange{Since: t0.Add(time.Second), Until: t0.Add(3 * time.Second)},
 	}))
 	assert.Len(t, list(store.Filter{Limit: store.NoLimit}), 4)
 	assert.Len(t, list(store.Filter{Limit: 2}), 2)

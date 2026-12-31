@@ -16,6 +16,9 @@ type TraceParams struct {
 type GraphParams struct {
 	ID    string `json:"id"`
 	Limit int    `json:"limit,omitempty"`
+	// Timeline adds the timeline of the same walk to ticket.graph, so a
+	// caller that wants both walks the graph once (JOB-240).
+	Timeline bool `json:"timeline,omitempty"`
 }
 
 // GraphRelation points from a dependent to its prerequisite, or a parent to its child.
@@ -62,6 +65,8 @@ type GraphResult struct {
 	// External lists what wait relations point at outside the store.
 	External  []GraphExternal `json:"external"`
 	Truncated bool            `json:"truncated"`
+	// Timeline is set when the call asked for it (GraphParams.Timeline).
+	Timeline *TimelineResult `json:"timeline,omitempty"`
 }
 
 // Timeline segment states (#1103).

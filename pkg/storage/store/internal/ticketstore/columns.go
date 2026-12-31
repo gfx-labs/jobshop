@@ -44,7 +44,9 @@ func fieldColumns(fields json.RawMessage) fieldCols {
 }
 
 // syncMeta rewrites ticket_meta, the lookup rows for List's meta filter,
-// from meta: one row per string value meta[pack][key].
+// from meta: one row per string value meta[pack][key], plus the number in
+// meta.github.pr and meta.github.issue (JOB-240): ingest writes those as
+// JSON numbers, and the trace finds a "repo#12" reference by them.
 func (s *Core) syncMeta(ctx context.Context, db DBTX, id string, meta json.RawMessage) error {
 	if err := execSQL(ctx, db, clearTicketMetaSQL, id); err != nil {
 		return err
@@ -61,7 +63,13 @@ func (s *Core) syncMeta(ctx context.Context, db DBTX, id string, meta json.RawMe
 	for _, p := range packs {
 		for k, v := range m[p] {
 			var val string
-			if !bytes.HasPrefix(bytes.TrimSpace(v), []byte(`"`)) || json.Unmarshal(v, &val) != nil {
+			if quoted := bytes.HasPrefix(bytes.TrimSpace(v), []byte(`"`)); quoted {
+				if json.Unmarshal(v, &val) != nil {
+					continue
+				}
+			} else if n, ok := githubNumber(p, k, v); ok {
+				val = n
+			} else {
 				continue
 			}
 			if _, err := db.ExecContext(ctx, s.engine.AddTicketMetaSQL, id, p, k, val); err != nil {
@@ -70,6 +78,18 @@ func (s *Core) syncMeta(ctx context.Context, db DBTX, id string, meta json.RawMe
 		}
 	}
 	return nil
+}
+
+// githubNumber is the value of a numeric github pr or issue meta key.
+func githubNumber(pack, key string, v json.RawMessage) (string, bool) {
+	if pack != "github" || key != "pr" && key != "issue" {
+		return "", false
+	}
+	var n json.Number
+	if json.Unmarshal(v, &n) != nil || n == "" {
+		return "", false
+	}
+	return n.String(), true
 }
 
 // syncResources rewrites ticket_resources from fields.resources (#426),

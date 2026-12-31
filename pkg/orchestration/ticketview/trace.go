@@ -68,57 +68,100 @@ func (c *View) traceReference(ctx context.Context, sc rpc.Whoami, ref string) (s
 		return "", err
 	}
 	filter := store.Filter{Limit: 10001}
-	var prReference *regexp.Regexp
 	if !sc.Admin {
 		filter.Project = sc.Project
 	}
 	filter.Projects = sc.Projects
 	repo, number, github := strings.Cut(ref, "#")
-	if !github {
-		filter.MetaPack, filter.MetaKey, filter.MetaValue = "linear", "issue", strings.ToUpper(ref)
-	} else {
-		filter.Query = ref
+	var prReference *regexp.Regexp
+	if github {
 		pattern := regexp.QuoteMeta(repo)
 		if !strings.Contains(repo, "/") {
 			pattern = `[\w.-]+/` + pattern
 		}
 		prReference = regexp.MustCompile(`(?i)(?:^|[^\w./-])` + pattern + `(?:#|/pull/|/issues/)` + regexp.QuoteMeta(number) + `(?:$|[^0-9])`)
 	}
-	tickets, err := c.Store.List(ctx, filter)
-	if err != nil {
-		return "", err
-	}
-	if len(tickets) > 10000 {
-		return "", fmt.Errorf("%w: reference search is too broad, use a ticket id", domain.ErrInvalid)
+	// rootOf is the one root the tickets that reference ref lead to, or ""
+	// when none does.
+	rootOf := func(tickets []domain.Ticket) (string, error) {
+		if len(tickets) > 10000 {
+			return "", fmt.Errorf("%w: reference search is too broad, use a ticket id", domain.ErrInvalid)
+		}
+		var root string
+		for _, t := range tickets {
+			if github {
+				gh, _ := domain.DecodeMeta[map[string]any](t.Meta, "github")
+				actual := fmt.Sprint(gh["repo"])
+				_, name, qualified := strings.Cut(actual, "/")
+				matchesRepo := strings.EqualFold(repo, actual) || qualified && strings.EqualFold(repo, name)
+				matchesNumber := number == fmt.Sprint(gh["pr"]) || number == fmt.Sprint(gh["issue"])
+				if (!matchesRepo || !matchesNumber) && !prReference.MatchString(t.Title+"\n"+t.Body) {
+					continue
+				}
+			}
+			candidate := domain.MetaString(t.Meta, domain.MetaRun, "id")
+			if candidate == "" {
+				candidate = t.ID
+				if t.Kind == domain.KindStep && t.ParentID != "" {
+					candidate = t.ParentID
+				}
+			}
+			if root != "" && candidate != root {
+				return "", fmt.Errorf("%w: multiple roots reference %q, use a ticket id", domain.ErrConflict, ref)
+			}
+			root = candidate
+		}
+		return root, nil
 	}
 	var root string
-	for _, t := range tickets {
-		if github {
-			gh, _ := domain.DecodeMeta[map[string]any](t.Meta, "github")
-			actual := fmt.Sprint(gh["repo"])
-			_, name, qualified := strings.Cut(actual, "/")
-			matchesRepo := strings.EqualFold(repo, actual) || qualified && strings.EqualFold(repo, name)
-			matchesNumber := number == fmt.Sprint(gh["pr"]) || number == fmt.Sprint(gh["issue"])
-			if (!matchesRepo || !matchesNumber) && !prReference.MatchString(t.Title+"\n"+t.Body) {
-				continue
-			}
+	if github {
+		// ticket_meta is indexed, the text search reads every ticket
+		// (JOB-240): search the text only when no ticket records the number.
+		tickets, err := c.githubMetaTickets(ctx, filter, number)
+		if err != nil {
+			return "", err
 		}
-		candidate := domain.MetaString(t.Meta, domain.MetaRun, "id")
-		if candidate == "" {
-			candidate = t.ID
-			if t.Kind == domain.KindStep && t.ParentID != "" {
-				candidate = t.ParentID
-			}
+		if root, err = rootOf(tickets); err != nil {
+			return "", err
 		}
-		if root != "" && candidate != root {
-			return "", fmt.Errorf("%w: multiple roots reference %q, use a ticket id", domain.ErrConflict, ref)
+		filter.Query = ref
+	} else {
+		filter.MetaPack, filter.MetaKey, filter.MetaValue = "linear", "issue", strings.ToUpper(ref)
+	}
+	if root == "" {
+		tickets, err := c.Store.List(ctx, filter)
+		if err != nil {
+			return "", err
 		}
-		root = candidate
+		if root, err = rootOf(tickets); err != nil {
+			return "", err
+		}
 	}
 	if root == "" {
 		return "", fmt.Errorf("%w: no ticket records reference %q", domain.ErrNotFound, ref)
 	}
 	return root, nil
+}
+
+// githubMetaTickets lists the tickets whose meta.github.pr or issue is
+// number.
+func (c *View) githubMetaTickets(ctx context.Context, filter store.Filter, number string) ([]domain.Ticket, error) {
+	var out []domain.Ticket
+	seen := map[string]bool{}
+	for _, key := range []string{"pr", "issue"} {
+		filter.MetaPack, filter.MetaKey, filter.MetaValue = "github", key, number
+		found, err := c.Store.List(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range found {
+			if !seen[t.ID] {
+				seen[t.ID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (c *View) traceNode(ctx context.Context, sc rpc.Whoami, id string, depth int, seen map[string]bool) (rpc.TraceNode, error) {
@@ -211,6 +254,15 @@ func holdWindows(hist []store.HistoryEntry, now time.Time) []holdWindow {
 	return out
 }
 
+// systemActor reports a creator that is not a holder session: the
+// controller, an admin, a Desk user or an automation. They hold no tickets,
+// so a hold-window lookup for them can only come back empty and costs a
+// scan of the history (JOB-240).
+func systemActor(actor string) bool {
+	return actor == "" || actor == "controller" || actor == "admin" ||
+		strings.HasPrefix(actor, "desk:") || strings.HasPrefix(actor, "automation:")
+}
+
 func (c *View) childIDs(ctx context.Context, id string, windows []holdWindow) ([]string, error) {
 	var out []string
 	kids, err := c.Store.List(ctx, store.Filter{ParentID: id, Limit: store.NoLimit})
@@ -221,7 +273,14 @@ func (c *View) childIDs(ctx context.Context, id string, windows []holdWindow) ([
 		out = append(out, k.ID)
 	}
 	for _, w := range windows {
-		made, err := c.Store.List(ctx, store.Filter{CreatedBy: w.holder, Limit: store.NoLimit})
+		if systemActor(w.holder) {
+			continue
+		}
+		// Created is [Since, Until) and a window ends inclusive.
+		made, err := c.Store.List(ctx, store.Filter{
+			CreatedBy: w.holder, Limit: store.NoLimit,
+			Created: &store.TimeRange{Since: w.start, Until: w.end.Add(time.Nanosecond)},
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +301,7 @@ func (c *View) childIDs(ctx context.Context, id string, windows []holdWindow) ([
 // that contains the creation time, session tickets skipped). The parent
 // is left out, parent_id already connects it.
 func (c *View) creatorIDs(ctx context.Context, t domain.Ticket) ([]string, error) {
-	if t.Kind == domain.KindSession || t.CreatedBy == "" {
+	if t.Kind == domain.KindSession || systemActor(t.CreatedBy) {
 		return nil, nil
 	}
 	held, err := c.Store.HeldAt(ctx, t.CreatedBy, t.CreatedAt)
